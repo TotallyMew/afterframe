@@ -2,7 +2,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { comicChapterIdPattern, comicIdPattern } from '@afterframe/shared/comic-ids';
 import { preferenceDefaults } from '@afterframe/shared/playback';
-import { ratingOnTen, watchStatuses, watchStatus } from '@afterframe/shared/library';
+import { hasUnwatchedRelease, ratingOnTen, watchStatuses, watchStatus } from '@afterframe/shared/library';
 import { isPrivateIp } from '../http-settings.mjs';
 import { openAccountStorage } from './account-storage.mjs';
 
@@ -181,26 +181,43 @@ async function storeAccountReleaseEvents(seriesId, follower, events, index = 0) 
   return storeAccountReleaseEvents(seriesId, follower, events, index + 1);
 }
 
-async function notifyFollowersSequentially(seriesId, sortedFollowers, events, index = 0) {
+async function reopenFollowedSeries(follower, saved, lastEpisode) {
+  if (saved.type !== 'tv' || saved.watchStatus !== 'completed' || !lastEpisode) return;
+  const suffix = `s${lastEpisode.season_number}e${lastEpisode.episode_number}`;
+  const watched = /** @type {Record<string, unknown>} */ ({});
+  for (const key of [`${saved.key}/cinesrc-${suffix}`, `${saved.key}/${suffix}`]) {
+    if (await getEntry.get(follower.accountId, 'watched', key)) watched[key] = true;
+  }
+  if (!hasUnwatchedRelease(saved, watched, lastEpisode)) return;
+  const next = { ...saved, watchStatus: 'watching' };
+  delete next.completedAt;
+  const version = await getVersion.get(follower.accountId, 'saved', saved.key);
+  const updated = Math.max(Date.now(), Number(version?.updated ?? 0) + 1);
+  await setEntry.run(follower.accountId, 'saved', saved.key, JSON.stringify(next));
+  await setVersion.run(follower.accountId, 'saved', saved.key, updated);
+}
+
+async function notifyFollowersSequentially(seriesId, sortedFollowers, events, lastEpisode, index = 0) {
   if (index >= sortedFollowers.length) return;
   const follower = sortedFollowers[index];
   await db.lockAccount(follower.accountId);
   const followed = await getEntry.get(follower.accountId, 'saved', follower.watchKey ?? `tv-${seriesId}`);
   if (followed && watchStatus(JSON.parse(followed.value)) !== 'dropped') {
+    await reopenFollowedSeries(follower, JSON.parse(followed.value), lastEpisode);
     await storeAccountReleaseEvents(seriesId, follower, events);
   }
-  return notifyFollowersSequentially(seriesId, sortedFollowers, events, index + 1);
+  return notifyFollowersSequentially(seriesId, sortedFollowers, events, lastEpisode, index + 1);
 }
 
-export function storeReleaseEvents(seriesId, followers, makeEvents) {
+export function storeReleaseEvents(seriesId, followers, makeEvents, lastEpisode = undefined) {
   return db.transaction(async () => {
     await db.lockRelease(seriesId);
     const previous = await releaseSnapshot(seriesId);
     const { snapshot, events } = makeEvents(previous);
-    if (events.length) {
+    if (events.length || lastEpisode) {
       const sortedFollowers = [...followers];
       sortedFollowers.sort((a, b) => a.accountId - b.accountId);
-      await notifyFollowersSequentially(seriesId, sortedFollowers, events);
+      await notifyFollowersSequentially(seriesId, sortedFollowers, events, lastEpisode);
     }
     if (snapshot) await setReleaseSnapshot.run(seriesId, JSON.stringify(snapshot));
   });

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider, useConfirm } from '../ConfirmDialog';
 import { useLibrary } from '../library';
@@ -32,6 +32,7 @@ function Harness() {
     <p data-testid="recoverable">{controls.recoverable.length}</p>
     <button type="button" onClick={() => void controls.toggleSaved(sampleMovie)}>Toggle save</button>
     <button type="button" onClick={() => void controls.toggleWatched(sampleSeries, 'tv-99/s1e1')}>Watch ep 1</button>
+    <button type="button" onClick={() => void controls.setStatus(sampleSeries, 'hold', { id: sampleSeries.id })}>Put series on hold</button>
     <button type="button" onClick={() => controls.recordProgress('tv-99/s1e1', {
       item: sampleSeries,
       episode: { season: 1, number: 1 },
@@ -61,7 +62,70 @@ describe('useLibrary and ConfirmProvider', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('reopens a completed guest anime when an unwatched episode airs and persists the correction', async () => {
+    const series = { ...sampleSeries, originalLanguage: 'ja', watchStatus: 'completed', added: Date.now() - 86400000, completedAt: Date.now() - 3600000 };
+    const watched = { 'tv-99/cinesrc-s1e1': { item: sampleSeries, updated: Date.now() - 3600000 } };
+    localStorage.setItem('afterframe.saved', JSON.stringify({ [series.key]: series }));
+    localStorage.setItem('afterframe.watched', JSON.stringify(watched));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(String(input) === '/api/account'
+      ? { account: null, library: null }
+      : { last_episode_to_air: { season_number: 1, episode_number: 2, air_date: new Date().toISOString().slice(0, 10) } }));
+    render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('watching'));
+    const persisted = JSON.parse(localStorage.getItem('afterframe.saved')!)[series.key];
+    expect(persisted.completedAt).toBeUndefined();
+    expect(persisted.added).toBe(series.added);
+    expect(JSON.parse(localStorage.getItem('afterframe.watched')!)).toEqual(watched);
+  });
+
+  it.each(['already watched', 'future', 'missing', 'provider failure'])('keeps a guest series completed for %s episodes', async scenario => {
+    localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: 'completed', completedAt: 2 } }));
+    if (scenario === 'already watched') localStorage.setItem('afterframe.watched', JSON.stringify({ 'tv-99/s1e2': { item: sampleSeries, updated: 1 } }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input) === '/api/account') return Response.json({ account: null, library: null });
+      if (scenario === 'provider failure') return Response.json({ error: 'Unavailable' }, { status: 503 });
+      return Response.json({ last_episode_to_air: scenario === 'missing' ? null : {
+        season_number: 1, episode_number: 2, air_date: scenario === 'future' ? '2099-01-01' : '2020-01-01',
+      } });
+    });
+    render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('series-status').textContent).toBe('completed');
+    expect(screen.getByTestId('state').textContent).toBe('guest');
+  });
+
+  it('does not overwrite a manual status change while a release check is pending', async () => {
+    localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: 'completed', completedAt: 2 } }));
+    let resolveDetails!: (response: Response) => void;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => String(input) === '/api/account'
+      ? Response.json({ account: null, library: null })
+      : new Promise<Response>(resolve => { resolveDetails = resolve; }));
+    render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Put series on hold' }));
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('hold'));
+    await act(async () => resolveDetails(Response.json({ last_episode_to_air: { season_number: 1, episode_number: 2, air_date: '2020-01-01' } })));
+    expect(screen.getByTestId('series-status').textContent).toBe('hold');
+    expect(JSON.parse(localStorage.getItem('afterframe.saved')!)[sampleSeries.key].watchStatus).toBe('hold');
+  });
+
+  it('checks for newly aired episodes while a guest library stays open', async () => {
+    vi.useFakeTimers();
+    let episode = 1;
+    localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: 'completed', completedAt: 2 } }));
+    localStorage.setItem('afterframe.watched', JSON.stringify({ 'tv-99/cinesrc-s1e1': { item: sampleSeries, updated: 1 } }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(String(input) === '/api/account'
+      ? { account: null, library: null }
+      : { last_episode_to_air: { season_number: 1, episode_number: episode, air_date: '2020-01-01' } }));
+    await act(async () => { render(<ConfirmProvider><Harness /></ConfirmProvider>); });
+    expect(screen.getByTestId('series-status').textContent).toBe('completed');
+    episode = 2;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60000); });
+    expect(screen.getByTestId('series-status').textContent).toBe('watching');
   });
 
   it('saves, confirms removal via Base UI dialog, and undoes guest edits', async () => {

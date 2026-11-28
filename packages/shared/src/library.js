@@ -12,6 +12,19 @@ export function watchStatus(entry) {
   return Object.hasOwn(watchStatuses, entry?.watchStatus) ? entry.watchStatus : 'planned';
 }
 
+// Only a confirmed last-aired episode can reopen a completed series. Announced
+// episode totals include future releases and cannot establish availability.
+export function hasUnwatchedRelease(item, watched, lastEpisode, now = Date.now()) {
+  if (item?.type !== 'tv' || item.archiveId || watchStatus(item) !== 'completed') return false;
+  const season = lastEpisode?.season_number;
+  const episode = lastEpisode?.episode_number;
+  const date = lastEpisode?.air_date;
+  if (!Number.isSafeInteger(season) || season < 1 || !Number.isSafeInteger(episode) || episode < 1
+    || !/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !Number.isFinite(Date.parse(date))
+    || date > new Date(now).toISOString().slice(0, 10)) return false;
+  return !watched[`${item.key}/cinesrc-s${season}e${episode}`] && !watched[`${item.key}/s${season}e${episode}`];
+}
+
 export function titleProgress({ key, type, totalEpisodes }, progress, watched) {
   if (watched[key]) return 100;
   const completed = Object.keys(watched).filter(id => id.startsWith(`${key}/`) && !id.startsWith(`${key}/cinesrc-s0e`)).length;

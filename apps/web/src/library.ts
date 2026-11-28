@@ -1,4 +1,5 @@
 import { isAnime } from '@afterframe/shared/discover';
+import { hasUnwatchedRelease } from '@afterframe/shared/library';
 import { withGuestLibraryLock, writeGuestRecords } from '@afterframe/shared/guest-storage';
 import { watchedSeconds, type preferenceDefaults } from '@afterframe/shared/playback';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -202,6 +203,30 @@ function guestChange(update: (library: Library) => Library, keys: (keyof Library
     }
     return next;
   });
+}
+
+async function reconcileGuestCompletedSeries(library: Library, canApply: () => boolean) {
+  const completed = Object.values(library.saved).filter((item): item is SavedTitle & Title =>
+    item.type === 'tv' && item.watchStatus === 'completed' && !item.archiveId);
+  for (let offset = 0; offset < completed.length && canApply(); offset += 5) {
+    const batch = completed.slice(offset, offset + 5);
+    const results = await Promise.allSettled(batch.map(item => request<Details>(`/api/tv/${item.id}`)));
+    await withGuestLibraryLock(() => {
+      if (!canApply()) return;
+      const current = guestLibrary();
+      const saved = { ...current.saved };
+      let changed = false;
+      results.forEach((result, index) => {
+        const item = saved[batch[index].key];
+        if (result.status !== 'fulfilled' || !item || !hasUnwatchedRelease(item, current.watched, result.value.last_episode_to_air)) return;
+        const next = { ...item, watchStatus: 'watching' as const };
+        delete next.completedAt;
+        saved[item.key] = next;
+        changed = true;
+      });
+      if (changed) writeGuestRecords([['saved', saved]]);
+    });
+  }
 }
 
 export function savedRating(entry?: PersonalRating) {
@@ -711,6 +736,11 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       if (current !== revision.current || running.current.size) return;
       if (!account && expiredIdentity.current !== null) return;
       applyAccount(account, library);
+      if (!account) {
+        const canApply = () => current === revision.current && identity.current === null && !running.current.size;
+        await reconcileGuestCompletedSeries(guestLibrary(), canApply).catch(() => {});
+        if (canApply()) setSession(stateNow => ({ ...stateNow, library: guestLibrary() }));
+      }
     } catch {
       if (current === revision.current) {
         setState(currentState => currentState === 'expired' ? currentState : 'unavailable');
@@ -735,7 +765,9 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     window.addEventListener('pageshow', restore);
     document.addEventListener('visibilitychange', restore);
     window.addEventListener('storage', storage);
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 5 * 60000);
     return () => {
+      clearInterval(timer);
       window.removeEventListener('pageshow', restore);
       document.removeEventListener('visibilitychange', restore);
       window.removeEventListener('storage', storage);

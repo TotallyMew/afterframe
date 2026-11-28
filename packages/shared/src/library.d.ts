@@ -8,6 +8,12 @@ export const watchStatuses: {
 
 export function ratingOnTen<T extends { score: number; scale?: number }>(entry: T): T & { scale: 10 };
 export function watchStatus(entry?: { watchStatus?: string } | null): keyof typeof watchStatuses;
+export function hasUnwatchedRelease(
+  item: { key: string; type: string; watchStatus?: string; archiveId?: string },
+  watched: Record<string, unknown>,
+  lastEpisode?: { season_number: number; episode_number: number; air_date?: string } | null,
+  now?: number,
+): boolean;
 export function titleProgress(
   item: { key: string; type: 'movie' | 'tv'; totalEpisodes?: number },
   progress: Record<string, { updated: number; duration?: number; ranges?: [number, number][] }>,

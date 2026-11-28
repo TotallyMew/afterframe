@@ -64,7 +64,7 @@ async function checkSeriesRelease(seriesId, followers, loadDetails, loadSeason) 
     const change = releaseEvents(seriesId, last, baseline, now);
     const crossedMultiple = change.events.length && last.episode_number > (last.season_number === baseline.season ? baseline.episode + 1 : 1);
     const confirmed = crossedMultiple ? (await loadSeason(seriesId, last.season_number).catch(() => null))?.episodes || [] : [];
-    await storeReleaseEvents(seriesId, followers, previous => releaseEvents(seriesId, last, previous, now, confirmed));
+    await storeReleaseEvents(seriesId, followers, previous => releaseEvents(seriesId, last, previous, now, confirmed), last);
   } catch { /* Keep the previous baseline on a provider failure. */ }
 }
 
