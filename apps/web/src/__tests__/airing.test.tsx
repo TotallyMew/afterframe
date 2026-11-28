@@ -57,12 +57,18 @@ describe('Weekly airing schedule', () => {
     expect(screen.getByText(/US TV & worldwide streaming/)).toBeTruthy();
   });
 
-  it('labels unmatched anime instead of linking to an empty season-title search', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ results: [{
+  it('hides unavailable titles by default and labels them only after opting in', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => new Response(JSON.stringify({ unavailableCount: 1, results: String(input).includes('includeUnavailable=1') ? [{
       id: 'unmatched', title: 'Unknown Anime Season 3', episode: 2, airingAt: Date.now() / 1000, timeKnown: true,
-    }] })));
+    }] : [] })));
     render(<AiringSchedulePage type="anime" />);
+    const checkbox = screen.getByRole('checkbox', { name: /Show unavailable titles/ });
+    expect((checkbox as HTMLInputElement).checked).toBe(false);
+    expect(await screen.findByText(/No catalog titles are scheduled/)).toBeTruthy();
+    expect(screen.queryByText('Not in catalog')).toBeNull();
+    fireEvent.click(checkbox);
     expect(await screen.findByText('Not in catalog')).toBeTruthy();
+    expect(String(fetchMock.mock.calls[1][0])).toContain('includeUnavailable=1');
     expect(screen.queryByRole('link', { name: /Unknown Anime/ })).toBeNull();
   });
 

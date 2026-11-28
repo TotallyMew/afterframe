@@ -1,6 +1,6 @@
 import { cacheMetadata } from './metadata.mjs';
 import { animeCatalogTitles } from './anime.mjs';
-import { fallbackAnimeCatalog } from './discovery.mjs';
+import { fallbackAnimeCatalog, stripAnimeSeasonTitle } from './discovery.mjs';
 
 const day = 86400;
 const animeQuery = `query($page:Int!, $from:Int!, $to:Int!) {
@@ -10,7 +10,8 @@ const animeQuery = `query($page:Int!, $from:Int!, $to:Int!) {
       id episode airingAt
       media {
         id isAdult countryOfOrigin format duration episodes title { english romaji native } synonyms coverImage { large }
-        relations { edges { relationType node { type format } } }
+        tags { name rank }
+        relations { edges { relationType node { id type format title { english romaji native } } } }
       }
     }
   }
@@ -38,6 +39,10 @@ export function weeklyAnimeEntries(episodes) {
     const media = entry?.media;
     if (!media || media.isAdult || media.countryOfOrigin !== 'JP'
       || !['TV', 'TV_SHORT', 'ONA'].includes(media.format) || media.episodes === 1) continue;
+    const tags = new Set((media.tags || []).filter(tag => tag.rank >= 50).map(tag => tag.name));
+    const webExtra = media.format === 'ONA' && (tags.has('Advertisement')
+      || (tags.has('VTuber') && media.duration > 0 && media.duration <= 5));
+    if (webExtra) continue;
     // Short companion extras belong to the main title's specials, not its weekly season.
     const names = [...Object.values(media.title || {}), ...(media.synonyms || [])].join(' ');
     const companion = /\b(?:mini anime|omake|choitashi)\b/i.test(names)
@@ -63,11 +68,24 @@ export function weeklyAnimeEntries(episodes) {
   return results;
 }
 
+function splitCourMapping(media, mappings) {
+  const names = [...Object.values(media.title || {}), ...(media.synonyms || [])].filter(Boolean);
+  if (!names.some(name => /\b(?:part|cour)\s*[2-9]\b|\b[2-9](?:nd|rd|th)\s+cour\b|第[2-9]クール/i.test(name))) return null;
+  const base = name => stripAnimeSeasonTitle(name).baseTitle.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const own = new Set(names.map(base));
+  for (const edge of media.relations?.edges || []) {
+    if (edge.relationType !== 'PREQUEL' || edge.node?.type !== 'ANIME') continue;
+    const match = mappings.get(edge.node.id);
+    if (match?.catalog?.startsWith('tv/') && Object.values(edge.node.title || {}).filter(Boolean).some(name => own.has(base(name)))) return match;
+  }
+  return null;
+}
+
 async function animeSchedule(from, to, tmdb) {
   const episodes = [];
   // Paginate the schedule itself so multiple episodes and less popular titles are included.
   for (let page = 1; page <= 40; page++) {
-    const data = await cacheMetadata(`weekly-anime:v2:${from}:${to}:${page}`, 15 * 60000, () =>
+    const data = await cacheMetadata(`weekly-anime:v3:${from}:${to}:${page}`, 15 * 60000, () =>
       providerJson('https://graphql.anilist.co', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         // Neighboring weeks distinguish weekly premieres/finales from batch or daily releases.
@@ -83,17 +101,20 @@ async function animeSchedule(from, to, tmdb) {
   }
   const eligible = weeklyAnimeEntries(episodes).filter(entry => entry.airingAt >= from && entry.airingAt < to);
   const mappings = eligible.length
-    ? await animeCatalogTitles([...new Set(eligible.map(entry => entry.media.id))]).catch(() => new Map())
+    ? await animeCatalogTitles([...new Set(eligible.flatMap(entry => [entry.media.id,
+      ...(entry.media.relations?.edges || []).filter(edge => edge.relationType === 'PREQUEL' && edge.node?.type === 'ANIME').map(edge => edge.node.id),
+    ]))]).catch(() => new Map())
     : new Map();
   const unmatched = [...new Map(eligible.filter(entry => !mappings.get(entry.media.id)).map(entry => [entry.media.id, entry.media])).values()];
   for (let index = 0; index < unmatched.length; index += 4) {
     await Promise.all(unmatched.slice(index, index + 4).map(async media => {
-      const match = await fallbackAnimeCatalog(media, tmdb);
+      const match = splitCourMapping(media, mappings) || await fallbackAnimeCatalog(media, tmdb);
       if (match) mappings.set(media.id, match);
     }));
   }
   return eligible.map(entry => {
-    const match = mappings.get(entry.media.id);
+    const resolved = mappings.get(entry.media.id);
+    const match = /^tv\/[1-9]\d{0,9}$/.test(resolved?.catalog || '') ? resolved : null;
     return {
       id: `anilist-${entry.id}`, title: entry.media.title?.english || entry.media.title?.romaji || 'Anime',
       poster: entry.media.coverImage?.large, episode: entry.episode, airingAt: entry.airingAt,
@@ -152,5 +173,7 @@ export async function weeklyAiringSchedule(params, now = Date.now(), tmdb = null
     seen.add(entry.id);
     return true;
   }).sort((a, b) => a.airingAt - b.airingAt || a.title.localeCompare(b.title));
-  return { results };
+  if (type !== 'anime') return { results };
+  const unavailableCount = new Set(results.filter(entry => !('catalog' in entry) || !entry.catalog).map(entry => entry.title)).size;
+  return { results: params.get('includeUnavailable') === '1' ? results : results.filter(entry => 'catalog' in entry && entry.catalog), unavailableCount };
 }

@@ -54,8 +54,12 @@ test('only Japanese weekly series are eligible; batch drops, movies, daily serie
     ...episodes(series(9, { episodes: 2 }), [0, 0]),
     ...episodes(series(10), [-28, 0, 28]),
     ...episodes(series(11, { format: 'TV_SHORT', title: { english: 'Example Omake Shorts' } }), [-7, 0, 7]),
+    ...episodes(series(12, { format: 'ONA', duration: 1, tags: [{ name: 'VTuber', rank: 90 }] }), [-7, 0, 7]),
+    ...episodes(series(13, { format: 'ONA', tags: [{ name: 'Advertisement', rank: 80 }] }), [-7, 0, 7]),
+    ...episodes(series(14, { format: 'TV_SHORT', duration: 5, tags: [{ name: 'Kids', rank: 90 }] }), [-7, 0, 7]),
+    ...episodes(series(15, { format: 'TV', tags: [{ name: 'VTuber', rank: 90 }] }), [-7, 0, 7]),
   ];
-  assert.deepEqual([...new Set(weeklyAnimeEntries(input).map(entry => entry.media.id))], [1, 7]);
+  assert.deepEqual([...new Set(weeklyAnimeEntries(input).map(entry => entry.media.id))], [1, 7, 14, 15]);
 });
 
 test('catalog fallback rejects live-action namesakes and loosely similar anime titles', async () => {
@@ -99,6 +103,80 @@ test('fallback season validation preserves supported virtual anime seasons', asy
     ? { seasons: [{ season_number: 1, episode_count: 48 }] }
     : { results: [{ id: 789, name: 'Virtual Example', genre_ids: [16], original_language: 'ja' }] });
   assert.deepEqual(result, { catalog: 'tv/789', season: 2 });
+});
+
+test('year-qualified remakes match the correct Japanese version rather than older or foreign namesakes', async () => {
+  const queries = [];
+  const result = await fallbackAnimeCatalog({ id: 900010, countryOfOrigin: 'JP', format: 'TV', title: { romaji: 'Doraemon (2005)' } }, async (path, values) => {
+    queries.push(values.query);
+    return { results: [
+      { id: 1, name: 'Doraemon', original_language: 'ja', genre_ids: [16], first_air_date: '1979-04-02', popularity: 100 },
+      { id: 2, name: 'Doraemon', original_language: 'zh', genre_ids: [16], first_air_date: '2005-04-25', popularity: 200 },
+      { id: 3, name: 'Doraemon', original_language: 'ja', genre_ids: [16], first_air_date: '2005-04-22' },
+    ] };
+  });
+  assert.deepEqual(queries, ['Doraemon']);
+  assert.deepEqual(result, { catalog: 'tv/3', season: null });
+});
+
+test('verified numbered sequels and TV qualifiers use their parent-series names', async () => {
+  const sequel = { id: 900011, countryOfOrigin: 'JP', format: 'TV_SHORT', title: { romaji: 'GelPiyo 2' }, relations: { edges: [
+    { relationType: 'PREQUEL', node: { type: 'ANIME', title: { romaji: 'GelPiyo', native: 'ゲルぴよ' } } },
+  ] } };
+  const result = await fallbackAnimeCatalog(sequel, async (path, values) => path === '/tv/11'
+    ? { seasons: [{ season_number: 1, episode_count: 20 }] }
+    : { results: values.query === 'GelPiyo' ? [{ id: 11, name: 'GelPiyo', original_language: 'ja', genre_ids: [16] }] : [] });
+  assert.deepEqual(result, { catalog: 'tv/11', season: 1 });
+  const qualified = await fallbackAnimeCatalog({ ...sequel, id: 900012, title: { romaji: 'Example (TV) 2nd Season' }, relations: undefined }, async (path, values) => path === '/tv/12'
+    ? { seasons: [{ season_number: 2, episode_count: 12 }] }
+    : { results: values.query === 'Example' ? [{ id: 12, name: 'Example', original_language: 'ja', genre_ids: [16] }] : [] });
+  assert.deepEqual(qualified, { catalog: 'tv/12', season: 2 });
+});
+
+test('unrelated prequels are never used to guess a spin-off catalog match', async () => {
+  const queries = [];
+  const result = await fallbackAnimeCatalog({ id: 900013, format: 'TV', title: { english: 'Different Story' }, relations: { edges: [
+    { relationType: 'PREQUEL', node: { type: 'ANIME', title: { english: 'Original Story' } } },
+  ] } }, async (path, values) => { queries.push(values.query); return { results: [] }; });
+  assert.equal(result, null);
+  assert.deepEqual(queries, ['Different Story']);
+  assert.deepEqual(stripAnimeSeasonTitle('Example -Second Season-'), { baseTitle: 'Example', season: 2 });
+});
+
+test('temporary catalog failures are retried instead of cached as unavailable', async () => {
+  const item = { id: 900014, format: 'TV', title: { english: 'Retry Example' } };
+  assert.equal(await fallbackAnimeCatalog(item, async () => { throw new Error('Temporary failure'); }), null);
+  const result = await fallbackAnimeCatalog(item, async () => ({ results: [{ id: 14, name: 'Retry Example', genre_ids: [16], original_language: 'ja' }] }));
+  assert.equal(result.catalog, 'tv/14');
+});
+
+test('a split cour reuses its verified prequel catalog season, rather than inventing a new season', async context => {
+  const start = from + 300;
+  context.mock.method(globalThis, 'fetch', async () => json({ data: { Page: { pageInfo: { hasNextPage: false }, airingSchedules: [-7, 0, 7].map((offset, index) => ({
+    id: 700 + index, episode: index + 1, airingAt: start + offset * 86400,
+    media: { id: 900015, countryOfOrigin: 'JP', format: 'TV', title: { english: 'Example Second Season', romaji: 'Example Second Season Part 2' }, relations: { edges: [
+      { relationType: 'PREQUEL', node: { id: 123, type: 'ANIME', title: { english: 'Example Second Season' } } },
+    ] } },
+  })) } } }));
+  const result = await weeklyAiringSchedule(params('anime', 300), now);
+  assert.equal(result.results[0].catalog, 'tv/456');
+  assert.equal(result.results[0].catalogSeason, 2);
+});
+
+test('unmatched weekly anime are hidden by default and remain available through an explicit opt-in', async context => {
+  const start = from + 360;
+  context.mock.method(globalThis, 'fetch', async () => json({ data: { Page: { pageInfo: { hasNextPage: false }, airingSchedules: [-7, 0, 7].map((offset, index) => ({
+    id: 800 + index, episode: index + 1, airingAt: start + offset * 86400,
+    media: { id: 900016, countryOfOrigin: 'JP', format: 'TV', title: { english: 'Unmatched weekly anime' } },
+  })) } } }));
+  const request = params('anime', 360);
+  const hidden = await weeklyAiringSchedule(request, now);
+  assert.deepEqual(hidden.results, []);
+  assert.equal(hidden.unavailableCount, 1);
+  request.set('includeUnavailable', '1');
+  const included = await weeklyAiringSchedule(request, now);
+  assert.equal(included.results.length, 1);
+  assert.equal(included.unavailableCount, 1);
 });
 
 test('combines TV broadcasts and streaming, deduplicates episodes and respects timezone boundaries', async context => {

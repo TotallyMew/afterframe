@@ -12,6 +12,8 @@
 .af-airing-navigation button:disabled { opacity: .45; cursor: default; }
 .af-airing-context, .af-airing-source { margin: var(--af-space-3) var(--af-space-4); color: var(--af-secondary-ink); font-size: var(--af-type-caption); }
 .af-airing-source a { text-decoration: underline; text-underline-offset: 3px; }
+.af-airing-availability { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 var(--af-space-4) var(--af-space-2); width: fit-content; font-size: var(--af-type-supplemental); cursor: pointer; }
+.af-airing-availability input { width: 1.125rem; height: 1.125rem; accent-color: var(--af-selection); cursor: pointer; }
 .af-airing-board { position: relative; display: grid; grid-template-columns: repeat(7, minmax(175px, 1fr)); gap: 10px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; padding: 4px var(--af-space-4) var(--af-space-4); scrollbar-width: thin; }
 .af-airing-day { min-inline-size: 0; min-block-size: 28rem; background: var(--af-canvas); border: 1px solid var(--af-divider); border-radius: var(--af-radius-art); scroll-snap-align: start; }
 .af-airing-day > header { padding: 12px; border-block-end: 1px solid var(--af-divider); }

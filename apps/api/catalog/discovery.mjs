@@ -120,7 +120,9 @@ const seasonSuffixPatterns = [
   /\b(\d{1,2})(?:st|nd|rd|th)\s+(?:season|stage|cour)$/i,
   /final\s+season(?:\s+part\s+(\d{1,2}))?$/i,
   /(?:season|part|cour)(\d{1,2})$/i,
+  /\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+season$/i,
 ];
+const ordinalSeasons = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'];
 const trailingSeparatorChars = new Set([':', '-', '–', '—', ' ', '\t', '\r', '\n']);
 
 function trimTrailingSeparators(value) {
@@ -139,6 +141,7 @@ function matchSeasonSuffix(value) {
 
 function normalizeAnimeName(value) {
   return String(value || '')
+    .normalize('NFKC')
     .toLowerCase()
     .replace(/['’`´]/g, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
@@ -146,12 +149,12 @@ function normalizeAnimeName(value) {
 }
 
 export function stripAnimeSeasonTitle(rawTitle) {
-  let clean = String(rawTitle || '').trim();
+  let clean = trimTrailingSeparators(String(rawTitle || '').normalize('NFKC').trim());
   let season = null;
   for (let pass = 0; pass < 2; pass++) {
     const match = matchSeasonSuffix(clean);
     if (!match) break;
-    const extracted = Number(match[1]);
+    const extracted = Number(match[1]) || ordinalSeasons.indexOf(match[1]?.toLowerCase()) + 1;
     if (/season|stage/i.test(match[0]) && !/^final/i.test(match[0]) && Number.isInteger(extracted) && extracted >= 1 && extracted <= 50) {
       season = extracted;
     }
@@ -160,7 +163,35 @@ export function stripAnimeSeasonTitle(rawTitle) {
   return { baseTitle: clean, season };
 }
 
-function collectFallbackQueries(rawNames) {
+function cleanFallbackName(name) {
+  return name.normalize('NFKC').replace(/\s*\((?:19|20)\d{2}\)\s*$/, '').replace(/\s*\(TV\)/gi, '').trim();
+}
+
+function fallbackNames(item) {
+  const rawNames = [item.title?.english, item.title?.romaji, item.title?.native, ...(item.synonyms || []).slice(0, 4)].filter(Boolean);
+  const year = rawNames.map(name => /\(((?:19|20)\d{2})\)\s*$/.exec(name.normalize('NFKC'))?.[1]).find(Boolean);
+  const names = rawNames.map(cleanFallbackName);
+  let numberedSeason = null;
+  // Only use a prequel's names when they prove this is the same named series, not a remake or spin-off.
+  if (!year) {
+    const current = names.map(name => normalizeAnimeName(stripAnimeSeasonTitle(name).baseTitle));
+    for (const edge of item.relations?.edges || []) {
+      if (edge.relationType !== 'PREQUEL' || edge.node?.type !== 'ANIME') continue;
+      const related = Object.values(edge.node.title || {}).filter(name => typeof name === 'string' && name.trim()).map(cleanFallbackName);
+      const relatedBases = related.map(name => normalizeAnimeName(stripAnimeSeasonTitle(name).baseTitle));
+      const sameSeries = current.some(name => relatedBases.some(base => base && (name === base || name.replace(/\s+[1-9]\d?$/, '') === base)));
+      if (!sameSeries) continue;
+      for (const name of names) {
+        const number = /\s+([1-9]\d?)$/.exec(name)?.[1];
+        if (number && relatedBases.includes(normalizeAnimeName(name.replace(/\s+[1-9]\d?$/, '')))) numberedSeason ??= Number(number);
+      }
+      names.push(...related);
+    }
+  }
+  return { names, year, numberedSeason };
+}
+
+function collectFallbackQueries(rawNames, numberedSeason = null) {
   let detectedSeason = null;
   const queries = [];
   const seenQueries = new Set();
@@ -168,8 +199,9 @@ function collectFallbackQueries(rawNames) {
   for (const { season } of stripped) {
     if (season && detectedSeason === null) detectedSeason = season;
   }
+  detectedSeason ??= numberedSeason;
   // Try each parent-series name before trying season-qualified titles.
-  for (const candidate of [...stripped.map(item => item.baseTitle), ...rawNames]) {
+  for (const candidate of [...stripped.map(item => detectedSeason ? item.baseTitle.replace(new RegExp(`\\s+${detectedSeason}$`), '') : item.baseTitle), ...rawNames]) {
     const trimmed = candidate.trim();
     const norm = normalizeAnimeName(trimmed);
     if (trimmed && norm && !seenQueries.has(norm)) {
@@ -193,13 +225,15 @@ function scoreFallbackCandidate(res, targetNorms) {
   return { res, score, exact, isAnim };
 }
 
-async function searchFallbackQueries(queries, targetNorms, mediaType, detectedSeason, tmdb, index = 0) {
+async function searchFallbackQueries(queries, targetNorms, mediaType, detectedSeason, tmdb, context, index = 0) {
   if (index >= queries.length) return null;
   const { query } = queries[index];
-  const data = await tmdb(`/search/${mediaType}`, { query, language: 'en-US', include_adult: 'false', page: 1 }).catch(() => null);
+  const data = await tmdb(`/search/${mediaType}`, { query, language: 'en-US', include_adult: 'false', page: 1 });
   const list = Array.isArray(data?.results) ? data.results : [];
   const scored = list
     .filter(res => !res.adult && Number.isSafeInteger(res.id))
+    .filter(res => context.country !== 'JP' || res.original_language === 'ja')
+    .filter(res => !context.year || (res.first_air_date || res.release_date || '').slice(0, 4) === context.year)
     .map(res => scoreFallbackCandidate(res, targetNorms))
     .filter(entry => entry.exact && entry.isAnim)
     .sort((a, b) => b.score - a.score || (b.res.popularity || 0) - (a.res.popularity || 0));
@@ -209,7 +243,7 @@ async function searchFallbackQueries(queries, targetNorms, mediaType, detectedSe
       season: mediaType === 'tv' ? detectedSeason : null,
     };
   }
-  return searchFallbackQueries(queries, targetNorms, mediaType, detectedSeason, tmdb, index + 1);
+  return searchFallbackQueries(queries, targetNorms, mediaType, detectedSeason, tmdb, context, index + 1);
 }
 
 async function validateFallbackSeason(match, tmdb) {
@@ -231,12 +265,12 @@ async function validateFallbackSeason(match, tmdb) {
 export async function fallbackAnimeCatalog(item, tmdb) {
   if (!tmdb || !item?.id) return null;
   const mediaType = item.format === 'MOVIE' ? 'movie' : 'tv';
-  const rawNames = [item.title?.english, item.title?.romaji, item.title?.native, ...(item.synonyms || []).slice(0, 4)].filter(Boolean);
-  if (!rawNames.length) return null;
-  return cacheMetadata(`anime-tmdb-fallback:v3:${item.id}`, 7 * 86400000, async () => {
-    const { detectedSeason, queries } = collectFallbackQueries(rawNames);
+  const { names, year, numberedSeason } = fallbackNames(item);
+  if (!names.length) return null;
+  return cacheMetadata(`anime-tmdb-fallback:v4:${item.id}`, 30 * 60000, async () => {
+    const { detectedSeason, queries } = collectFallbackQueries(names, numberedSeason);
     const targetNorms = new Set(queries.map(q => q.norm));
-    const match = await searchFallbackQueries(queries.slice(0, 6), targetNorms, mediaType, detectedSeason, tmdb);
+    const match = await searchFallbackQueries(queries.slice(0, 6), targetNorms, mediaType, detectedSeason, tmdb, { year, country: item.countryOfOrigin });
     return validateFallbackSeason(match, tmdb);
   }).catch(() => null);
 }
