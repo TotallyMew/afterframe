@@ -64,7 +64,8 @@ describe('Weekly airing schedule', () => {
       id: 'unmatched', title: 'Unknown Anime Season 3', episode: 2, airingAt: Date.now() / 1000, timeKnown: true,
     }] : [] })));
     render(<AiringSchedulePage type="anime" />);
-    const checkbox = screen.getByRole('checkbox', { name: /Show unavailable titles/ });
+    fireEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    const checkbox = await screen.findByRole('switch', { name: /Show unavailable titles/ });
     expect((checkbox as HTMLInputElement).checked).toBe(false);
     expect(await screen.findByText(/No catalog titles are scheduled/)).toBeTruthy();
     expect(screen.queryByText('Not in catalog')).toBeNull();
@@ -97,8 +98,6 @@ describe('Weekly airing schedule', () => {
   });
 
   it('sorts unsorted episodes, identifies next up, filters the library, and marks only verified aired episodes', async () => {
-    vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { this.open = true; });
-    vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new Event('close')); });
     const mark = vi.fn(async () => true);
     const controls = { ready: true, isPending: () => false, problems: {}, library: { saved: { 'tv-1': {} }, watched: {}, progress: {} }, toggleSaved: vi.fn(), markEpisodesWatched: mark } as unknown as LibraryControls;
     const entries = [
@@ -113,14 +112,18 @@ describe('Weekly airing schedule', () => {
     await screen.findByText('Aired episode');
     expect([...container.querySelectorAll('.af-airing-copy strong')].map(node => node.textContent)).toEqual(['Aired episode', 'Next episode', 'Later episode with a very long complete title']);
     expect(container.querySelector('.is-next strong')?.textContent).toBe('Next episode');
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Library only' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Titles' }));
+    const libraryOption = await screen.findByRole('option', { name: 'My library' });
+    fireEvent.pointerDown(libraryOption);
+    fireEvent.mouseUp(libraryOption);
+    fireEvent.click(libraryOption);
     expect(screen.queryByText('Next episode')).toBeNull();
     fireEvent.click(screen.getByRole('link', { name: /Aired episode/ }));
     expect(await screen.findByText('A real synopsis.')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Mark watched' }));
     await waitFor(() => expect(mark).toHaveBeenCalledWith(expect.objectContaining({ key: 'tv-1', title: 'Verified catalog series' }), ['cinesrc-s1e1']));
     fireEvent.click(screen.getByRole('button', { name: 'Close episode details' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('includes shorts and children’s anime only when requested and preserves the availability filter', async () => {
@@ -128,17 +131,18 @@ describe('Weekly airing schedule', () => {
       id: 'short', title: 'GelPiyo 2', episode: 6, airingAt: Date.now() / 1000, timeKnown: true, catalog: 'tv/309774',
     }] : [] })));
     render(<AiringSchedulePage type="anime" />);
-    const shorts = screen.getByRole('checkbox', { name: "Include shorts & children's anime" });
+    fireEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    const shorts = await screen.findByRole('switch', { name: "Include shorts & children's anime" });
     expect((shorts as HTMLInputElement).checked).toBe(false);
     expect(await screen.findByText(/No episodes match these filters/)).toBeTruthy();
     expect(String(fetchMock.mock.calls[0][0])).not.toContain('includeShortsAndKids');
     fireEvent.click(shorts);
     expect(await screen.findByRole('link', { name: /GelPiyo 2/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('checkbox', { name: /Show unavailable titles/ }));
+    fireEvent.click(screen.getByRole('switch', { name: /Show unavailable titles/ }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     expect(String(fetchMock.mock.calls[2][0])).toContain('includeShortsAndKids=1');
     expect(String(fetchMock.mock.calls[2][0])).toContain('includeUnavailable=1');
-    await screen.findByText('Live');
+    await screen.findByRole('link', { name: /GelPiyo 2/ });
     fireEvent.click(shorts);
     expect(await screen.findByText(/No episodes match these filters/)).toBeTruthy();
     expect(String(fetchMock.mock.calls[3][0])).not.toContain('includeShortsAndKids');

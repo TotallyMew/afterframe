@@ -611,9 +611,6 @@ function WatchSourceFooter({
       <a href={sourcePage} target="_blank" rel="noopener noreferrer">{loaded.nativeMedia?.source || 'Internet Archive'}<span className="sr-only"> (opens in new tab)</span></a>
       {loaded.archive.license && <a href={loaded.archive.license[1]} target="_blank" rel="noopener noreferrer">{loaded.archive.license[0]}<span className="sr-only"> (opens in new tab)</span></a>}
     </div>}
-    {loaded.embed && <div className="af-watch-source">
-      <span>Afterframe player</span>
-    </div>}
   </>;
 }
 

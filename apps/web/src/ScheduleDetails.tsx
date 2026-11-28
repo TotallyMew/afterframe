@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
+import { Dialog } from '@base-ui/react/dialog';
 import { Artwork, Icon, Loading, SaveButton } from './components';
 import { episodeKey, normalizeTitle, request, webHref, type Details, type Episode, type Title } from './catalog';
 import type { AiringEntry } from './airing';
 import type { LibraryControls } from './library';
 
-export function ScheduleDetails({ entry, type, controls, href, onClose }: Readonly<{
-  entry: AiringEntry; type: 'anime' | 'tv'; controls?: LibraryControls; href: string; onClose: () => void;
+export function ScheduleDetails({ entry, type, controls, href, returnFocus, onClose }: Readonly<{
+  entry: AiringEntry; type: 'anime' | 'tv'; controls?: LibraryControls; href: string; returnFocus?: HTMLElement | null; onClose: () => void;
 }>) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const [item, setItem] = useState<Title>();
   const [episode, setEpisode] = useState<Episode>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [marking, setMarking] = useState(false);
   const [marked, setMarked] = useState(false);
-  useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
     const task = new AbortController();
     const load = async () => {
@@ -46,9 +46,12 @@ export function ScheduleDetails({ entry, type, controls, href, onClose }: Readon
       else setError('Could not mark this episode watched. Please try again.');
     } finally { setMarking(false); }
   }
-  return <dialog ref={dialog} className="af-schedule-dialog" closedby="any" aria-labelledby="schedule-detail-title" onClose={onClose}>
-    <header className="af-section-head"><h1 id="schedule-detail-title">{entry.title}</h1><button type="button" className="af-icon-button" aria-label="Close episode details" autoFocus onClick={() => dialog.current?.close()}><Icon name="close" /></button></header>
-    <p className="af-meta">{entry.season ? `Season ${entry.season} · ` : ''}Episode {entry.episode} · {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(entry.airingAt * 1000))}</p>
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
+    <Dialog.Portal>
+    <Dialog.Backdrop className="af-scrim" />
+    <Dialog.Popup className="af-modal af-schedule-detail-modal" initialFocus={closeButton} finalFocus={() => returnFocus?.isConnected ? returnFocus : document.getElementById('main')}>
+    <header className="af-section-head"><Dialog.Title>{entry.title}</Dialog.Title><Dialog.Close ref={closeButton} className="af-icon-button" aria-label="Close episode details"><Icon name="close" /></Dialog.Close></header>
+    <Dialog.Description className="af-meta">{entry.season ? `Season ${entry.season} · ` : ''}Episode {entry.episode} · {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(entry.airingAt * 1000))}</Dialog.Description>
     {!item && !error && <Loading shape="rows" label="Loading title details…" />}
     {item && <div className="af-schedule-detail-copy">
       {item.poster && <Artwork src={item.poster} width={90} height={135} loading="lazy" />}
@@ -62,5 +65,7 @@ export function ScheduleDetails({ entry, type, controls, href, onClose }: Readon
       <a className="af-button af-secondary" href={href}>Full title details</a>
     </div>
     {!episode && <p className="af-meta">Open full title details to check episode availability and tracking.</p>}
-  </dialog>;
+    </Dialog.Popup>
+    </Dialog.Portal>
+  </Dialog.Root>;
 }

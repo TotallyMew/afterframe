@@ -26,8 +26,3 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
 if (typeof window !== 'undefined') {
   window.scrollTo = () => {};
 }
-// jsdom has no native dialog implementation; browser QA covers focus and dismissal.
-if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.showModal) {
-  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-  HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event('close')); };
-}

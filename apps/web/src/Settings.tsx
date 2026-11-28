@@ -6,7 +6,7 @@ import { post, request } from './catalog';
 import { Icon, MutationStatus } from './components';
 import type { BooleanPreference, LibraryControls } from './library';
 import { SettingsContext, type OpenSettings, type SettingsTab } from './settings-context';
-import { AfSelect, ModalPortalContext, type SelectOption } from './UiControls';
+import { AfSelect, ModalPortalContext, SwitchField, type SelectOption } from './UiControls';
 
 function SegmentedTabs<T extends string>({
   options,
@@ -72,13 +72,10 @@ const languages = ['English', 'French', 'German', 'Italian', 'Japanese', 'Korean
 function Toggle({ name, label, description, controls }: Readonly<{ name: BooleanPreference; label: string; description?: string; controls: LibraryControls }>) {
   const value = controls.library.preferences[name] ?? preferenceDefaults[name];
   const key = `preference/${name}`;
-  return <div className="af-settings-row">
-    <label><span>{label}{description && <small>{description}</small>}</span>
-      <input type="checkbox" role="switch" checked={value} disabled={!controls.ready || controls.isPending(key)}
-        onChange={event => void controls.setPreference(name, event.target.checked, label)} />
-    </label>
+  return <SwitchField label={label} description={description} checked={value} disabled={!controls.ready || controls.isPending(key)}
+    onChange={checked => void controls.setPreference(name, checked, label)}>
     <MutationStatus itemKey={key} controls={controls} />
-  </div>;
+  </SwitchField>;
 }
 
 function SettingSelect({ label, description, value, disabled, options, onChange }: Readonly<{

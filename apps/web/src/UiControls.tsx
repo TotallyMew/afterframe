@@ -7,6 +7,27 @@ const EMPTY_SENTINEL = '__af_empty__';
 
 export const ModalPortalContext = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
+export function ViewToggle<T extends string>({ value, options, onChange, label = 'View mode' }: Readonly<{
+  value: T; options: readonly { value: T; label: string; icon: ReactNode }[]; onChange: (value: T) => void; label?: string;
+}>) {
+  return <fieldset className="af-view-toggle" aria-label={label}>
+    {options.map(option => <button key={option.value} type="button"
+      className={`af-icon-button ${value === option.value ? 'is-active' : ''}`} aria-pressed={value === option.value}
+      aria-label={option.label} title={option.label} onClick={() => onChange(option.value)}>{option.icon}</button>)}
+  </fieldset>;
+}
+
+export function SwitchField({ label, description, checked, disabled, onChange, children }: Readonly<{
+  label: string; description?: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void; children?: ReactNode;
+}>) {
+  return <div className="af-settings-row">
+    <label><span>{label}{description && <small>{description}</small>}</span>
+      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />
+    </label>
+    {children}
+  </div>;
+}
+
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => (
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'

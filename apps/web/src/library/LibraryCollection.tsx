@@ -14,7 +14,7 @@ import {
   watchedEpisodeCount, watchStatuses, type LibraryControls, type SavedTitle, type WatchStatus,
 } from '../library';
 import { useToast } from '../Toast';
-import { AfSelect, FilterPopover } from '../UiControls';
+import { AfSelect, FilterPopover, ViewToggle } from '../UiControls';
 import { FolderBar } from './FolderBar';
 import { FolderPickerPopover } from './FolderPickerPopover';
 import { LibraryStats } from './LibraryStats';
@@ -780,28 +780,10 @@ function LibraryControlsToolbar({
           })}
         </fieldset>
 
-        <fieldset className="af-view-toggle" aria-label="View mode">
-          <button
-            type="button"
-            className={`af-icon-button ${viewMode === 'grid' ? 'is-active' : ''}`}
-            aria-pressed={viewMode === 'grid'}
-            aria-label="Grid view"
-            title="Grid view"
-            onClick={() => onUpdateViewMode('grid')}
-          >
-            <Icon name="grid" />
-          </button>
-          <button
-            type="button"
-            className={`af-icon-button ${viewMode === 'list' ? 'is-active' : ''}`}
-            aria-pressed={viewMode === 'list'}
-            aria-label="List view"
-            title="List view"
-            onClick={() => onUpdateViewMode('list')}
-          >
-            <Icon name="list" />
-          </button>
-        </fieldset>
+        <ViewToggle value={viewMode} onChange={onUpdateViewMode} options={[
+          { value: 'grid', label: 'Grid view', icon: <Icon name="grid" /> },
+          { value: 'list', label: 'List view', icon: <Icon name="list" /> },
+        ]} />
       </div>
 
       <form

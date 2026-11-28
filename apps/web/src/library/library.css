@@ -317,24 +317,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.af-view-toggle {
-  display: inline-flex;
-  padding: 3px;
-  border: 1px solid var(--af-divider);
-  border-radius: var(--af-radius);
-  background: var(--af-panel);
-  gap: 2px;
-}
-.af-view-toggle .af-icon-button {
-  min-inline-size: 2.25rem;
-  min-block-size: 2.15rem;
-  border-radius: calc(var(--af-radius) - 2px);
-}
-.af-view-toggle .af-icon-button.is-active {
-  background: var(--af-raised);
-  color: var(--af-selection);
-}
-
 .af-lib-filter-bar { margin-block: 0; }
 .af-lib-filter-bar .af-input[type="date"] { color-scheme: dark; }
 

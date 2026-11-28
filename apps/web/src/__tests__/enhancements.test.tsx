@@ -91,7 +91,7 @@ describe('Afterframe web enhancements', () => {
     expect(request).not.toContain('collection=new');
     expect(screen.getByText(/announced premieres in the next 30 days/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'TV Shows' }).getAttribute('href')).toContain('period=upcoming');
-    expect(screen.getByRole('link', { name: 'Recent premieres' }).getAttribute('href')).not.toContain('period=upcoming');
+    expect(screen.getByRole('combobox', { name: 'Premiere window' }).textContent).toContain('Upcoming premieres');
     const rows = [...document.querySelectorAll('.af-release-row h3')].map(row => row.textContent);
     expect(rows).toEqual(['Earlier premiere', 'Later premiere']);
     fireEvent.submit(screen.getByRole('button', { name: 'Apply filters' }).closest('form')!);

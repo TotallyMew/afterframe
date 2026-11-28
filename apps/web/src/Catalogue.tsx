@@ -313,10 +313,22 @@ function CatalogueFilterControls({
   const moreFilterCount = ['from', 'to', 'runtime'].filter(key => Boolean(params.get(key))).length;
   const totalFilterCount = ['category', 'genre', 'decade', 'imdb', 'from', 'to', 'runtime'].filter(key => Boolean(params.get(key))).length;
   const genreOptions = catalogGenres.map(genre => [genre, genre] as const);
+  function changePremiereWindow(value: string) {
+    const next = new URLSearchParams(params);
+    if (value === 'upcoming') next.set('period', value);
+    else next.delete('period');
+    next.delete('page');
+    next.delete('imdb');
+    navigate(routeWithParams(path, next));
+  }
+  const premiereOptions = [['recent', 'Recent premieres · 60 days'], ['upcoming', 'Upcoming premieres · 30 days']] as const;
 
   if (isCompactBrowse) {
     return (
       <div className="af-mobile-browse-bar">
+        {releases && <AfSelect ariaLabel="Premiere window" className="af-mobile-quick-sort" value={params.get('period') === 'upcoming' ? 'upcoming' : 'recent'} options={[
+          { value: 'recent', label: 'Recent premieres' }, { value: 'upcoming', label: 'Upcoming premieres' },
+        ]} onChange={changePremiereWindow} />}
         {!search && !releases && (
           <AfSelect
             ariaLabel="Sort by"
@@ -351,6 +363,7 @@ function CatalogueFilterControls({
 
   return (
     <form className="af-field-bar" ref={formRef} onSubmit={onSubmit}>
+      {releases && <SelectField label="Premiere window" name="period" value={params.get('period') === 'upcoming' ? 'upcoming' : 'recent'} options={premiereOptions} onChange={changePremiereWindow} />}
       {!animeSearch && <SelectField label="Genre" name="category" empty="All genres" value={params.get('category') || params.get('genre') || ''} options={genreOptions} />}
       {!releases && <SelectField label="Decade" name="decade" empty="Any decade" value={params.get('decade') || ''} options={decadeOptions} />}
       {!search && <SelectField label="Minimum IMDb rating" name="imdb" empty="Any rating" value={imdbValue} options={imdbOptions} />}
@@ -494,14 +507,6 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
   }
 
   const upcoming = releases && params.get('period') === 'upcoming';
-  function setReleasePeriod(value: string) {
-    const nextParams = new URLSearchParams(params);
-    if (value) nextParams.set('period', value);
-    else nextParams.delete('period');
-    nextParams.delete('page');
-    nextParams.delete('imdb');
-    return routeWithParams(path, nextParams);
-  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -536,27 +541,13 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
   const readyCount = !loading && !error ? activeCount : null;
   const summaryCount = comicSearch ? readyCount : (total ?? readyCount);
   const pageStatusText = loading ? 'Loading more titles…' : (error || `${activeCount} titles shown`);
-
-  return <div className="af-wrap af-directory">
-    <PageHeading title={heading}>{releases && <>
-      {upcoming ? 'Popular titles with announced premieres in the next 30 days. Dates may change.' : 'Premieres from the last 60 days.'}{' '}
-      {type === 'tv' ? <>First series premieres; returning seasons and episodes are in the <a href={webHref('tv?view=schedule')}>weekly TV schedule</a>.</>
-        : 'Original movie release dates; cinema and streaming dates may differ.'}
-    </>}</PageHeading>
-    {path === 'tv' && <div className="af-directory-tabs"><CollectionTabs type="tv" active="tv" /></div>}
-    {(search || releases) && <div className={`af-directory-tabs${releases ? ' af-release-navigation' : ''}`}>
-      <RouteTabs active={setType(selected)} label={search ? 'Search type' : 'Release type'} tabs={[
+  const typeTabs = <RouteTabs active={setType(selected)} label={search ? 'Search type' : 'Release type'} tabs={[
         ...(search ? [[setType(''), 'All']] as const : []),
         [setType('movie'), 'Movies'],
         [setType('tv'), 'TV Shows'],
         ...(search ? [[setType('anime'), 'Anime'], [setType('comic'), 'Manga']] as const : []),
-      ]} />
-      {releases && <RouteTabs active={setReleasePeriod(upcoming ? 'upcoming' : '')} label="Premiere window" tabs={[
-        [setReleasePeriod(''), 'Recent premieres'],
-        [setReleasePeriod('upcoming'), 'Upcoming premieres'],
-      ]} />}
-    </div>}
-    {!comicSearch && (
+      ]} />;
+  const filterControls = !comicSearch && (
       <CatalogueFilterControls
         path={path}
         params={params}
@@ -576,9 +567,22 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
         onSubmit={submit}
         onSubmitMobile={submitMobile}
       />
-    )}
+    );
+
+  return <div className="af-wrap af-directory">
+    <PageHeading title={heading} />
+    {path === 'tv' && <div className="af-directory-tabs"><CollectionTabs type="tv" active="tv" /></div>}
+    {releases ? <div className="af-catalog-tools">{typeTabs}{filterControls}</div> : <>
+      {search && <div className="af-directory-tabs">{typeTabs}</div>}
+      {filterControls}
+    </>}
     {formError && <p className="af-state" id="year-error" role="alert">{formError}</p>}
     <ResultsSummary count={summaryCount} loading={loading && page === 1 && !activeCount} route={path} filters={params} clear={clear} labels={{ sort: sortLabel }} />
+    {releases && <p className="af-meta af-premiere-context">
+      {upcoming ? 'Popular titles with announced premieres in the next 30 days. Dates may change.' : 'Premieres from the last 60 days.'}{' '}
+      {type === 'tv' ? <>First series premieres; returning seasons and episodes are in the <a className="af-text-link" href={webHref('tv?view=schedule')}>weekly TV schedule</a>.</>
+        : 'Original movie release dates; cinema and streaming dates may differ.'}
+    </p>}
     <CatalogueResultsGrid comicSearch={comicSearch} releases={releases} upcoming={upcoming} comicItems={comicItems} items={items} controls={controls} />
     {search && selected === '' && inlineComics.length > 0 && <div className="af-discovery-shelves"><Shelf title="Matching manga" href={webHref(setType('comic'))}>
       {inlineComics.map(item => <ComicCard item={item} controls={controls} key={item.key} />)}

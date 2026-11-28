@@ -244,7 +244,7 @@ function SubtitleTracksPanel({
       }} options={orderedLanguages.map(language => ({ value: language, label: language }))} />
     </div>}
     <section className="af-subtitle-versions" aria-label="Subtitle versions">
-      {showForcedFilter && <div className="af-subtitle-filter" role="group" aria-label="Filter subtitle tracks">
+      {showForcedFilter && <div className="af-player-choice-group af-subtitle-filter" role="group" aria-label="Filter subtitle tracks">
         <button type="button" aria-pressed={!forcedOnly} onClick={() => onForcedOnlyChange(false)}>
           All ({tracksForLangCount})
         </button>
