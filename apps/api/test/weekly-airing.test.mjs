@@ -58,8 +58,12 @@ test('only Japanese weekly series are eligible; batch drops, movies, daily serie
     ...episodes(series(13, { format: 'ONA', tags: [{ name: 'Advertisement', rank: 80 }] }), [-7, 0, 7]),
     ...episodes(series(14, { format: 'TV_SHORT', duration: 5, tags: [{ name: 'Kids', rank: 90 }] }), [-7, 0, 7]),
     ...episodes(series(15, { format: 'TV', tags: [{ name: 'VTuber', rank: 90 }] }), [-7, 0, 7]),
+    ...episodes(series(16, { format: 'TV_SHORT', duration: 5 }), [-7, 0, 7]),
+    ...episodes(series(17, { tags: [{ name: 'Kids', rank: 100 }] }), [-7, 0, 7]),
+    ...episodes(series(18, { tags: [{ name: 'Kids', rank: 20 }, { name: 'Primarily Child Cast', rank: 100 }] }), [-7, 0, 7]),
   ];
-  assert.deepEqual([...new Set(weeklyAnimeEntries(input).map(entry => entry.media.id))], [1, 7, 14, 15]);
+  assert.deepEqual([...new Set(weeklyAnimeEntries(input).map(entry => entry.media.id))], [1, 7, 15, 18]);
+  assert.deepEqual([...new Set(weeklyAnimeEntries(input, { includeShortsAndKids: true }).map(entry => entry.media.id))], [1, 7, 14, 15, 16, 17, 18]);
 });
 
 test('catalog fallback rejects live-action namesakes and loosely similar anime titles', async () => {
@@ -177,6 +181,35 @@ test('unmatched weekly anime are hidden by default and remain available through 
   const included = await weeklyAiringSchedule(request, now);
   assert.equal(included.results.length, 1);
   assert.equal(included.unavailableCount, 1);
+});
+
+test('shorts and children’s anime need their own opt-in, independently of catalog availability', async context => {
+  const start = from + 420;
+  const media = [
+    { id: 123, title: { english: 'Main weekly anime' }, format: 'TV' },
+    { id: 900017, title: { english: 'Weekly short' }, format: 'TV_SHORT' },
+    { id: 900018, title: { english: 'Children’s weekly anime' }, format: 'TV', tags: [{ name: 'Kids', rank: 100 }] },
+    { id: 900019, title: { english: 'Unmatched children’s anime' }, format: 'TV', tags: [{ name: 'Kids', rank: 100 }] },
+  ];
+  context.mock.method(globalThis, 'fetch', async () => json({ data: { Page: { pageInfo: { hasNextPage: false }, airingSchedules: media.flatMap(item => [-7, 0, 7].map((offset, index) => ({
+    id: `${item.id}-${index}`, episode: index + 1, airingAt: start + offset * 86400, media: { countryOfOrigin: 'JP', ...item },
+  }))) } } }));
+  const tmdb = async (path, values) => ({ results: ['Weekly short', 'Children’s weekly anime'].includes(values.query)
+    ? [{ id: 17, name: values.query, original_language: 'ja', genre_ids: [16] }] : [] });
+  const request = params('anime', 420);
+  const normal = await weeklyAiringSchedule(request, now, tmdb);
+  assert.deepEqual(normal.results.map(item => item.title), ['Main weekly anime']);
+  assert.equal(normal.unavailableCount, 0);
+  request.set('includeUnavailable', '1');
+  assert.deepEqual((await weeklyAiringSchedule(request, now, tmdb)).results, normal.results);
+  request.set('includeShortsAndKids', '1');
+  const all = await weeklyAiringSchedule(request, now, tmdb);
+  assert.equal(all.results.length, 4);
+  assert.equal(all.unavailableCount, 1);
+  request.delete('includeUnavailable');
+  const catalogOnly = await weeklyAiringSchedule(request, now, tmdb);
+  assert.equal(catalogOnly.results.length, 3);
+  assert.ok(catalogOnly.results.every(item => item.catalog));
 });
 
 test('combines TV broadcasts and streaming, deduplicates episodes and respects timezone boundaries', async context => {

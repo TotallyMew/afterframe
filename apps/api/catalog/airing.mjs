@@ -33,13 +33,14 @@ async function providerJson(url, options = {}) {
   return response.json();
 }
 
-export function weeklyAnimeEntries(episodes) {
+export function weeklyAnimeEntries(episodes, { includeShortsAndKids = false } = {}) {
   const groups = new Map();
   for (const entry of episodes) {
     const media = entry?.media;
     if (!media || media.isAdult || media.countryOfOrigin !== 'JP'
       || !['TV', 'TV_SHORT', 'ONA'].includes(media.format) || media.episodes === 1) continue;
     const tags = new Set((media.tags || []).filter(tag => tag.rank >= 50).map(tag => tag.name));
+    if (!includeShortsAndKids && (media.format === 'TV_SHORT' || tags.has('Kids'))) continue;
     const webExtra = media.format === 'ONA' && (tags.has('Advertisement')
       || (tags.has('VTuber') && media.duration > 0 && media.duration <= 5));
     if (webExtra) continue;
@@ -81,7 +82,7 @@ function splitCourMapping(media, mappings) {
   return null;
 }
 
-async function animeSchedule(from, to, tmdb) {
+async function animeSchedule(from, to, tmdb, includeShortsAndKids) {
   const episodes = [];
   // Paginate the schedule itself so multiple episodes and less popular titles are included.
   for (let page = 1; page <= 40; page++) {
@@ -99,7 +100,7 @@ async function animeSchedule(from, to, tmdb) {
     if (!result.pageInfo?.hasNextPage) break;
     if (page === 40) throw new Error('The anime schedule is too large. Please try again later.');
   }
-  const eligible = weeklyAnimeEntries(episodes).filter(entry => entry.airingAt >= from && entry.airingAt < to);
+  const eligible = weeklyAnimeEntries(episodes, { includeShortsAndKids }).filter(entry => entry.airingAt >= from && entry.airingAt < to);
   const mappings = eligible.length
     ? await animeCatalogTitles([...new Set(eligible.flatMap(entry => [entry.media.id,
       ...(entry.media.relations?.edges || []).filter(edge => edge.relationType === 'PREQUEL' && edge.node?.type === 'ANIME').map(edge => edge.node.id),
@@ -166,7 +167,7 @@ export async function weeklyAiringSchedule(params, now = Date.now(), tmdb = null
     || Math.abs(from - now / 1000) > 36 * day) {
     throw invalid('Choose a week within the previous or next four weeks.');
   }
-  const entries = type === 'anime' ? await animeSchedule(from, to, tmdb) : await tvSchedule(from, to);
+  const entries = type === 'anime' ? await animeSchedule(from, to, tmdb, params.get('includeShortsAndKids') === '1') : await tvSchedule(from, to);
   const seen = new Set();
   const results = entries.filter(entry => {
     if (!entry.id || !Number.isFinite(entry.airingAt) || entry.airingAt < from || entry.airingAt >= to || seen.has(entry.id)) return false;

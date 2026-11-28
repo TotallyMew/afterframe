@@ -45,6 +45,7 @@ export function AiringSchedulePage({ type }: Readonly<{ type: 'anime' | 'tv' }>)
   const [retry, setRetry] = useState(0);
   const [data, setData] = useState<AiringEntry[]>();
   const [showUnavailable, setShowUnavailable] = useState(false);
+  const [includeShortsAndKids, setIncludeShortsAndKids] = useState(false);
   const [unavailableCount, setUnavailableCount] = useState(0);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -67,6 +68,7 @@ export function AiringSchedulePage({ type }: Readonly<{ type: 'anime' | 'tv' }>)
     setError('');
     const params = new URLSearchParams({ type, from: String(from), to: String(to) });
     if (type === 'anime' && showUnavailable) params.set('includeUnavailable', '1');
+    if (type === 'anime' && includeShortsAndKids) params.set('includeShortsAndKids', '1');
     request<{ results: AiringEntry[]; unavailableCount?: number }>(`/api/airing-schedule?${params}`, { signal: task.signal })
       .then(result => {
         if (!Array.isArray(result.results) || result.results.some(entry => !entry || typeof entry.title !== 'string' || !Number.isFinite(entry.airingAt))) {
@@ -80,7 +82,7 @@ export function AiringSchedulePage({ type }: Readonly<{ type: 'anime' | 'tv' }>)
       .catch(cause => { if (!task.signal.aborted) setError(cause.message); })
       .finally(() => { if (!task.signal.aborted) setLoading(false); });
     return () => task.abort();
-  }, [type, from, to, retry, showUnavailable]);
+  }, [type, from, to, retry, showUnavailable, includeShortsAndKids]);
 
   // On compact screens start at today, while retaining the Sunday–Saturday reading order.
   useEffect(() => {
@@ -107,15 +109,22 @@ export function AiringSchedulePage({ type }: Readonly<{ type: 'anime' | 'tv' }>)
         </div>
       </header>
       <p className="af-airing-context">Times in {timezone}.{type === 'tv' ? ' US TV & worldwide streaming.' : ' Japanese anime with weekly episode releases. Original broadcast times; streaming availability may vary.'}</p>
-      {type === 'anime' && <label className="af-airing-availability">
-        <input type="checkbox" checked={showUnavailable} onChange={event => setShowUnavailable(event.target.checked)} />
-        Show unavailable titles{!loading && unavailableCount > 0 ? ` (${unavailableCount})` : ''}
-      </label>}
+      {type === 'anime' && <div className="af-airing-filters" role="group" aria-label="Anime schedule filters">
+        <label className="af-airing-availability">
+          <input type="checkbox" checked={includeShortsAndKids} onChange={event => setIncludeShortsAndKids(event.target.checked)} />
+          Include shorts &amp; children's anime
+        </label>
+        <label className="af-airing-availability">
+          <input type="checkbox" checked={showUnavailable} onChange={event => setShowUnavailable(event.target.checked)} />
+          Show unavailable titles{!loading && unavailableCount > 0 ? ` (${unavailableCount})` : ''}
+        </label>
+      </div>}
       {loading && <Loading shape="rows" label="Loading weekly schedule…" />}
       {error && <p className="af-state" role="alert">{error} <button className="af-text-link" type="button" onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
       {!loading && !error && <>
         {data?.length === 0 && <output className="af-state">{type === 'anime' && !showUnavailable && unavailableCount > 0
           ? 'No catalog titles are scheduled for this week. Enable “Show unavailable titles” to see more releases.'
+          : type === 'anime' ? 'No episodes match these filters this week. Try changing the filters or week.'
           : 'No episodes are scheduled for this week. Try another week.'}</output>}
         <div className="af-airing-board" ref={board} role="region" aria-label="Seven-day airing schedule" tabIndex={0}>
           {week.days.map(date => {

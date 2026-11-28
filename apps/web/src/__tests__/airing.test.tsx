@@ -55,6 +55,7 @@ describe('Weekly airing schedule', () => {
     expect(await screen.findByText('No episodes are scheduled for this week. Try another week.')).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(screen.getByText(/US TV & worldwide streaming/)).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
   });
 
   it('hides unavailable titles by default and labels them only after opting in', async () => {
@@ -78,5 +79,27 @@ describe('Weekly airing schedule', () => {
     expect(airingCountdown(now / 1000 + 1, now)).toBe('In 1m');
     expect(airingCountdown(now / 1000 + 3660, now)).toBe('In 1h 1m');
     expect(airingCountdown(now / 1000 + 2 * 86400 + 3600, now)).toBe('In 2d 1h');
+  });
+
+  it('includes shorts and children’s anime only when requested and preserves the availability filter', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => new Response(JSON.stringify({ results: String(input).includes('includeShortsAndKids=1') ? [{
+      id: 'short', title: 'GelPiyo 2', episode: 6, airingAt: Date.now() / 1000, timeKnown: true, catalog: 'tv/309774',
+    }] : [] })));
+    render(<AiringSchedulePage type="anime" />);
+    const shorts = screen.getByRole('checkbox', { name: "Include shorts & children's anime" });
+    expect((shorts as HTMLInputElement).checked).toBe(false);
+    expect(await screen.findByText(/No episodes match these filters/)).toBeTruthy();
+    expect(String(fetchMock.mock.calls[0][0])).not.toContain('includeShortsAndKids');
+    fireEvent.click(shorts);
+    expect(await screen.findByRole('link', { name: /GelPiyo 2/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Show unavailable titles/ }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(String(fetchMock.mock.calls[2][0])).toContain('includeShortsAndKids=1');
+    expect(String(fetchMock.mock.calls[2][0])).toContain('includeUnavailable=1');
+    await screen.findByText('Live');
+    fireEvent.click(shorts);
+    expect(await screen.findByText(/No episodes match these filters/)).toBeTruthy();
+    expect(String(fetchMock.mock.calls[3][0])).not.toContain('includeShortsAndKids');
+    expect(String(fetchMock.mock.calls[3][0])).toContain('includeUnavailable=1');
   });
 });
