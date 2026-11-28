@@ -222,7 +222,6 @@ function PlayerSettingsBody({
   onEmnexAudioChange,
   onEmnexServerChange,
   onHlsLevelChange,
-  onOpenProviderSources,
 }: Readonly<{
   media: ActiveMedia;
   isEmnex?: boolean;
@@ -295,9 +294,6 @@ function PlayerSettingsBody({
         {nativeAudioTracks.map(t => <option key={t.index} value={t.index}>{t.label}</option>)}
       </select>
     </label>}
-    {isCineSrc && <button type="button" className="af-player-provider-toggle" onClick={onOpenProviderSources}>
-      <span>Provider video sources</span><Icon name="right" />
-    </button>}
   </>;
 }
 

@@ -176,11 +176,18 @@ describe('PlayerPage regressions', () => {
     expect(container.querySelector('iframe')).toBe(initialIframe);
     await waitFor(() => expect(container.querySelector('.af-embed-loading')).toBeNull());
 
-    // Switching to CineSrc controls preserves current playback timestamp
-    fireEvent.click(screen.getByRole('button', { name: /Provider video sources/i }));
-    const reloaded = container.querySelector('iframe')!;
-    expect(new URL(reloaded.src).searchParams.get('controls')).toBe('true');
-    expect(new URL(reloaded.src).searchParams.get('t')).toBe('11');
+    // Normal playback keeps Afterframe controls and offers no provider switch.
+    expect(screen.queryByRole('button', { name: /Provider video sources|Use CineSrc controls|Use EmnexAnime/ })).toBeNull();
+    expect(container.querySelector('.af-embed-notice')).toBeNull();
+    expect(new URL(container.querySelector('iframe')!.src).searchParams.get('controls')).toBe('false');
+    // Provider controls are a recovery option only after the primary stream reports failure.
+    await act(async () => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://cinesrc.st', source: iframe.contentWindow, data: { type: 'cinesrc:error', message: 'Source failed' },
+    })));
+    const fallback = await screen.findAllByRole('button', { name: 'Try fallback controls' });
+    fireEvent.click(fallback[0]);
+    expect(new URL(container.querySelector('iframe')!.src).searchParams.get('controls')).toBe('true');
+    expect(new URL(container.querySelector('iframe')!.src).searchParams.get('t')).toBe('11');
   });
 
   it('plays anime via EmnexAnime HLS video and falls back to CineSrc when EmnexAnime fails', async () => {
@@ -226,7 +233,7 @@ describe('PlayerPage regressions', () => {
 
     await waitFor(() => {
       expect(container.querySelector('video')).not.toBeNull();
-      expect(screen.getByText(/EmnexAnime · HD-2 · SUB/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Use CineSrc|Use EmnexAnime/ })).toBeNull();
     });
     expect(container.querySelector('iframe')).toBeNull();
     unmount();
@@ -482,11 +489,11 @@ describe('PlayerPage regressions', () => {
     const controls = makeControls();
     const { container, rerender } = render(<PlayerPage route={ep1} controls={controls} />);
 
-    await waitFor(() => expect(screen.getByText(/EmnexAnime · HD-1 · SUB/)).toBeTruthy());
+    await waitFor(() => expect(requestedStreams.some(u => u.includes('/113415/1') && u.includes('type=sub'))).toBe(true));
 
     // Select Dub in E1
     fireEvent.click(screen.getByRole('button', { name: 'Dub' }));
-    await waitFor(() => expect(screen.getByText(/EmnexAnime · HD-1 · DUB/)).toBeTruthy());
+    await waitFor(() => expect(requestedStreams.some(u => u.includes('/113415/1') && u.includes('type=dub'))).toBe(true));
 
     // Simulate active fullscreen on .af-watch-stage before advancing to E2
     const stage = container.querySelector('.af-watch-stage')!;

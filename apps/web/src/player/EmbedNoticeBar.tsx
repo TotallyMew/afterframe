@@ -40,11 +40,11 @@ export function EmbedNoticeBar({
       <output className="af-embed-notice-text">{detail}</output>
     </div>
     <div className="af-actions af-source-actions">
-      {animeEligible && <button type="button" className="af-button af-secondary af-source-btn" onClick={() => onSwitchProvider(animePlayers[provider].next)}>
-        Use {animePlayers[animePlayers[provider].next].label}
+      {animeEligible && embedStatus.canRetry && <button type="button" className="af-button af-secondary af-source-btn" onClick={() => onSwitchProvider(animePlayers[provider].next)}>
+        Try fallback source
       </button>}
-      {provider === 'cinesrc' && <button type="button" className="af-button af-secondary af-source-btn" onClick={onToggleProviderControls}>
-        {providerControls ? 'Use Afterframe controls' : 'Use CineSrc controls'}
+      {provider === 'cinesrc' && (providerControls || embedStatus.canRetry) && <button type="button" className="af-button af-secondary af-source-btn" onClick={onToggleProviderControls}>
+        {providerControls ? 'Return to Afterframe controls' : 'Try fallback controls'}
       </button>}
       {(embedStatus.canRetry || provider === 'cinesrc' || provider === 'emnex') && <button type="button" className="af-button af-secondary af-source-btn" onClick={onReload}>
         Reload

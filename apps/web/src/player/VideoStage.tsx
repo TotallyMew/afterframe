@@ -904,7 +904,7 @@ function EmbedRecoveryCard({
       <p>{message}</p>
       <div className="af-actions">
         {isCineSrc && <button type="button" className="af-button af-primary" onClick={onTryCineControls}>
-          Try CineSrc controls
+          Try fallback controls
         </button>}
         {animeEligible && <button type="button" className={`af-button ${isCineSrc ? 'af-secondary' : 'af-primary'}`}
           onClick={() => onSwitchProvider(nextProvider)}>
@@ -1061,7 +1061,7 @@ function computeStageVisibility(opts: {
   const showCineLoading = hasMsg && !opts.embedStatus.canRetry && (cineActive || (opts.isEmnex && !opts.pictureVisible));
   const showCineRecovery = hasMsg && opts.embedStatus.canRetry && !opts.pictureVisible && (cineActive || opts.isEmnex);
   const showPictureLayer = opts.isNativeVideo || (opts.isCineSrc && opts.pictureVisible);
-  const showEmbedNotice = opts.mediaEmbed && (opts.embedStatus.canRetry || opts.providerControls || opts.animeEligible || opts.provider !== 'cinesrc');
+  const showEmbedNotice = opts.mediaEmbed && (opts.embedStatus.canRetry || opts.providerControls || Boolean(opts.emnexStream?.fallbackFrom));
   const emnexStreamMeta = opts.isEmnex && opts.emnexStream
     ? `${opts.emnexStream.provider} · ${opts.emnexStream.type.toUpperCase()}`
     : undefined;

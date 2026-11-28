@@ -215,7 +215,7 @@ function resolveRoutePageContent(
   if (matches.title) return { page: <DetailsPage key={path} type={matches.title[1] as MediaType} id={Number(matches.title[2])} controls={controls} />, fallbackShape: 'hero' };
   if (matches.playerRoute && matches.playerKey) return { page: <PlayerPage key={matches.playerKey} route={matches.playerRoute} controls={controls} />, fallbackShape: 'hero' };
   if ((path === 'anime' || path === 'tv') && new URLSearchParams(query).get('view') === 'schedule') {
-    return { page: <AiringSchedulePage key={path} type={path} />, fallbackShape: 'rows' };
+    return { page: <AiringSchedulePage key={path} type={path} controls={controls} />, fallbackShape: 'rows' };
   }
   if (matches.catalogue) return { page: <Catalogue key={route} route={route} controls={controls} />, fallbackShape: 'posters' };
   if (path === 'anime') return { page: <AnimePage key={route} query={query} controls={controls} />, fallbackShape: 'posters' };

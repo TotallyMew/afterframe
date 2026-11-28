@@ -78,6 +78,26 @@ describe('Afterframe web enhancements', () => {
     expect(normalizeRouteString('\\\\evil.example/phish')).toBe('evil.example/phish');
   });
 
+  it('separates upcoming premieres from recent releases, sorts visible dates, and preserves the window through filters and media changes', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => new Response(JSON.stringify(String(input).includes('/api/browse') ? { results: [
+      { id: 990101, media_type: 'movie', title: 'Later premiere', release_date: '2026-12-20' },
+      { id: 990102, media_type: 'movie', title: 'Earlier premiere', release_date: '2026-12-02' },
+    ], nextPage: null, total: 2 } : { ratings: {} })));
+    render(<Catalogue route="new?period=upcoming&type=movie" controls={makeControls()} />);
+    expect(screen.getByRole('heading', { name: 'New & Upcoming', level: 1 })).toBeTruthy();
+    expect(await screen.findByText('Earlier premiere')).toBeTruthy();
+    const request = String(fetchMock.mock.calls[0][0]);
+    expect(request).toContain('collection=upcoming');
+    expect(request).not.toContain('collection=new');
+    expect(screen.getByText(/announced premieres in the next 30 days/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'TV Shows' }).getAttribute('href')).toContain('period=upcoming');
+    expect(screen.getByRole('link', { name: 'Recent premieres' }).getAttribute('href')).not.toContain('period=upcoming');
+    const rows = [...document.querySelectorAll('.af-release-row h3')].map(row => row.textContent);
+    expect(rows).toEqual(['Earlier premiere', 'Later premiere']);
+    fireEvent.submit(screen.getByRole('button', { name: 'Apply filters' }).closest('form')!);
+    expect(window.location.search).toContain('period=upcoming');
+  });
+
   it('respects singleKeyShortcuts: false for / and ? while keeping Ctrl+K active', () => {
     const controls = makeControls({
       library: {

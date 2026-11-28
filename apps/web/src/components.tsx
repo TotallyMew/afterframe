@@ -248,7 +248,7 @@ export function Shelf({ title, children, href, hrefLabel = 'View all', actions, 
 
 const pages = [
   ['Movies', 'movies'], ['TV Shows', 'tv'], ['Anime', 'anime'],
-  ['Manga', 'comics'], ['Releases', 'new'], ['For You', 'recommendations'],
+  ['Manga', 'comics'], ['New & Upcoming', 'new'], ['For You', 'recommendations'],
 ];
 
 type SearchEntry =
@@ -401,7 +401,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
   const quickCommands: Extract<SearchEntry, { kind: 'command' }>[] = [
     { kind: 'command', key: 'cmd-watchlist', title: 'Library', subtitle: 'Open your library, stats, ratings, and history', icon: 'bookmark', run: () => { navigate('watchlist'); close(); } },
     { kind: 'command', key: 'cmd-comics', title: 'Manga', subtitle: 'Browse and read manga, manhwa, and manhua', icon: 'book', run: () => { navigate('comics'); close(); } },
-    { kind: 'command', key: 'cmd-releases', title: 'New Releases', subtitle: 'Weekly movies and TV releases', icon: 'clock', run: () => { navigate('new'); close(); } },
+    { kind: 'command', key: 'cmd-releases', title: 'New & Upcoming', subtitle: 'Recent and upcoming movie and series premieres', icon: 'clock', run: () => { navigate('new'); close(); } },
     { kind: 'command', key: 'cmd-settings', title: 'Settings', subtitle: 'Playback, spoilers, interface, and API keys', icon: 'settings', run: () => { close(); openSettings('general', null); } },
     { kind: 'command', key: 'cmd-shortcuts', title: 'Keyboard shortcuts', subtitle: 'View all keyboard shortcuts (?)', icon: 'search', run: () => { close(); window.dispatchEvent(new Event('afterframe-shortcuts')); } },
   ];

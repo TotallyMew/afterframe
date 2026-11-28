@@ -54,6 +54,14 @@ function applyDateBounds(results, date, { decade, sort, from, to }) {
 }
 
 function applyCollectionParams(results, type, date, collection) {
+  if (collection === 'upcoming') {
+    const now = Date.now();
+    results[`${date}.gte`] = new Date(now + 86400000).toISOString().slice(0, 10);
+    results[`${date}.lte`] = new Date(now + 30 * 86400000).toISOString().slice(0, 10);
+    // Future premieres rarely have votes. Surface popular announcements without requiring ratings.
+    results.sort_by = 'popularity.desc';
+    delete results['vote_count.gte'];
+  }
   if (collection === 'new') {
     const start = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10);
     if (!results[`${date}.gte`] || results[`${date}.gte`] < start) results[`${date}.gte`] = start;

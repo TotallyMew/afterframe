@@ -1,51 +1,66 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { CollectionTabs, PageHeading } from './Catalogue';
 import { Artwork, Icon, Loading } from './components';
-import { request, routeWithParams, searchHref, webHref } from './catalog';
+import { request, routeWithParams, webHref } from './catalog';
 import { currentLocationHref } from './router';
 import { airingCountdown, airingWeek, localDayKey, type AiringEntry } from './airing';
 import './airing.css';
+import { useMediaQuery } from './UiControls';
+import type { LibraryControls } from './library';
+import { ScheduleDetails } from './ScheduleDetails';
 
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' });
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
-function scheduleHref(entry: AiringEntry, type: 'anime' | 'tv') {
-  if (!/^(tv|movie)\/[1-9]\d{0,9}$/.test(entry.catalog || '')) return type === 'tv' ? searchHref(entry.title, { type }) : null;
+function scheduleHref(entry: AiringEntry) {
+  if (!/^(tv|movie)\/[1-9]\d{0,9}$/.test(entry.catalog || '')) return null;
   const params = new URLSearchParams({ back: currentLocationHref() });
   if (entry.catalog?.startsWith('tv/') && entry.catalogSeason) params.set('season', String(entry.catalogSeason));
   return webHref(routeWithParams(entry.catalog!, params));
 }
 
-function ScheduleEntry({ entry, type, now }: Readonly<{ entry: AiringEntry; type: 'anime' | 'tv'; now: number }>) {
+function ScheduleEntry({ entry, now, next, onOpen }: Readonly<{ entry: AiringEntry; now: number; next: boolean; onOpen: (entry: AiringEntry) => void }>) {
   const date = new Date(entry.airingAt * 1000);
-  const poster = /^https:\/\/(s4\.anilist\.co|static\.tvmaze\.com)\//.test(entry.poster || '') ? entry.poster : undefined;
+  const poster = /^https:\/\/(s4\.anilist\.co|static\.tvmaze\.com|image\.tmdb\.org)\//.test(entry.poster || '') ? entry.poster : undefined;
   const episode = entry.episode ? `Ep ${entry.episode}` : 'Special';
   const label = entry.season ? `S${entry.season} · ${episode}` : episode;
-  const href = scheduleHref(entry, type);
+  const href = scheduleHref(entry);
+  const aired = entry.timeKnown ? entry.airingAt * 1000 <= now : localDayKey(date) < localDayKey(new Date(now));
+  function open(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onOpen(entry);
+  }
   const content = <>
       <span className="af-airing-art"><Artwork src={poster} loading="lazy" width={38} height={55} fallback={<Icon name="film" />} /></span>
       <span className="af-airing-copy">
         <strong title={entry.title}>{entry.title}</strong>
-        <span className="af-airing-episode">{label} · <time dateTime={date.toISOString()} title={fullDate.format(date)}>{entry.timeKnown ? airingCountdown(entry.airingAt, now) : shortDate.format(date)}</time></span>
-        <span className="af-airing-time">{entry.timeKnown ? clock.format(date) : 'Time TBA'}{entry.network ? ` · ${entry.network}` : ''}</span>
+        <span className="af-airing-episode">{label} · <time dateTime={date.toISOString()} title={fullDate.format(date)}>{entry.timeKnown ? clock.format(date) : 'Time TBA'}</time></span>
+        <span className={`af-airing-status${aired ? ' is-aired' : ''}`}>{next ? 'Next up · ' : ''}{aired ? 'Aired' : entry.timeKnown ? airingCountdown(entry.airingAt, now) : shortDate.format(date)}</span>
+        {entry.network && <span className="af-airing-time">{entry.network}</span>}
         {!href && <span className="af-airing-time">Not in catalog</span>}
       </span>
   </>;
-  return <li>
-    {href ? <a className="af-airing-entry" href={href}>{content}</a>
-      : <div className="af-airing-entry is-unavailable" title="This anime has no match in the connected catalog.">{content}</div>}
+  return <li className={`${aired ? 'is-aired' : 'is-upcoming'}${next ? ' is-next' : ''}`}>
+    {href ? <a className="af-airing-entry" href={href} aria-haspopup="dialog" onClickCapture={open}>{content}</a>
+      : <div className="af-airing-entry is-unavailable" title="This title has no match in the connected catalog.">{content}</div>}
   </li>;
 }
 
-export function AiringSchedulePage({ type }: Readonly<{ type: 'anime' | 'tv' }>) {
+export function AiringSchedulePage({ type, controls }: Readonly<{ type: 'anime' | 'tv'; controls?: LibraryControls }>) {
   const [now, setNow] = useState(Date.now);
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
   const [data, setData] = useState<AiringEntry[]>();
   const [showUnavailable, setShowUnavailable] = useState(false);
   const [includeShortsAndKids, setIncludeShortsAndKids] = useState(false);
+  const [libraryOnly, setLibraryOnly] = useState(false);
+  const [view, setView] = useState<'week' | 'list'>();
+  const [selected, setSelected] = useState<AiringEntry>();
+  const compact = useMediaQuery('(max-width: 45rem)');
+  const mode = view || (compact ? 'list' : 'week');
   const [unavailableCount, setUnavailableCount] = useState(0);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -88,11 +103,14 @@ export function AiringSchedulePage({ type }: Readonly<{ type: 'anime' | 'tv' }>)
   useEffect(() => {
     const container = board.current;
     const column = container?.querySelector<HTMLElement>('[data-today="true"]');
-    if (container && column) container.scrollLeft = column.offsetLeft - container.offsetLeft;
-  }, [from, data]);
+    if (mode === 'week' && container && column) container.scrollLeft = column.offsetLeft - container.offsetLeft;
+  }, [from, data, mode]);
 
+  const libraryKeys = new Set(controls ? [...Object.keys(controls.library.saved), ...Object.keys(controls.library.watched), ...Object.keys(controls.library.progress)].map(key => key.split('/')[0]) : []);
+  const visible = [...(data ?? [])].filter(entry => !libraryOnly || libraryKeys.has((entry.catalog || '').replace('/', '-'))).sort((a, b) => a.airingAt - b.airingAt || a.title.localeCompare(b.title));
+  const next = visible.find(entry => entry.timeKnown && entry.airingAt * 1000 > now)?.id;
   const groups = new Map(week.days.map(date => [localDayKey(date), [] as AiringEntry[]]));
-  for (const entry of data ?? []) groups.get(localDayKey(new Date(entry.airingAt * 1000)))?.push(entry);
+  for (const entry of visible) groups.get(localDayKey(new Date(entry.airingAt * 1000)))?.push(entry);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll('_', ' ');
 
   return <div className="af-wrap af-directory af-airing-page">
@@ -108,8 +126,10 @@ export function AiringSchedulePage({ type }: Readonly<{ type: 'anime' | 'tv' }>)
           {offset !== 0 && <button className="af-text-link" type="button" onClick={() => setOffset(0)}>This week</button>}
         </div>
       </header>
-      <p className="af-airing-context">Times in {timezone}.{type === 'tv' ? ' US TV & worldwide streaming.' : ' Japanese anime with weekly episode releases. Original broadcast times; streaming availability may vary.'}</p>
-      {type === 'anime' && <div className="af-airing-filters" role="group" aria-label="Anime schedule filters">
+      <p className="af-airing-context">Times in {timezone}.{type === 'tv' ? ' Weekly scripted series from US broadcasts & global streaming services. Original release times; availability may vary.' : ' Japanese anime with weekly episode releases. Original broadcast times; streaming availability may vary.'}</p>
+      <div className="af-airing-filters" role="group" aria-label="Schedule filters">
+        {controls && <label className="af-airing-availability"><input type="checkbox" checked={libraryOnly} disabled={!controls.ready} onChange={event => setLibraryOnly(event.target.checked)} />Library only</label>}
+        {type === 'anime' && <>
         <label className="af-airing-availability">
           <input type="checkbox" checked={includeShortsAndKids} onChange={event => setIncludeShortsAndKids(event.target.checked)} />
           Include shorts &amp; children's anime
@@ -118,27 +138,39 @@ export function AiringSchedulePage({ type }: Readonly<{ type: 'anime' | 'tv' }>)
           <input type="checkbox" checked={showUnavailable} onChange={event => setShowUnavailable(event.target.checked)} />
           Show unavailable titles{!loading && unavailableCount > 0 ? ` (${unavailableCount})` : ''}
         </label>
-      </div>}
+        </>}
+        <div className="af-airing-views" role="group" aria-label="Schedule layout">
+          <button type="button" aria-pressed={mode === 'week'} onClick={() => setView('week')}>Week</button>
+          <button type="button" aria-pressed={mode === 'list'} onClick={() => setView('list')}>List</button>
+        </div>
+      </div>
       {loading && <Loading shape="rows" label="Loading weekly schedule…" />}
       {error && <p className="af-state" role="alert">{error} <button className="af-text-link" type="button" onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
       {!loading && !error && <>
-        {data?.length === 0 && <output className="af-state">{type === 'anime' && !showUnavailable && unavailableCount > 0
+        {visible.length === 0 && <output className="af-state">{libraryOnly ? 'No titles from your library are scheduled this week.' : type === 'anime' && !showUnavailable && unavailableCount > 0
           ? 'No catalog titles are scheduled for this week. Enable “Show unavailable titles” to see more releases.'
           : type === 'anime' ? 'No episodes match these filters this week. Try changing the filters or week.'
-          : 'No episodes are scheduled for this week. Try another week.'}</output>}
-        <div className="af-airing-board" ref={board} role="region" aria-label="Seven-day airing schedule" tabIndex={0}>
+          : 'No catalog-matched weekly scripted episodes are scheduled for this week. Try another week.'}</output>}
+        <div className={`af-airing-board${mode === 'list' ? ' is-list' : ''}`} ref={board} role="region" aria-label="Seven-day airing schedule" tabIndex={0}>
           {week.days.map(date => {
             const key = localDayKey(date);
             const isToday = key === today;
             const entries = groups.get(key)!;
+            const nextIndex = entries.findIndex(entry => entry.airingAt * 1000 > now);
+            const markerIndex = nextIndex < 0 ? entries.length : nextIndex;
+            const marker = <li className="af-airing-now"><time dateTime={new Date(now).toISOString()}>Now · {clock.format(now)}</time></li>;
             return <section key={key} className="af-airing-day" data-today={isToday} aria-label={`${weekday.format(date)}, ${shortDate.format(date)}${isToday ? ', today' : ''}`}>
               <header><h3>{weekday.format(date)}{isToday && <span>Today</span>}</h3><time dateTime={key}>{shortDate.format(date)}</time></header>
-              {entries.length ? <ul>{entries.map(entry => <ScheduleEntry key={entry.id} entry={entry} type={type} now={now} />)}</ul> : <p className="af-airing-empty">No episodes scheduled</p>}
+              {entries.length ? <ul>{entries.map((entry, index) => <Fragment key={entry.id}>
+                {isToday && index === markerIndex && marker}
+                <ScheduleEntry entry={entry} now={now} next={entry.id === next} onOpen={setSelected} />
+              </Fragment>)}{isToday && markerIndex === entries.length && marker}</ul> : <p className="af-airing-empty">No episodes scheduled</p>}
             </section>;
           })}
         </div>
       </>}
       <p className="af-airing-source">Schedule data by {type === 'anime' ? <a href="https://anilist.co">AniList</a> : <><a href="https://www.tvmaze.com">TVmaze</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA</a></>}. Schedules may change.</p>
     </section>
+    {selected && scheduleHref(selected) && <ScheduleDetails entry={selected} type={type} controls={controls} href={scheduleHref(selected)!} onClose={() => setSelected(undefined)} />}
   </div>;
 }

@@ -327,6 +327,8 @@ a.af-episode-title:hover { color: var(--af-selection); }
 .af-poster-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: clamp(12px, 1.5vw, 22px); row-gap: clamp(20px, 2.2vw, 34px); }
 .af-pagination { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 28px; }
 .af-release-week { margin-block: 26px; }
+.af-release-navigation { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--af-space-4); }
+.af-release-navigation .af-route-tabs { flex: 0 1 auto; }
 .af-release-week h2 { margin-bottom: 12px; font-size: var(--af-type-section); }
 .af-release-row { display: grid; grid-template-columns: 70px minmax(105px, 195px) minmax(0, 1fr) auto; align-items: center; gap: clamp(9px, 2vw, 24px); padding-block: 13px; border-top: 1px solid var(--af-divider); }
 .af-release-date { color: var(--af-secondary-ink); font-size: var(--af-type-supplemental); font-variant-numeric: tabular-nums; }

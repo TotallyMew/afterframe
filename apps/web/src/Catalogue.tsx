@@ -121,6 +121,7 @@ function filterRoute(route: string, values: FormData, current: URLSearchParams) 
   if (current.get('q')) params.set('q', current.get('q')!);
   if (current.get('type')) params.set('type', current.get('type')!);
   if (current.get('collection')) params.set('collection', current.get('collection')!);
+  if (current.get('period')) params.set('period', current.get('period')!);
   for (const [key, value] of values) if (typeof value === 'string' && value.trim()) params.set(key, value.trim());
   return routeWithParams(route, params);
 }
@@ -133,9 +134,9 @@ function weekOf(date: string) {
 
 const releaseDay = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
-function Releases({ items, controls }: Readonly<{ items: Title[]; controls: LibraryControls }>) {
+function Releases({ items, controls, upcoming }: Readonly<{ items: Title[]; controls: LibraryControls; upcoming: boolean }>) {
   const groups = new Map<string, Title[]>();
-  for (const item of items) {
+  for (const item of [...items].sort((a, b) => (upcoming ? 1 : -1) * (a.date || '').localeCompare(b.date || '') || a.title.localeCompare(b.title))) {
     const week = item.date && /^\d{4}-\d{2}-\d{2}$/.test(item.date) ? weekOf(item.date) : '';
     const group = groups.get(week) ?? [];
     group.push(item);
@@ -178,7 +179,7 @@ type CachedCatalogue = {
 
 function resolveCatalogueHeading(search: boolean, text: string, releases: boolean, collection: string | null, type: MediaType): string {
   if (search) return text ? `Results for “${text}”` : 'Search';
-  if (releases) return 'New Releases';
+  if (releases) return 'New & Upcoming';
   if (collection === 'gems') return 'Hidden gems';
   return type === 'tv' ? 'TV Shows' : 'Movies';
 }
@@ -249,7 +250,11 @@ function buildCatalogueQueryParams(
     queryParams.delete('type');
     queryParams.set('category', 'Anime');
   }
-  if (opts.releases) queryParams.set('collection', 'new');
+  if (opts.releases) {
+    queryParams.set('collection', queryParams.get('period') === 'upcoming' ? 'upcoming' : 'new');
+    queryParams.delete('period');
+    queryParams.delete('sort');
+  }
   if (opts.search) queryParams.set('q', opts.text);
   queryParams.set('page', String(opts.page));
   return queryParams;
@@ -363,12 +368,14 @@ function CatalogueFilterControls({
 function CatalogueResultsGrid({
   comicSearch,
   releases,
+  upcoming,
   comicItems,
   items,
   controls,
 }: Readonly<{
   comicSearch: boolean;
   releases: boolean;
+  upcoming: boolean;
   comicItems: Comic[];
   items: Title[];
   controls: LibraryControls;
@@ -378,7 +385,7 @@ function CatalogueResultsGrid({
     return <div className="af-poster-grid">{comicItems.map((item, index) => <ComicCard item={item} controls={controls} key={item.key} eager={index < 6} />)}</div>;
   }
   if (!items.length) return null;
-  if (releases) return <Releases items={items} controls={controls} />;
+  if (releases) return <Releases items={items} controls={controls} upcoming={upcoming} />;
   return <div className="af-poster-grid">{items.map((item, index) => <MediaCard item={item} controls={controls} key={item.key} eager={index < 6} />)}</div>;
 }
 
@@ -398,7 +405,7 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
   const [attempt, setAttempt] = useState(0);
   const [formError, setFormError] = useState('');
   const form = useRef<HTMLFormElement>(null);
-  const clear = webHref(routeWithParams(path, new URLSearchParams([...params].filter(([key]) => key === 'q' || key === 'type' || key === 'collection'))));
+  const clear = webHref(routeWithParams(path, new URLSearchParams([...params].filter(([key]) => key === 'q' || key === 'type' || key === 'collection' || key === 'period'))));
   const sortLabel = (value: string) => value !== 'popular' ? sortOptions.find(([key]) => key === value)?.[1] ?? '' : '';
 
   useEffect(() => {
@@ -486,6 +493,16 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
     return routeWithParams(path, nextParams);
   }
 
+  const upcoming = releases && params.get('period') === 'upcoming';
+  function setReleasePeriod(value: string) {
+    const nextParams = new URLSearchParams(params);
+    if (value) nextParams.set('period', value);
+    else nextParams.delete('period');
+    nextParams.delete('page');
+    nextParams.delete('imdb');
+    return routeWithParams(path, nextParams);
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -521,15 +538,23 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
   const pageStatusText = loading ? 'Loading more titles…' : (error || `${activeCount} titles shown`);
 
   return <div className="af-wrap af-directory">
-    <PageHeading title={heading} />
+    <PageHeading title={heading}>{releases && <>
+      {upcoming ? 'Popular titles with announced premieres in the next 30 days. Dates may change.' : 'Premieres from the last 60 days.'}{' '}
+      {type === 'tv' ? <>First series premieres; returning seasons and episodes are in the <a href={webHref('tv?view=schedule')}>weekly TV schedule</a>.</>
+        : 'Original movie release dates; cinema and streaming dates may differ.'}
+    </>}</PageHeading>
     {path === 'tv' && <div className="af-directory-tabs"><CollectionTabs type="tv" active="tv" /></div>}
-    {(search || releases) && <div className="af-directory-tabs">
+    {(search || releases) && <div className={`af-directory-tabs${releases ? ' af-release-navigation' : ''}`}>
       <RouteTabs active={setType(selected)} label={search ? 'Search type' : 'Release type'} tabs={[
         ...(search ? [[setType(''), 'All']] as const : []),
         [setType('movie'), 'Movies'],
         [setType('tv'), 'TV Shows'],
         ...(search ? [[setType('anime'), 'Anime'], [setType('comic'), 'Manga']] as const : []),
       ]} />
+      {releases && <RouteTabs active={setReleasePeriod(upcoming ? 'upcoming' : '')} label="Premiere window" tabs={[
+        [setReleasePeriod(''), 'Recent premieres'],
+        [setReleasePeriod('upcoming'), 'Upcoming premieres'],
+      ]} />}
     </div>}
     {!comicSearch && (
       <CatalogueFilterControls
@@ -554,7 +579,7 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
     )}
     {formError && <p className="af-state" id="year-error" role="alert">{formError}</p>}
     <ResultsSummary count={summaryCount} loading={loading && page === 1 && !activeCount} route={path} filters={params} clear={clear} labels={{ sort: sortLabel }} />
-    <CatalogueResultsGrid comicSearch={comicSearch} releases={releases} comicItems={comicItems} items={items} controls={controls} />
+    <CatalogueResultsGrid comicSearch={comicSearch} releases={releases} upcoming={upcoming} comicItems={comicItems} items={items} controls={controls} />
     {search && selected === '' && inlineComics.length > 0 && <div className="af-discovery-shelves"><Shelf title="Matching manga" href={webHref(setType('comic'))}>
       {inlineComics.map(item => <ComicCard item={item} controls={controls} key={item.key} />)}
     </Shelf></div>}

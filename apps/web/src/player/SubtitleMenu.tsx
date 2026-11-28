@@ -1,10 +1,11 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { playbackLanguage, samePlaybackLanguage, type SubtitleCue, type SubtitleTrack } from '@afterframe/shared/subtitles';
-import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { Icon } from '../components';
 import type { LibraryControls } from '../library';
 import { PlayerGlyph } from './PlayerGlyph';
 import type { VideoWithAudioTracks } from './types';
+import { AfSelect, ModalPortalContext } from '../UiControls';
 
 export type CaptionSize = 'small' | 'medium' | 'large';
 export type CaptionBg = 'box' | 'shadow' | 'translucent';
@@ -235,15 +236,13 @@ function SubtitleTracksPanel({
 
   return <div className="af-subtitle-tracks-panel" role="tabpanel" id="af-sub-panel-tracks" aria-labelledby="af-sub-tab-tracks">
     <section className="af-subtitle-off" aria-label="Subtitle selection">{offOption}</section>
-    {orderedLanguages.length > 0 && <label className="af-player-language">
+    {orderedLanguages.length > 0 && <div className="af-player-language">
       <span>Language</span>
-      <select className="af-player-select" aria-label="Subtitle language" value={subLang} onChange={event => {
+      <AfSelect ariaLabel="Subtitle language" className="af-subtitle-language-select" value={subLang} onChange={language => {
         onForcedOnlyChange(false);
-        onSelectLanguage(event.target.value);
-      }}>
-        {orderedLanguages.map(lang => <option key={lang} value={lang}>{lang}</option>)}
-      </select>
-    </label>}
+        onSelectLanguage(language);
+      }} options={orderedLanguages.map(language => ({ value: language, label: language }))} />
+    </div>}
     <section className="af-subtitle-versions" aria-label="Subtitle versions">
       {showForcedFilter && <div className="af-subtitle-filter" role="group" aria-label="Filter subtitle tracks">
         <button type="button" aria-pressed={!forcedOnly} onClick={() => onForcedOnlyChange(false)}>
@@ -336,6 +335,7 @@ export function SubtitleMenu({
   const [tab, setTab] = useState<'tracks' | 'style'>('tracks');
   const [forcedOnly, setForcedOnly] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const selectPortal = useRef<HTMLDivElement>(null);
   const active = Boolean(activeCues || nativeCaptionsOn);
   const buttonLabel = active ? 'Subtitles on' : 'Subtitles';
   const activeClass = active ? 'has-subtitles' : '';
@@ -380,7 +380,7 @@ export function SubtitleMenu({
   </>;
 
   if (useMobileSheets) {
-    return <>
+    return <ModalPortalContext.Provider value={selectPortal}>
       <button
         type="button"
         className={`af-player-btn af-player-utility ${activeClass}`}
@@ -402,13 +402,14 @@ export function SubtitleMenu({
               </div>
             </header>
             <div className="af-sheet-body">{body}</div>
+            <div ref={selectPortal} className="af-modal-portal-host af-subtitle-select-portal" />
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
-    </>;
+    </ModalPortalContext.Provider>;
   }
 
-  return <details
+  return <ModalPortalContext.Provider value={selectPortal}><details
     ref={menuRef}
     className="af-player-menu af-player-subtitles"
     onToggle={event => {
@@ -428,5 +429,6 @@ export function SubtitleMenu({
       </div>
       {body}
     </div>
-  </details>;
+    <div ref={selectPortal} className="af-modal-portal-host af-subtitle-select-portal" />
+  </details></ModalPortalContext.Provider>;
 }

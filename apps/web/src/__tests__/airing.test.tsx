@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiringSchedulePage } from '../AiringSchedule';
 import { airingCountdown, airingWeek, localDayKey } from '../airing';
 import { CollectionTabs } from '../Catalogue';
+import type { LibraryControls } from '../library';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -52,9 +53,9 @@ describe('Weekly airing schedule', () => {
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.queryByText('Live')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('No episodes are scheduled for this week. Try another week.')).toBeTruthy();
+    expect(await screen.findByText('No catalog-matched weekly scripted episodes are scheduled for this week. Try another week.')).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(screen.getByText(/US TV & worldwide streaming/)).toBeTruthy();
+    expect(screen.getByText(/Weekly scripted series from US broadcasts & global streaming services/)).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
   });
 
@@ -73,12 +74,53 @@ describe('Weekly airing schedule', () => {
     expect(screen.queryByRole('link', { name: /Unknown Anime/ })).toBeNull();
   });
 
+  it('links TV entries directly to their verified catalog season and never falls back to title searches', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ results: [
+      { id: 'tv-1', title: 'Weekly drama', season: 3, episode: 4, airingAt: Date.now() / 1000, timeKnown: true, catalog: 'tv/123', catalogSeason: 3, poster: 'https://image.tmdb.org/t/p/w185/example.jpg' },
+      { id: 'tv-2', title: 'Unverified drama', season: 1, episode: 1, airingAt: Date.now() / 1000, timeKnown: true },
+    ] })));
+    render(<AiringSchedulePage type="tv" />);
+    const link = await screen.findByRole('link', { name: /Weekly drama/ });
+    expect(link.getAttribute('href')).toContain('/tv/123?');
+    expect(link.getAttribute('href')).toContain('season=3');
+    expect(screen.queryByRole('link', { name: /Unverified drama/ })).toBeNull();
+    expect(screen.getByText('Not in catalog')).toBeTruthy();
+    expect(link.querySelector('img')?.getAttribute('src')).toContain('image.tmdb.org');
+  });
+
   it('counts down to an episode without displaying negative times', () => {
     const now = 1000000000;
     expect(airingCountdown(now / 1000 - 1, now)).toBe('Aired');
     expect(airingCountdown(now / 1000 + 1, now)).toBe('In 1m');
     expect(airingCountdown(now / 1000 + 3660, now)).toBe('In 1h 1m');
     expect(airingCountdown(now / 1000 + 2 * 86400 + 3600, now)).toBe('In 2d 1h');
+  });
+
+  it('sorts unsorted episodes, identifies next up, filters the library, and marks only verified aired episodes', async () => {
+    vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { this.open = true; });
+    vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new Event('close')); });
+    const mark = vi.fn(async () => true);
+    const controls = { ready: true, isPending: () => false, problems: {}, library: { saved: { 'tv-1': {} }, watched: {}, progress: {} }, toggleSaved: vi.fn(), markEpisodesWatched: mark } as unknown as LibraryControls;
+    const entries = [
+      { id: 'later', title: 'Later episode with a very long complete title', airingAt: Date.now() / 1000 + 2040, catalog: 'tv/3' },
+      { id: 'aired', title: 'Aired episode', airingAt: Date.now() / 1000 - 3600, catalog: 'tv/1' },
+      { id: 'next', title: 'Next episode', airingAt: Date.now() / 1000 + 240, catalog: 'tv/2' },
+    ].map(item => ({ ...item, timeKnown: true, episode: 1, catalogSeason: 1 }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => new Response(JSON.stringify(String(input).includes('airing-schedule') ? { results: entries }
+      : String(input).includes('/season/') ? { episodes: [{ season_number: 1, episode_number: 1, air_date: '2020-01-01' }] }
+      : { id: 1, name: 'Verified catalog series', overview: 'A real synopsis.', original_language: 'en' })));
+    const { container } = render(<AiringSchedulePage type="tv" controls={controls} />);
+    await screen.findByText('Aired episode');
+    expect([...container.querySelectorAll('.af-airing-copy strong')].map(node => node.textContent)).toEqual(['Aired episode', 'Next episode', 'Later episode with a very long complete title']);
+    expect(container.querySelector('.is-next strong')?.textContent).toBe('Next episode');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Library only' }));
+    expect(screen.queryByText('Next episode')).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: /Aired episode/ }));
+    expect(await screen.findByText('A real synopsis.')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark watched' }));
+    await waitFor(() => expect(mark).toHaveBeenCalledWith(expect.objectContaining({ key: 'tv-1', title: 'Verified catalog series' }), ['cinesrc-s1e1']));
+    fireEvent.click(screen.getByRole('button', { name: 'Close episode details' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('includes shorts and children’s anime only when requested and preserves the availability filter', async () => {

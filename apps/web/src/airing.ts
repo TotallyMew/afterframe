@@ -9,6 +9,7 @@ export type AiringEntry = {
   network?: string;
   catalog?: string;
   catalogSeason?: number;
+  anilistId?: number;
 };
 
 export function localDayKey(date: Date): string {

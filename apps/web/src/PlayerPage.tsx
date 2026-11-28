@@ -13,7 +13,7 @@ import { ArchiveEditionView } from './player/ArchiveEditionView';
 import { PlayerEpisodeRow } from './player/PlayerEpisodeRow';
 import { PlayerGlyph } from './player/PlayerGlyph';
 import { archiveMap, archiveToTitle } from './player/route';
-import { animePlayers, cineSrcOrigin, type ActiveMedia, type AnimeProvider, type PlayerRoute } from './player/types';
+import { cineSrcOrigin, type ActiveMedia, type AnimeProvider, type PlayerRoute } from './player/types';
 import { VideoStage } from './player/VideoStage';
 import { AfSelect, useMediaQuery } from './UiControls';
 import './player.css';
@@ -601,11 +601,9 @@ function ArchiveEpisodesSection({
 function WatchSourceFooter({
   loaded,
   sourcePage,
-  activeProvider,
 }: Readonly<{
   loaded: ActiveMedia;
   sourcePage: string;
-  activeProvider: AnimeProvider | null;
 }>) {
   return <>
     {sourcePage && loaded.archive && <div className="af-watch-source">
@@ -614,7 +612,7 @@ function WatchSourceFooter({
       {loaded.archive.license && <a href={loaded.archive.license[1]} target="_blank" rel="noopener noreferrer">{loaded.archive.license[0]}<span className="sr-only"> (opens in new tab)</span></a>}
     </div>}
     {loaded.embed && <div className="af-watch-source">
-      <span>Playback by {animePlayers[activeProvider ?? 'cinesrc'].label}</span>
+      <span>Afterframe player</span>
     </div>}
   </>;
 }
@@ -1254,7 +1252,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
         onRetrySeason={() => setSeasonAttempt(v => v + 1)}
       />
 
-      <WatchSourceFooter loaded={loaded} sourcePage={sourcePage} activeProvider={activeProvider} />
+      <WatchSourceFooter loaded={loaded} sourcePage={sourcePage} />
     </div>
 
     {hasSeriesEpisodes && useMobileEpisodesSheet && (

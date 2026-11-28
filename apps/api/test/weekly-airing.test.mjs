@@ -215,17 +215,22 @@ test('shorts and children’s anime need their own opt-in, independently of cata
 test('combines TV broadcasts and streaming, deduplicates episodes and respects timezone boundaries', async context => {
   const urls = [];
   const start = from + 60;
-  const episode = (id, airingAt) => ({ id, number: 2, season: 1, airtime: '19:00', airstamp: new Date(airingAt * 1000).toISOString(), show: { name: 'Example TV', webChannel: { name: 'Stream' } } });
+  const episode = (id, airingAt) => ({ id, number: id, season: 1, airtime: '19:00', airstamp: new Date(airingAt * 1000).toISOString(), show: {
+    id: 42, type: 'Scripted', name: 'Example TV', schedule: { days: ['Sunday'] }, externals: { imdb: 'tt1234567' }, webChannel: { name: 'Stream' },
+  } });
   context.mock.method(globalThis, 'fetch', async url => {
     urls.push(String(url));
     return json([episode(1, start - 1), episode(2, start), episode(3, start + 7 * 86400)]);
   });
-  const result = await weeklyAiringSchedule(params('tv', 60), now);
+  const result = await weeklyAiringSchedule(params('tv', 60), now, async path => path.startsWith('/find/')
+    ? { tv_results: [{ id: 456 }] } : { type: 'Scripted', seasons: [{ season_number: 1, episode_count: 10 }] });
   assert.deepEqual(result.results.map(entry => entry.id), ['tvmaze-2']);
   assert.ok(urls.some(url => url.includes('/schedule?country=US')));
   assert.ok(urls.some(url => url.includes('/schedule/web?country=&')));
   assert.ok(urls.some(url => url.endsWith('2026-11-21')));
   assert.equal(result.results[0].network, 'Stream');
+  assert.equal(result.results[0].catalog, 'tv/456');
+  assert.equal(result.results[0].catalogSeason, 1);
 });
 
 test('provider failures reject instead of returning a misleading empty week', async context => {

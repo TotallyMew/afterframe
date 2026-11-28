@@ -45,7 +45,7 @@ describe('Subtitle off list option', () => {
     expect(off.getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('uses one language selector, accurate track counts and stable numbering when filtering forced tracks', () => {
+  it('uses one language selector, accurate track counts and stable numbering when filtering forced tracks', async () => {
     const tracks: SubtitleTrack[] = [
       { url: 'normal', language: 'English', release: 'Show.S01E01.1080p.WEB-DL' },
       { url: 'forced', language: 'English', release: 'Show.S01E01.FORCED', forced: true },
@@ -61,9 +61,13 @@ describe('Subtitle off list option', () => {
     expect(container.querySelectorAll('.af-subtitle-tracks .af-subtitle-choice')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'English · Track 2 Forced' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Subtitles off' })).toBeTruthy();
-    fireEvent.change(screen.getByRole('combobox', { name: 'Subtitle language' }), { target: { value: 'French' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Subtitle language' }));
+    const french = await screen.findByRole('option', { name: 'French' });
+    fireEvent.pointerDown(french); fireEvent.mouseUp(french); fireEvent.click(french);
     expect(screen.getByRole('button', { name: 'French · Track 1' })).toBeTruthy();
-    fireEvent.change(screen.getByRole('combobox', { name: 'Subtitle language' }), { target: { value: 'English' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Subtitle language' }));
+    const english = await screen.findByRole('option', { name: 'English' });
+    fireEvent.pointerDown(english); fireEvent.mouseUp(english); fireEvent.click(english);
     expect(screen.getByRole('button', { name: 'All (3)' }).getAttribute('aria-pressed')).toBe('true');
   });
 

@@ -1,6 +1,7 @@
 import { cacheMetadata } from './metadata.mjs';
 import { animeCatalogTitles } from './anime.mjs';
 import { fallbackAnimeCatalog, stripAnimeSeasonTitle } from './discovery.mjs';
+import { tvSchedule } from './tv-airing.mjs';
 
 const day = 86400;
 const animeQuery = `query($page:Int!, $from:Int!, $to:Int!) {
@@ -119,41 +120,8 @@ async function animeSchedule(from, to, tmdb, includeShortsAndKids) {
     return {
       id: `anilist-${entry.id}`, title: entry.media.title?.english || entry.media.title?.romaji || 'Anime',
       poster: entry.media.coverImage?.large, episode: entry.episode, airingAt: entry.airingAt,
-      timeKnown: true, catalog: match?.catalog, catalogSeason: match?.season,
+      timeKnown: true, catalog: match?.catalog, catalogSeason: match?.season, anilistId: entry.media.id,
     };
-  });
-}
-
-async function tvSchedule(from, to) {
-  // Include neighboring provider dates: broadcast and viewer timezones can differ by a day.
-  const dates = [];
-  for (let at = Math.floor(from / day) * day - day; at < to + day; at += day) {
-    dates.push(new Date(at * 1000).toISOString().slice(0, 10));
-  }
-  const jobs = dates.flatMap(date => [
-    `https://api.tvmaze.com/schedule?country=US&date=${date}`,
-    `https://api.tvmaze.com/schedule/web?country=&date=${date}`,
-  ]);
-  const episodes = [];
-  // Keep concurrent provider requests below TVmaze's rate limit.
-  for (let index = 0; index < jobs.length; index += 4) {
-    const batch = await Promise.all(jobs.slice(index, index + 4).map(url =>
-      cacheMetadata(`weekly-tv:v1:${url}`, 30 * 60000, async () => {
-        const result = await providerJson(url);
-        if (!Array.isArray(result)) throw new Error('The TV airing schedule is temporarily unavailable. Please try again.');
-        return result;
-      })));
-    episodes.push(...batch.flat());
-  }
-  return episodes.flatMap(entry => {
-    const show = entry?.show || entry?._embedded?.show;
-    const airingAt = Date.parse(entry?.airstamp) / 1000;
-    if (!show || !Number.isFinite(airingAt)) return [];
-    return [{
-      id: `tvmaze-${entry.id}`, title: show.name || 'TV show', poster: show.image?.medium,
-      season: entry.season, episode: entry.number, airingAt, timeKnown: Boolean(entry.airtime),
-      network: show.network?.name || show.webChannel?.name,
-    }];
   });
 }
 
@@ -167,7 +135,7 @@ export async function weeklyAiringSchedule(params, now = Date.now(), tmdb = null
     || Math.abs(from - now / 1000) > 36 * day) {
     throw invalid('Choose a week within the previous or next four weeks.');
   }
-  const entries = type === 'anime' ? await animeSchedule(from, to, tmdb, params.get('includeShortsAndKids') === '1') : await tvSchedule(from, to);
+  const entries = type === 'anime' ? await animeSchedule(from, to, tmdb, params.get('includeShortsAndKids') === '1') : await tvSchedule(from, to, tmdb);
   const seen = new Set();
   const results = entries.filter(entry => {
     if (!entry.id || !Number.isFinite(entry.airingAt) || entry.airingAt < from || entry.airingAt >= to || seen.has(entry.id)) return false;

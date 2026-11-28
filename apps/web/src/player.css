@@ -761,6 +761,21 @@
 .af-subtitle-off .af-subtitle-choice { width: 100%; }
 .af-subtitle-tracks-panel .af-player-language { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; align-items: stretch; gap: 8px; }
 .af-subtitle-tracks-panel .af-player-select { width: 100%; min-height: 40px; padding-inline: 12px; }
+.af-subtitle-language-select, .af-subtitle-language-select .af-select-trigger { width: 100%; }
+.af-subtitle-language-select .af-select-trigger { min-height: 44px; font-size: var(--af-type-supplemental); background: var(--af-canvas); }
+.af-subtitle-select-portal .af-select-popup { max-block-size: min(var(--available-height, 20rem), 20rem); font-family: var(--af-sans); }
+.af-subtitle-select-portal .af-select-item { min-height: 44px; font-size: var(--af-type-supplemental); }
+.af-subtitle-choice { transition: background-color var(--af-duration-fast) var(--af-ease-out), color var(--af-duration-fast) var(--af-ease-out); }
+@media (prefers-reduced-motion: no-preference) {
+  .af-subtitle-tracks-panel, .af-sub-style-panel { animation: af-fade-in var(--af-duration-fast) var(--af-ease-out); }
+  @supports selector(details::details-content) {
+    .af-player-subtitles::details-content { opacity: 0; transition: opacity var(--af-duration-fast) var(--af-ease-out), content-visibility var(--af-duration-fast) allow-discrete; }
+    .af-player-subtitles[open]::details-content { opacity: 1; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .af-subtitle-select-portal .af-select-popup { transition: none; }
+}
 .af-subtitle-versions { display: grid; gap: 12px; min-width: 0; }
 .af-subtitle-filter { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
 .af-subtitle-filter button {
