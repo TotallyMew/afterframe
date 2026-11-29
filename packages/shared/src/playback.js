@@ -1,6 +1,6 @@
 export const preferenceDefaults = {
   intro: true, recap: true, credits: true, autoplay: true, resume: true, autoAddWatching: true,
-  volume: true, subtitles: true, blur: true, hideSynopsis: true,
+  volume: true, subtitles: true, blur: true, hideSynopsis: true, skipFiller: false,
   reducedMotion: false, compact: false, confirmRemoval: true, singleKeyShortcuts: true,
   notifyEpisodes: true, notifySeasonStarts: true, notifySeasonSchedules: true,
 };

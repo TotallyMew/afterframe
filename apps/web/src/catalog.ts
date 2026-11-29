@@ -68,6 +68,7 @@ export interface Comic {
 }
 
 export interface Episode {
+  filler?: boolean;
   season_number: number;
   episode_number: number;
   name: string;

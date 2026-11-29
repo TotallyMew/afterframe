@@ -50,6 +50,39 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
   };
 }
 
+describe('Filler episode navigation', () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  it('skips confirmed filler across seasons while keeping unknown episodes and manual playback', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (/^\/api\/tv\/99101(?:\/playback)?$/.test(url)) return Response.json({ id: 99101, name: 'Filler navigation fixture', original_language: 'ja', genres: [{ id: 16 }], seasons: [{ season_number: 1, episode_count: 3 }, { season_number: 2, episode_count: 2 }, { season_number: 3, episode_count: 2 }] });
+      if (url === '/api/anime/tv/99101/filler') return Response.json({ status: 'partial', total: 7, classified: 6, fillerCount: 4, episodes: { s1e1: false, s1e2: true, s1e3: true, s2e1: true, s2e2: true, s3e2: false }, source: { name: 'MyAnimeList via Tenrai', url: 'https://tenrai.org/' } });
+      const season = /^\/api\/tv\/99101\/season\/(\d+)$/.exec(url);
+      if (season) return Response.json({ episodes: Array.from({ length: season[1] === '1' ? 3 : 2 }, (_, index) => ({ season_number: Number(season[1]), episode_number: index + 1, name: `S${season[1]} episode ${index + 1}`, air_date: '2020-01-01' })) });
+      return Response.json({ results: [], segments: [], source: null });
+    });
+    const controls = makeControls();
+    controls.library.preferences.skipFiller = true;
+    const route = parsePlayerRoute('tv/99101/s1e1')!;
+    const { rerender } = render(<PlayerPage route={route} controls={controls} />);
+    await waitFor(() => expect(fetchMock.mock.calls.some(call => call[0] === '/api/tv/99101/season/3')).toBe(true));
+    await act(async () => {});
+    const frame = document.querySelector('iframe')!;
+    act(() => { window.dispatchEvent(new MessageEvent('message', { origin: 'https://cinesrc.st', source: frame.contentWindow, data: { type: 'cinesrc:nextepisode', season: 1, episode: 2 } })); });
+    expect(window.location.pathname).toContain('/tv/99101/s3e1');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Next episode' })[0]);
+    expect(window.location.pathname).toContain('/tv/99101/s3e1');
+    controls.library.preferences.skipFiller = false;
+    await act(async () => { rerender(<PlayerPage route={route} controls={controls} />); });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Next episode' })[0]);
+    expect(window.location.pathname).toContain('/tv/99101/s1e2');
+    expect(controls.toggleWatched).not.toHaveBeenCalled();
+  });
+});
+
 describe('PlayerPage regressions', () => {
   afterEach(() => {
     cleanup();

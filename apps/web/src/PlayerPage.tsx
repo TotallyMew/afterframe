@@ -1,4 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
+import { isAnime } from '@afterframe/shared/discover';
 import { archiveCatalog, type ArchiveEpisode, type ArchiveTitle } from '@afterframe/shared/catalog';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import {
@@ -16,6 +17,7 @@ import { archiveMap, archiveToTitle } from './player/route';
 import { cineSrcOrigin, type ActiveMedia, type AnimeProvider, type PlayerRoute } from './player/types';
 import { VideoStage } from './player/VideoStage';
 import { AfSelect, useMediaQuery } from './UiControls';
+import { useFillerGuide, withFillerEpisodes } from './filler';
 import './player.css';
 
 const playerEpisodeRangeSize = 24;
@@ -89,13 +91,14 @@ async function findCrossSeasonEdge(
   step: number,
   edge: number,
   readSeason: (id: number, season: number) => Promise<Episode[]>,
+  skipFiller = false,
 ): Promise<Episode | undefined> {
   const season = regularSeasons[cursor];
   if (!season) return undefined;
-  const eps = (await readSeason(showId, season.season_number)).filter(isAired);
+  const eps = (await readSeason(showId, season.season_number)).filter(episode => isAired(episode) && (!skipFiller || episode.filler !== true));
   const candidate = eps.at(edge);
   if (candidate) return candidate;
-  return findCrossSeasonEdge(showId, regularSeasons, cursor + step, step, edge, readSeason);
+  return findCrossSeasonEdge(showId, regularSeasons, cursor + step, step, edge, readSeason, skipFiller);
 }
 
 interface AdjacentResult {
@@ -111,6 +114,7 @@ async function resolveCrossSeasonEdges(
   prev: (EpisodePosition & { key?: string }) | undefined,
   next: (EpisodePosition & { key?: string }) | undefined,
   readSeason: (id: number, season: number) => Promise<Episode[]>,
+  skipFiller = false,
 ): Promise<AdjacentResult> {
   if (loadedEpisodeSeason <= 0 || (prev && next) || !seasons?.length) {
     return { previous: prev, next };
@@ -123,7 +127,7 @@ async function resolveCrossSeasonEdges(
 
   const [crossPrevEp, crossNextEp] = await Promise.all([
     prev ? Promise.resolve(undefined) : findCrossSeasonEdge(showId, regularSeasons, seasonIdx - 1, -1, -1, readSeason).catch(() => undefined),
-    next ? Promise.resolve(undefined) : findCrossSeasonEdge(showId, regularSeasons, seasonIdx + 1, 1, 0, readSeason).catch(() => undefined),
+    next ? Promise.resolve(undefined) : findCrossSeasonEdge(showId, regularSeasons, seasonIdx + 1, 1, 0, readSeason, skipFiller).catch(() => undefined),
   ]);
 
   return {
@@ -988,6 +992,9 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
   const loadedEpisodeSeason = loaded?.episode?.season;
   const loadedEpisodeNumber = loaded?.episode?.number;
   const loadedEpisodeKey = loaded?.episode?.key;
+  const animeTitle = Boolean(loaded?.item && loadedItemType === 'tv' && isAnime(loaded.item.originalLanguage, loaded.item.genreIds));
+  const filler = useFillerGuide(loadedItemId, animeTitle);
+  const skipFiller = animeTitle && controls.library.preferences.skipFiller === true;
 
   const readSeason = useCallback((showId: number, season: number) => {
     let pending = seasonCacheRef.current.get(season);
@@ -998,8 +1005,8 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       });
       seasonCacheRef.current.set(season, pending);
     }
-    return pending;
-  }, []);
+    return pending.then(episodes => withFillerEpisodes(episodes, filler.guide));
+  }, [filler.guide]);
 
   useEffect(() => {
     if (!loadedItemKey || loadedItemType !== 'tv' || loadedArchive?.episodes || !loadedItemId) return;
@@ -1057,12 +1064,12 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
         return;
       }
       const prev = idx > 0 ? episodePosition(aired[idx - 1]) : undefined;
-      const nextEpObj = idx + 1 < aired.length ? aired[idx + 1] : undefined;
+      const nextEpObj = aired.slice(idx + 1).find(episode => !skipFiller || episode.filler !== true);
       const next = nextEpObj ? episodePosition(nextEpObj) : undefined;
-      if (nextEpObj?.still_path) setNextEpisodeStill(nextEpObj.still_path);
+      setNextEpisodeStill(nextEpObj?.still_path ?? null);
       setAdjacent({ previous: prev, next, ready: false });
 
-      const resolved = await resolveCrossSeasonEdges(loadedItemId!, loadedEpisodeSeason!, details?.seasons, prev, next, readSeason);
+      const resolved = await resolveCrossSeasonEdges(loadedItemId!, loadedEpisodeSeason!, details?.seasons, prev, next, readSeason, skipFiller);
       if (!active) return;
       if (resolved.nextStill) setNextEpisodeStill(resolved.nextStill);
       setAdjacent({ previous: resolved.previous, next: resolved.next, ready: true });
@@ -1072,7 +1079,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       if (active) setAdjacent({ ready: true });
     });
     return () => { active = false; };
-  }, [loadedItemKey, loadedItemId, loadedItemType, loadedItemTitle, loadedArchive, loadedEpisodeSeason, loadedEpisodeNumber, loadedEpisodeKey, details, readSeason]);
+  }, [loadedItemKey, loadedItemId, loadedItemType, loadedItemTitle, loadedArchive, loadedEpisodeSeason, loadedEpisodeNumber, loadedEpisodeKey, details, readSeason, skipFiller]);
 
   const navigateEpisode = useCallback((target: EpisodePosition & { key?: string }) => {
     const current = loadedRef.current;

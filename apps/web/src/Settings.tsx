@@ -100,6 +100,7 @@ function PlaybackSettings({ controls }: Readonly<{ controls: LibraryControls }>)
     <Toggle controls={controls} name="recap" label="Automatically skip recaps" />
     <Toggle controls={controls} name="credits" label="Automatically skip credits" description="When matched timings are available and there is no next episode." />
     <Toggle controls={controls} name="autoplay" label="Automatically play next episode" />
+    <Toggle controls={controls} name="skipFiller" label="Automatically skip filler episodes" description="Skip confirmed anime filler when advancing to the next episode. Unclassified episodes stay in the queue." />
     <Toggle controls={controls} name="resume" label="Resume where I left off" />
     <Toggle controls={controls} name="autoAddWatching" label="Auto-add to Library as Watching" description="Automatically add series and movies to your Library as Watching after an episode or meaningful playback progress." />
     <Toggle controls={controls} name="volume" label="Remember volume" />

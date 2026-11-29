@@ -52,6 +52,32 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
   };
 }
 
+describe('Anime filler details', () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  it('shows a series count, labels filler, preserves manual play, and saves the auto-skip preference', async () => {
+    const episodes = [1, 2, 3].map(number => ({ season_number: 1, episode_number: number, name: `Episode title ${number}`, air_date: '2020-01-01' }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/99100') return Response.json({ id: 99100, name: 'Anime fixture', original_language: 'ja', genres: [{ id: 16 }], seasons: [{ season_number: 1, episode_count: 3, name: 'Season 1' }] });
+      if (url === '/api/tv/99100/season/1') return Response.json({ episodes });
+      if (url === '/api/anime/tv/99100/filler') return Response.json({ status: 'available', episodes: { s1e1: true, s1e2: false, s1e3: false }, total: 3, classified: 3, fillerCount: 1, source: { name: 'MyAnimeList via Tenrai', url: 'https://tenrai.org/' } });
+      return Response.json({ results: [], seasons: [] });
+    });
+    const controls = makeControls();
+    const { rerender } = render(<DetailsPage type="tv" id={99100} controls={controls} />);
+    expect(await screen.findByText(/1 filler episode in this series/)).toBeTruthy();
+    expect(await screen.findByText('Filler', { exact: true })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Episode title 1' }).getAttribute('href')).toContain('s1e1');
+    fireEvent.click(screen.getByRole('switch', { name: /Automatically skip filler episodes/ }));
+    expect(controls.setPreference).toHaveBeenCalledWith('skipFiller', true, 'Automatically skip filler episodes');
+    controls.library.preferences.skipFiller = true;
+    rerender(<DetailsPage type="tv" id={99100} controls={controls} />);
+    await waitFor(() => expect(screen.getByRole('link', { name: /Play S1 E2/ }).getAttribute('href')).toContain('s1e2'));
+    expect(screen.getByRole('link', { name: 'Episode title 1' })).toBeTruthy();
+    expect(controls.toggleWatched).not.toHaveBeenCalled();
+  });
+});
+
 describe('DetailsPage & ComicDetailsPage regressions', () => {
   afterEach(() => {
     cleanup();

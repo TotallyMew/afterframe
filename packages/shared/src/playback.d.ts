@@ -20,7 +20,7 @@ export interface PlaybackPosition {
 }
 
 export const preferenceDefaults: Readonly<Record<
-  'intro' | 'recap' | 'credits' | 'autoplay' | 'resume' | 'autoAddWatching' | 'volume' | 'subtitles' | 'blur' | 'hideSynopsis' |
+  'intro' | 'recap' | 'credits' | 'autoplay' | 'resume' | 'autoAddWatching' | 'volume' | 'subtitles' | 'blur' | 'hideSynopsis' | 'skipFiller' |
   'reducedMotion' | 'compact' | 'confirmRemoval' | 'singleKeyShortcuts' | 'notifyEpisodes' | 'notifySeasonStarts' | 'notifySeasonSchedules',
   boolean
 >>;

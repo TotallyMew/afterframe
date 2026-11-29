@@ -1,4 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
+import { isAnime } from '@afterframe/shared/discover';
 import { preferenceDefaults, type PlaybackPosition, type SkipSegment } from '@afterframe/shared/playback';
 import type { SubtitleCue, SubtitleTrack } from '@afterframe/shared/subtitles';
 import { memo, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
@@ -282,6 +283,9 @@ function PlayerSettingsBody({
           onClick={() => void controls.setPreference('recap', !skipRecap, 'Automatically skip recaps')}>Recap</button>
         <button type="button" aria-pressed={skipCredits} disabled={!controls.ready}
           onClick={() => void controls.setPreference('credits', !skipCredits, 'Automatically skip credits')}>Credits</button>
+        {isAnime(media.item.originalLanguage, media.item.genreIds) && <button type="button" aria-pressed={prefs.skipFiller === true} disabled={!controls.ready}
+          title="Skip confirmed filler when advancing to the next episode"
+          onClick={() => void controls.setPreference('skipFiller', !prefs.skipFiller, 'Automatically skip filler episodes')}>Filler</button>}
       </div>
     </div>
     {!media.embed && nativeAudioTracks.length > 1 && <label className="af-player-language">

@@ -333,6 +333,8 @@ a.af-episode-title:hover { color: var(--af-selection); }
 .af-pagination { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 28px; }
 .af-release-week { margin-block: 26px; }
 .af-premiere-context { max-inline-size: 76ch; margin-block: var(--af-space-4); }
+.af-episode-preferences { max-inline-size: 56rem; margin-block: var(--af-space-4) var(--af-space-5); }
+.af-episode-preferences > .af-meta { margin-block-end: var(--af-space-2); }
 .af-catalog-tools > .af-mobile-browse-bar { margin: 0; padding: var(--af-space-4); }
 .af-release-week h2 { margin-bottom: 12px; font-size: var(--af-type-section); }
 .af-release-row { display: grid; grid-template-columns: 70px minmax(105px, 195px) minmax(0, 1fr) auto; align-items: center; gap: clamp(9px, 2vw, 24px); padding-block: 13px; border-top: 1px solid var(--af-divider); }

@@ -13,7 +13,8 @@ import { effectiveWatchStatus, getSeason, progressPercent, resumeFor, savedRatin
 import { FolderPickerPopover } from './library/FolderPickerPopover';
 import { readAnimeAudioPreference, writeAnimeAudioPreference } from './player/types';
 import { currentSearchParams } from './router';
-import { AfSelect } from './UiControls';
+import { AfSelect, SwitchField } from './UiControls';
+import { useFillerGuide, withFillerEpisodes, type FillerGuide } from './filler';
 
 function personInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -354,6 +355,7 @@ function EpisodeRow({
       <div className="af-episode-top">
         <div className="af-episode-meta-row">
           {isResumeTarget && <span className="af-ep-state-tag">Resume</span>}
+          {episode.filler === true && <span className="af-ep-state-tag">Filler</span>}
           <span className="af-meta af-tabular">{status}</span>
         </div>
         <button
@@ -526,7 +528,7 @@ function EpisodesBody({
   );
 }
 
-function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readSeason, isAnimeTitle, showHasDub }: Readonly<{
+function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readSeason, isAnimeTitle, showHasDub, fillerGuide, fillerLoading, onRetryFiller }: Readonly<{
   item: Title;
   seasons: Season[];
   initialSeason: number | undefined;
@@ -535,6 +537,9 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
   readSeason: (season: number) => Promise<Episode[]>;
   isAnimeTitle: boolean;
   showHasDub: boolean;
+  fillerGuide?: FillerGuide;
+  fillerLoading: boolean;
+  onRetryFiller: () => void;
 }>) {
   const [selected, setSelected] = useState<number>();
   const season = selected ?? initialSeason ?? seasons[0]?.season_number;
@@ -658,6 +663,18 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
       </div>
     </header>
 
+    {isAnimeTitle && <div className="af-episode-preferences">
+      <p className="af-meta">
+        {fillerLoading ? 'Checking filler episodes…' : fillerGuide && fillerGuide.status !== 'unavailable'
+          ? <>{fillerGuide.fillerCount} {fillerGuide.status === 'partial' ? 'known ' : ''}filler {fillerGuide.fillerCount === 1 ? 'episode' : 'episodes'} in this series · <a className="af-text-link" href="https://tenrai.org/" target="_blank" rel="noopener noreferrer">MyAnimeList via Tenrai</a>{fillerGuide.status === 'partial' && ` · ${fillerGuide.classified} of ${fillerGuide.total} episodes classified`}</>
+          : <>Filler data unavailable. <button type="button" className="af-text-link" onClick={onRetryFiller}>Retry</button></>}
+      </p>
+      <SwitchField label="Automatically skip filler episodes" description="Skip confirmed filler when advancing to the next episode. You can still play filler manually."
+        checked={controls.library.preferences.skipFiller === true} disabled={!controls.ready || controls.isPending('preference/skipFiller')}
+        onChange={checked => void controls.setPreference('skipFiller', checked, 'Automatically skip filler episodes')}>
+        <MutationStatus itemKey="preference/skipFiller" controls={controls} />
+      </SwitchField>
+    </div>}
     <SeasonTabs seasons={seasons} season={season} onSelectSeason={selectSeason} />
 
     {currentSeasonObj?.overview && <p className="af-season-overview">{currentSeasonObj.overview}</p>}
@@ -868,8 +885,9 @@ function useInitialEpisodeSelection(options: {
   regular: Season[];
   readSeason: (season: number) => Promise<Episode[]>;
   watched: LibraryControls['library']['watched'];
+  skipFiller: boolean;
 }) {
-  const { type, id, item, ready, hasResumeEpisode, regular, readSeason, watched } = options;
+  const { type, id, item, ready, hasResumeEpisode, regular, readSeason, watched, skipFiller } = options;
   const [selection, setSelection] = useState<{ episode: Episode; replay: boolean }>();
   const [selectionResolved, setSelectionResolved] = useState(false);
 
@@ -886,7 +904,7 @@ function useInitialEpisodeSelection(options: {
     async function chooseEpisode() {
       let first: Episode | undefined;
       for (const season of regular) {
-        const episodes = (await readSeason(season.season_number)).filter(isAired);
+        const episodes = (await readSeason(season.season_number)).filter(episode => isAired(episode) && (!skipFiller || episode.filler !== true));
         if (!active) return;
         first ??= episodes[0];
         const next = episodes.find(episode => !watched[episodeKey(title, episode)]);
@@ -901,7 +919,7 @@ function useInitialEpisodeSelection(options: {
       if (active) { setSelection(undefined); setSelectionResolved(true); }
     });
     return () => { active = false; };
-  }, [type, item, ready, hasResumeEpisode, regular, readSeason, watched]);
+  }, [type, item, ready, hasResumeEpisode, regular, readSeason, watched, skipFiller]);
 
   return { selection, selectionResolved };
 }
@@ -1031,6 +1049,8 @@ function buildDetailsViewModel(options: {
 
 export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; id: number; controls: LibraryControls }>) {
   const { details, item, error, related, relatedError, imdb, mal, retryDetails, retryRelated } = useTitleDetailsData(type, id);
+  const animeTitle = Boolean(item && type === 'tv' && isAnime(item.originalLanguage, item.genreIds));
+  const filler = useFillerGuide(id, animeTitle);
   const [logoFailed, setLogoFailed] = useState(false);
   const [trailerOpen, setTrailerOpen] = useState(false);
   const seasonCache = useRef(new Map<number, Promise<Episode[]>>());
@@ -1052,8 +1072,8 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
       response = getSeason(id, season).catch(error_ => { seasonCache.current.delete(season); throw error_; });
       seasonCache.current.set(season, response);
     }
-    return response;
-  }, [id]);
+    return response.then(episodes => withFillerEpisodes(episodes, filler.guide));
+  }, [id, filler.guide]);
 
   const resume = item && controls.ready ? resumeFor(controls.library, item) : undefined;
   const watched = controls.library.watched;
@@ -1066,6 +1086,7 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
     regular,
     readSeason,
     watched,
+    skipFiller: animeTitle && controls.library.preferences.skipFiller === true,
   });
 
   if (!details || !item) {
@@ -1120,6 +1141,9 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
         readSeason={readSeason}
         isAnimeTitle={isAnime(item.originalLanguage, item.genreIds)}
         showHasDub={Boolean(details.anime_dub?.available)}
+        fillerGuide={filler.guide}
+        fillerLoading={filler.loading}
+        onRetryFiller={filler.retry}
       />}
 
       {showHeatmap && <EpisodeRatingsHeatmap item={item} />}

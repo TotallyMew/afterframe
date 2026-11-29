@@ -115,6 +115,7 @@ export function PlayerEpisodeRow({
       <div className="af-episode-top">
         <div className="af-episode-meta-row">
           {current && <span className="af-ep-state-tag">Now playing</span>}
+          {episode.filler === true && <span className="af-ep-state-tag">Filler</span>}
           <span className="af-meta af-tabular">{status}</span>
         </div>
         <button type="button" className="af-icon-button af-watched af-watched-inline" aria-pressed={marked}

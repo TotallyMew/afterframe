@@ -304,6 +304,7 @@ interface CineMessageContext {
   epSeason?: number;
   epNumber?: number;
   controlsRef: RefObject<LibraryControls>;
+  adjacentRef: RefObject<{ next?: EpisodePosition & { key?: string }; ready: boolean }>;
   displayItemRef: RefObject<Title>;
   positionRef: RefObject<PlaybackPosition>;
   segmentsRef: RefObject<SkipSegment[]>;
@@ -487,6 +488,11 @@ function handleCineNextEpisode(data: Record<string, unknown>, ctx: CineMessageCo
   const nextE = Number(data.episode);
   const valid = Number.isSafeInteger(nextS) && nextS >= 0 && Number.isSafeInteger(nextE) && nextE > 0;
   if (valid && (nextS !== ctx.epSeason || nextE !== ctx.epNumber)) {
+    const item = ctx.displayItemRef.current;
+    if (ctx.controlsRef.current.library.preferences.skipFiller === true && isAnime(item.originalLanguage, item.genreIds) && ctx.adjacentRef.current.ready) {
+      if (ctx.adjacentRef.current.next) ctx.onNavigateEpisodeRef.current(ctx.adjacentRef.current.next);
+      return;
+    }
     ctx.onNavigateEpisodeRef.current({ season: nextS, number: nextE, title: `Episode ${nextE}` });
   }
 }
@@ -2320,6 +2326,7 @@ export function VideoStage({
     };
 
     const cineCtx: CineMessageContext = {
+      adjacentRef,
       mediaItemKey: media.item.key,
       mediaItemType: media.item.type,
       hasEpisode: Boolean(media.episode),

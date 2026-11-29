@@ -571,8 +571,7 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
 
   return <div className="af-wrap af-directory">
     <PageHeading title={heading} />
-    {path === 'tv' && <div className="af-directory-tabs"><CollectionTabs type="tv" active="tv" /></div>}
-    {releases ? <div className="af-catalog-tools">{typeTabs}{filterControls}</div> : <>
+    {releases || path === 'tv' ? <div className="af-catalog-tools">{path === 'tv' ? <CollectionTabs type="tv" active="tv" /> : typeTabs}{filterControls}</div> : <>
       {search && <div className="af-directory-tabs">{typeTabs}</div>}
       {filterControls}
     </>}

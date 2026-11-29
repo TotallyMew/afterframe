@@ -8,6 +8,7 @@ import { accountApi, accountStorageHealth, clientAddress, closeAccountStorage, c
 import { recommendations, seasonalAnime } from './catalog/discovery.mjs';
 import { weeklyAiringSchedule } from './catalog/airing.mjs';
 import { monitorReleases } from './catalog/releases.mjs';
+import { animeFillerGuide } from './catalog/filler.mjs';
 import { catalogAnimeRating, malRating } from './catalog/mal.mjs';
 import { comicCoverResponse, comicPageResponse, comicsApi } from './comics/comics.mjs';
 import { animeStreamSource, emnexEpisode, emnexServers, enrichAnimeDetails, hasEmnexKey } from './catalog/anime.mjs';
@@ -296,6 +297,14 @@ async function handleAnimeSourceRoute(match, searchParams, send) {
 }
 
 async function handleAnimeGetRoutes(request, response, pathname, searchParams, send) {
+  const fillerRoute = /^\/api\/anime\/tv\/([1-9]\d{0,9})\/filler$/.exec(pathname);
+  if (fillerRoute) {
+    if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
+    const guide = await animeFillerGuide(Number(fillerRoute[1]), await titleMetadata('tv', fillerRoute[1]), {
+      loadSeason: season => titleMetadata('tv', fillerRoute[1], String(season)),
+    });
+    return send(200, guide, guide.status === 'available' ? publicCatalogCache : { 'Cache-Control': 'public, max-age=60' });
+  }
   const emnexStreamRoute = /^\/api\/anime\/stream\/([1-9]\d{0,9})\/([1-9]\d{0,4})$/.exec(pathname);
   if (emnexStreamRoute) return handleEmnexStreamRoute(request, response, emnexStreamRoute, searchParams, send);
   const emnexServersRoute = /^\/api\/anime\/servers\/([1-9]\d{0,9})\/([1-9]\d{0,4})$/.exec(pathname);
