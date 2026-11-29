@@ -126,6 +126,8 @@ describe('PlayerPage regressions', () => {
     expect(box.classList.contains('controls-active')).toBe(false);
     expect(document.activeElement).toBe(box);
     expect(box.querySelector(':focus-visible')).toBeNull();
+    fireEvent.pointerLeave(bar, { pointerType: 'mouse' });
+    expect(box.classList.contains('controls-active')).toBe(false);
 
     // OK wakes the HUD and returns focus to a usable control.
     fireEvent.keyDown(box, { key: 'Enter' });

@@ -678,8 +678,9 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
     className="af-player-controls"
     aria-label="Playback controls"
     onPointerEnter={event => handleControlsPointer(event.pointerType)}
-    onPointerLeave={event => handleControlsPointer(event.pointerType)}
-    onBlur={onRevealControls}
+    onBlur={event => {
+      if (event.relatedTarget !== event.currentTarget.closest('.af-video-box')) onRevealControls();
+    }}
   >
     <PlayerTimeline
       position={position}
