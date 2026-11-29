@@ -1539,7 +1539,6 @@ export function VideoStage({
   const bufferingTimerRef = useRef<number | undefined>(undefined);
   const volumeTimerRef = useRef<number | undefined>(undefined);
   const clickTimerRef = useRef<number | undefined>(undefined);
-  const controlsHoveredRef = useRef(false);
   const pointerScrubbingRef = useRef(false);
   const scrubTimeRef = useRef<number | null>(null);
 
@@ -1686,10 +1685,24 @@ export function VideoStage({
   const revealControls = useCallback(() => {
     setControlsActive(true);
     clearTimeout(idleTimerRef.current);
-    idleTimerRef.current = window.setTimeout(() => {
-      if (pointerScrubbingRef.current || controlsHoveredRef.current || controlsBarRef.current?.querySelector(':focus-visible')) return;
+    const hideWhenIdle = () => {
+      if (pausedRef.current) return;
+      const box = videoBoxRef.current;
+      if (pointerScrubbingRef.current || box?.querySelector('.af-player-menu[open], [role="dialog"], [role="listbox"]')
+        || document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        idleTimerRef.current = window.setTimeout(hideWhenIdle, 2500);
+        return;
+      }
+      // TV remotes leave keyboard focus (and sometimes hover) on the last control.
+      // Park focus on the player so :focus-visible cannot pin the HUD open.
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && box?.contains(focused)
+        && focused.closest('.af-player-header, .af-player-controls, .af-mobile-transport')) {
+        box.focus({ preventScroll: true });
+      }
       setControlsActive(false);
-    }, 2500);
+    };
+    idleTimerRef.current = window.setTimeout(hideWhenIdle, 2500);
   }, []);
 
   useEffect(() => {
@@ -2489,10 +2502,10 @@ export function VideoStage({
     };
   }, [persistPlayback]);
 
-  // Restore controls after entering or leaving fullscreen.
+  // Also rearm idle hiding when progress reveals playback without a play event.
   useEffect(() => {
     revealControls();
-  }, [isFullscreen, revealControls]);
+  }, [isFullscreen, position.paused, revealControls]);
 
   const togglePip = useCallback(() => {
     const video = videoRef.current;
@@ -2677,13 +2690,14 @@ export function VideoStage({
     };
     const onKey = (event: KeyboardEvent) => {
       if (isShortcutBlocked(event)) return;
+      revealControls();
       const key = event.key.toLowerCase();
       if (handleCoreShortcutKey(event, key, ctx) || !singleKeyEnabled) return;
       handleSingleKeyShortcut(event, key, ctx);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [singleKeyEnabled, activeSegment, skipSegment, toggleFullscreen, onToggleTheatre, hasEpisodesDrawer, onToggleEpisodes, updateAudio, sendCommand, jumpPlayback, showFeedback, activeCues, nativeCaptionsOn, media.embed, media.nativeMedia, loadEmbedSubtitles, preferredSubtitleLang]);
+  }, [singleKeyEnabled, activeSegment, skipSegment, toggleFullscreen, onToggleTheatre, hasEpisodesDrawer, onToggleEpisodes, updateAudio, sendCommand, jumpPlayback, showFeedback, activeCues, nativeCaptionsOn, media.embed, media.nativeMedia, loadEmbedSubtitles, preferredSubtitleLang, revealControls]);
 
   // Commit seek if pointer is released anywhere while dragging
   useEffect(() => {
@@ -2899,7 +2913,6 @@ export function VideoStage({
       subtitleMenuRef={subtitleMenuRef}
       settingsMenuRef={settingsMenuRef}
       videoRef={videoRef}
-      onControlsHoverChange={hovered => { controlsHoveredRef.current = hovered; }}
       onRevealControls={revealControls}
       onScrubStart={() => { pointerScrubbingRef.current = true; }}
       onSeekChange={nextVal => {
@@ -2959,7 +2972,15 @@ export function VideoStage({
     <div
       ref={videoBoxRef}
       className={videoBoxClassName}
+      tabIndex={-1}
       data-mobile-controls={useMobileSheets || undefined}
+      onKeyDownCapture={event => {
+        revealControls();
+        if (event.target === event.currentTarget && event.key === 'Enter') {
+          event.preventDefault();
+          controlsBarRef.current?.querySelector<HTMLButtonElement>('.af-player-play-btn')?.focus();
+        }
+      }}
       onPointerMove={event => {
         if (event.pointerType === 'touch') return;
         const now = performance.now();
@@ -2967,7 +2988,7 @@ export function VideoStage({
         lastRevealMoveRef.current = now;
         revealControls();
       }}
-      onFocus={revealControls}
+      onFocus={event => { if (event.target !== event.currentTarget) revealControls(); }}
     >
       <output className="sr-only" aria-live="polite" aria-atomic="true">{liveAnnouncement}</output>
       <StageNativeVideo

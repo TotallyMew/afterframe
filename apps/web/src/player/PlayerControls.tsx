@@ -59,7 +59,6 @@ interface PlayerControlsProps {
   subtitleMenuRef: RefObject<HTMLDetailsElement | null>;
   settingsMenuRef: RefObject<HTMLDetailsElement | null>;
   videoRef: RefObject<VideoWithAudioTracks | null>;
-  onControlsHoverChange: (hovered: boolean) => void;
   onRevealControls: () => void;
   onScrubStart: () => void;
   onSeekChange: (nextVal: number) => void;
@@ -654,7 +653,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
     theatreMode, hasEpisodesDrawer, episodesOpen, adjacent, nativeAudioTracks, activeCues,
     nativeCaptionsOn, subTracks, subLang, subStatus, rememberSubtitles, preferredSubtitleLang,
     captionStyle, controlsBarRef, markersRef, audioMenuRef, subtitleMenuRef, settingsMenuRef, videoRef,
-    onControlsHoverChange, onRevealControls, onScrubStart, onSeekChange, onSeekHover, onSeekPreviewClear,
+    onRevealControls, onScrubStart, onSeekChange, onSeekHover, onSeekPreviewClear,
     onSendCommand, onJumpPlayback, onUpdateAudio, onCloseOtherMenus, onOpenSubtitles, onTurnOffSubtitles,
     onEnableNativeSubtitles, onSelectSubLang, onChooseSubTrack, onChangeCaptionStyle, onSpeedChange,
     onQualityChange, onEmnexAudioChange, onEmnexServerChange, onHlsLevelChange, onOpenSettings,
@@ -669,9 +668,8 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
   const playMeta = playButtonMeta(ended, position.paused);
   const noDuration = position.duration <= 0;
 
-  const handleControlsPointer = (pointerType: string, hovered: boolean) => {
+  const handleControlsPointer = (pointerType: string) => {
     if (pointerType === 'touch') return;
-    onControlsHoverChange(hovered);
     onRevealControls();
   };
 
@@ -679,8 +677,8 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
     ref={controlsBarRef}
     className="af-player-controls"
     aria-label="Playback controls"
-    onPointerEnter={event => handleControlsPointer(event.pointerType, true)}
-    onPointerLeave={event => handleControlsPointer(event.pointerType, false)}
+    onPointerEnter={event => handleControlsPointer(event.pointerType)}
+    onPointerLeave={event => handleControlsPointer(event.pointerType)}
     onBlur={onRevealControls}
   >
     <PlayerTimeline

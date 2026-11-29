@@ -86,8 +86,75 @@ describe('Filler episode navigation', () => {
 describe('PlayerPage regressions', () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     window.location.hash = '';
+  });
+
+  it('hides idle TV controls despite retained focus or hover and restores remote navigation', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => new Response(JSON.stringify(
+      String(input).startsWith('/api/movie/550')
+        ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
+        : { segments: [] },
+    ), { status: 200 }));
+    const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={makeControls()} />);
+    const frame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    vi.useFakeTimers();
+    const message = (type: string, currentTime = 0) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st', source: frame.contentWindow,
+        data: { type: `cinesrc:${type}`, duration: 8340, currentTime },
+      }));
+    });
+    message('loadedmetadata');
+    act(() => vi.advanceTimersByTime(3000));
+    // Some providers only send advancing progress after the initial idle timer expires.
+    message('timeupdate', 10);
+    message('timeupdate', 11);
+    const box = container.querySelector<HTMLDivElement>('.af-video-box')!;
+    const bar = box.querySelector<HTMLElement>('.af-player-controls')!;
+    const play = bar.querySelector<HTMLButtonElement>('.af-player-play-btn')!;
+    act(() => play.focus());
+    fireEvent.pointerEnter(bar, { pointerType: 'mouse' });
+    act(() => vi.advanceTimersByTime(2499));
+    expect(box.classList.contains('controls-active')).toBe(true);
+    act(() => vi.advanceTimersByTime(1));
+    expect(box.classList.contains('controls-active')).toBe(false);
+    expect(document.activeElement).toBe(box);
+    expect(box.querySelector(':focus-visible')).toBeNull();
+
+    // OK wakes the HUD and returns focus to a usable control.
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box.classList.contains('controls-active')).toBe(true);
+    expect(document.activeElement).toBe(play);
+    act(() => vi.advanceTimersByTime(2000));
+    fireEvent.keyDown(play, { key: 'ArrowDown' });
+    act(() => vi.advanceTimersByTime(2000));
+    expect(box.classList.contains('controls-active')).toBe(true);
+    act(() => vi.advanceTimersByTime(500));
+    expect(box.classList.contains('controls-active')).toBe(false);
+
+    // Menus keep their focus; closing one resumes idle hiding without pointer movement.
+    const menu = bar.querySelector<HTMLDetailsElement>('.af-player-menu')!;
+    act(() => { menu.open = true; menu.querySelector('summary')!.focus(); });
+    act(() => vi.advanceTimersByTime(3000));
+    expect(box.classList.contains('controls-active')).toBe(true);
+    expect(menu.contains(document.activeElement)).toBe(true);
+    act(() => { menu.open = false; });
+    act(() => vi.advanceTimersByTime(2500));
+    expect(box.classList.contains('controls-active')).toBe(false);
+
+    message('pause');
+    act(() => vi.advanceTimersByTime(3000));
+    expect(box.classList.contains('controls-active')).toBe(true);
+    expect(box.classList.contains('is-paused')).toBe(true);
+    message('play');
+    act(() => vi.advanceTimersByTime(2500));
+    expect(box.classList.contains('controls-active')).toBe(false);
   });
 
   it('waits for library readiness before mounting playback iframe so resume time applies', async () => {
