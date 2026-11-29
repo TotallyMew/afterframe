@@ -468,12 +468,16 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
     setError('');
   }
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
+  function openFullSearch() {
     if (!trimmed) return;
     saveRecentSearch(trimmed);
     navigate(searchHref(trimmed));
     close();
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    openFullSearch();
   }
 
   function activateEntry(entry: SearchEntry) {
@@ -487,9 +491,12 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
   }
 
   function onKey(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter' && results[selected] && !event.nativeEvent.isComposing) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'Enter') {
       event.preventDefault();
-      activateEntry(results[selected]);
+      const entry = results[selected];
+      if (entry) activateEntry(entry);
+      else openFullSearch();
       return;
     }
     if (!results.length || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;

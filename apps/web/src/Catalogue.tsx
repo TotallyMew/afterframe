@@ -106,7 +106,7 @@ export function ResultsSummary({ count, route, filters, clear, labels = {}, load
   };
   if (count == null && !active.length && !loading) return null;
   const noun = count === 1 ? 'title' : 'titles';
-  const countText = loading ? 'Loading titles…' : `${count!.toLocaleString()} ${noun}`;
+  const countText = loading ? 'Loading titles…' : count == null ? '' : `${count.toLocaleString()} ${noun}`;
   return <div className="af-results-bar">
     {(count != null || loading) && <output className="af-meta af-results-count">{countText}</output>}
     {active.length > 0 && <>

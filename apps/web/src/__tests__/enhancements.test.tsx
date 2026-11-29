@@ -1,11 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState, useSyncExternalStore } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Catalogue } from '../Catalogue';
 import { Header } from '../components';
 import { buildLibraryExport, parseLibraryImport, type LibraryControls } from '../library';
 import { LibraryPage } from '../LibraryPage';
-import { normalizeBackParam, normalizeRouteString, searchHref, webHref } from '../router';
+import { normalizeBackParam, normalizeRouteString, routeSnapshot, searchHref, subscribeRoute, webHref } from '../router';
 import { SettingsProvider } from '../Settings';
 import { useSettings } from '../settings-context';
 import { ShortcutsDialog } from '../ShortcutsDialog';
@@ -144,6 +144,82 @@ describe('Afterframe web enhancements', () => {
     fireEvent.change(input, { target: { value: 'Matrix' } });
     expect(await screen.findByText('The Matrix')).toBeTruthy();
     expect(screen.getByText(/In Library/)).toBeTruthy();
+  });
+
+  it('opens the full search with Enter and renders the submitted query results', async () => {
+    window.history.replaceState(null, '', '/movies');
+    let resolveFacts!: (response: Response) => void;
+    const pendingFacts = new Promise<Response>(resolve => { resolveFacts = resolve; });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      // Title cards must render while the optional rating enrichment is still pending.
+      if (String(input).startsWith('/api/catalog/facts?')) return pendingFacts;
+      return Response.json({
+        results: String(input).startsWith('/api/search?')
+          ? [{ id: 129, media_type: 'movie', title: 'Spirited Away', release_date: '2001-07-20' }]
+          : [],
+        ratings: {}, facts: {}, nextPage: null,
+      });
+    });
+    const controls = makeControls();
+    function Harness() {
+      const route = useSyncExternalStore(subscribeRoute, routeSnapshot);
+      return <><Header controls={controls} route={route} /><Catalogue key={route} route={route} controls={controls} /></>;
+    }
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    const input = screen.getByRole('combobox', { name: 'Search movies, TV, anime, and manga' });
+    fireEvent.change(input, { target: { value: '  Spirited Away  ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(window.location.pathname).toBe('/search'));
+    expect(new URLSearchParams(window.location.search).get('q')).toBe('Spirited Away');
+    expect(await screen.findByRole('heading', { name: 'Results for “Spirited Away”', level: 1 })).toBeTruthy();
+    expect((await screen.findByRole('link', { name: 'Spirited Away 2001' })).getAttribute('href')).toContain('/movie/129');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/search?q=Spirited+Away'))).toBe(true);
+    await act(async () => resolveFacts(Response.json({ facts: {} })));
+    expect(screen.getByText('1 title')).toBeTruthy();
+  });
+
+  it('keeps the search page usable after a failed request and retries successfully', async () => {
+    let failSearch = true;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input).startsWith('/api/search?') && failSearch) {
+        return Response.json({ error: 'Search is temporarily unavailable.' }, { status: 503 });
+      }
+      return Response.json({ results: [], facts: {}, nextPage: null });
+    });
+    render(<Catalogue route="search?q=unavailable" controls={makeControls()} />);
+    expect(await screen.findByText('Search is temporarily unavailable.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Remove filter Search: unavailable' })).toBeTruthy();
+    failSearch = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('heading', { name: 'No matching titles' })).toBeTruthy();
+    expect(screen.getByText('0 titles')).toBeTruthy();
+  });
+
+  it('keeps arrow-selected suggestions working and ignores Enter during text composition', async () => {
+    const resultScroll = vi.fn();
+    window.history.replaceState(null, '', '/movies');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json({
+      results: String(input).startsWith('/api/search?')
+        ? [{ id: 550, media_type: 'movie', title: 'Fight Club' }]
+        : [],
+      ratings: {}, facts: {},
+    }));
+    render(<Header controls={makeControls()} route="movies" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    const input = screen.getByRole('combobox', { name: 'Search movies, TV, anime, and manga' });
+    fireEvent.change(input, { target: { value: 'fight' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(window.location.pathname).toBe('/movies');
+    const suggestion = await screen.findByRole('option', { name: /Fight Club/ });
+    suggestion.scrollIntoView = resultScroll;
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(window.location.pathname).toBe('/movies');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(window.location.pathname).toBe('/movie/550');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('displays unified toasts with Undo actions', async () => {
