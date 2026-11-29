@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Icon } from './components';
+import { createPortal } from 'react-dom';
+import { Icon } from './Icons';
 import './Toast.css';
 
 export type ToastTone = 'default' | 'success' | 'error';
@@ -26,15 +27,25 @@ interface ToastItem extends ToastOptions {
 interface ToastContextValue {
   notify: (options: ToastOptions | string) => string;
   dismiss: (id: string) => void;
+  registerHost: (host: HTMLDivElement) => () => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({
   notify: () => '',
   dismiss: () => {},
+  registerHost: () => () => {},
 });
 
 export function useToast() {
   return useContext(ToastContext);
+}
+
+// Keep feedback inside the active dialog's accessible and visual context.
+export function ModalToastHost() {
+  const { registerHost } = useToast();
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => host.current ? registerHost(host.current) : undefined, [registerHost]);
+  return <div ref={host} className="af-modal-toast-host" />;
 }
 
 let counter = 0;
@@ -47,6 +58,12 @@ export function ToastProvider({
   libraryFeedback?: { message: string; onUndo?: () => void };
 }>) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [hosts, setHosts] = useState<HTMLDivElement[]>([]);
+  const registerHost = useCallback((host: HTMLDivElement) => {
+    setHosts(current => [...current, host]);
+    return () => setHosts(current => current.filter(candidate => candidate !== host));
+  }, []);
+  const activeHost = hosts.at(-1);
   const [politeAnnouncement, setPoliteAnnouncement] = useState('');
   const [alertAnnouncement, setAlertAnnouncement] = useState('');
   const timers = useRef(new Map<string, number>());
@@ -139,14 +156,15 @@ export function ToastProvider({
     });
   };
 
-  const contextValue = useMemo(() => ({ notify, dismiss }), [notify, dismiss]);
+  const contextValue = useMemo(() => ({ notify, dismiss, registerHost }), [notify, dismiss, registerHost]);
 
   return <ToastContext.Provider value={contextValue}>
     {children}
+    {createPortal(<>
     <output className="sr-only" aria-live="polite" aria-atomic="true">{politeAnnouncement}</output>
     <div className="sr-only" role="alert" aria-live="assertive" aria-atomic="true">{alertAnnouncement}</div>
     <section
-      className="af-toast-region"
+      className={`af-toast-region${activeHost ? ' is-modal' : ''}`}
       aria-label="Notifications"
       hidden={toasts.length === 0}
       onMouseEnter={handlePause}
@@ -185,5 +203,6 @@ export function ToastProvider({
         </div>
       ))}
     </section>
+    </>, activeHost ?? document.body)}
   </ToastContext.Provider>;
 }

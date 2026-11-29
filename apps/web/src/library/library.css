@@ -67,7 +67,7 @@
 .af-lib-bar {
   display: flex;
   block-size: 0.7rem;
-  border-radius: 999px;
+  border-radius: var(--af-radius-pill);
   overflow: hidden;
   background: var(--af-raised);
   gap: 2px;
@@ -83,11 +83,11 @@
 }
 .af-lib-bar-seg:hover { filter: brightness(1.12); }
 .af-lib-bar.has-selection .af-lib-bar-seg:not(.is-active) { opacity: 0.32; }
-.af-lib-bar-seg.is-watching { background: var(--af-info); }
-.af-lib-bar-seg.is-completed { background: var(--af-success); }
-.af-lib-bar-seg.is-hold { background: var(--af-gold); }
-.af-lib-bar-seg.is-dropped { background: var(--af-danger); }
-.af-lib-bar-seg.is-planned { background: var(--af-secondary-ink); }
+.af-lib-bar-seg.is-watching { background: var(--af-status-watching); }
+.af-lib-bar-seg.is-completed { background: var(--af-status-completed); }
+.af-lib-bar-seg.is-hold { background: var(--af-status-hold); }
+.af-lib-bar-seg.is-dropped { background: var(--af-status-dropped); }
+.af-lib-bar-seg.is-planned { background: var(--af-status-planned); }
 
 .af-status-dot {
   inline-size: 9px;
@@ -96,11 +96,11 @@
   flex: none;
   display: inline-block;
 }
-.af-status-dot.is-watching { background: var(--af-info); }
-.af-status-dot.is-completed { background: var(--af-success); }
-.af-status-dot.is-hold { background: var(--af-gold); }
-.af-status-dot.is-dropped { background: var(--af-danger); }
-.af-status-dot.is-planned { background: var(--af-secondary-ink); }
+.af-status-dot.is-watching { background: var(--af-status-watching); }
+.af-status-dot.is-completed { background: var(--af-status-completed); }
+.af-status-dot.is-hold { background: var(--af-status-hold); }
+.af-status-dot.is-dropped { background: var(--af-status-dropped); }
+.af-status-dot.is-planned { background: var(--af-status-planned); }
 
 .af-lib-stats-body {
   display: grid;
@@ -181,7 +181,7 @@
   min-block-size: 2.25rem;
   padding: 5px 12px;
   border: 1px solid var(--af-control-edge);
-  border-radius: 999px;
+  border-radius: var(--af-radius-pill);
   background: var(--af-panel);
   color: var(--af-secondary-ink);
   font-size: var(--af-type-supplemental);
@@ -214,7 +214,7 @@
 .af-folder-dot.is-gold, .af-folder-swatch.is-gold { background: var(--af-gold); }
 .af-folder-dot.is-sage, .af-folder-swatch.is-sage { background: var(--af-success); }
 .af-folder-dot.is-steel, .af-folder-swatch.is-steel { background: var(--af-info); }
-.af-folder-dot.is-slate, .af-folder-swatch.is-slate { background: #9b8fb8; }
+.af-folder-dot.is-slate, .af-folder-swatch.is-slate { background: var(--af-folder-slate); }
 
 .af-folder-active-actions {
   display: inline-flex;
@@ -222,7 +222,7 @@
   gap: var(--af-space-3);
 }
 .af-danger-link { color: var(--af-danger); }
-.af-danger-link:hover { color: #f09585; }
+.af-danger-link:hover { color: var(--af-danger-hover); }
 
 .af-folder-picker-popup,
 .af-folder-form-popup {
@@ -360,32 +360,8 @@
   vertical-align: middle;
 }
 
-.af-poster-status {
-  position: absolute;
-  top: var(--af-space-2);
-  left: var(--af-space-2);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-block-size: 26px;
-  max-inline-size: calc(100% - 4.75rem);
-  padding: 4px 8px;
-  border: 1px solid var(--af-control-edge);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--af-canvas) 92%, transparent);
-  color: var(--af-ink);
-  font-size: .7rem;
-  font-weight: 650;
-  line-height: 1.2;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: border-color var(--af-duration-fast) var(--af-ease-out), background-color var(--af-duration-fast) var(--af-ease-out);
-}
-button.af-poster-status:hover {
-  border-color: var(--af-selection);
-  background: var(--af-canvas);
-}
+.af-poster-status { position: absolute; top: var(--af-space-2); left: var(--af-space-2); max-inline-size: calc(100% - 4.75rem); }
+.af-poster-status .af-select-trigger { min-inline-size: 0; max-inline-size: 100%; border-radius: var(--af-radius-pill); background: color-mix(in srgb, var(--af-canvas) 92%, transparent); }
 .af-poster-status .af-status-dot { inline-size: 7px; block-size: 7px; }
 
 .af-lib-poster-right {
@@ -425,32 +401,6 @@ button.af-poster-status:hover {
 .af-card-more:hover { border-color: var(--af-selection); color: var(--af-selection); background: var(--af-canvas); }
 .af-card-more .af-icon { inline-size: 16px; block-size: 16px; }
 
-.af-status-menu {
-  min-inline-size: 11.5rem;
-  padding: 5px;
-  display: grid;
-  gap: 2px;
-}
-.af-status-menu-item {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 9px;
-  min-block-size: 2.25rem;
-  padding: 5px 10px;
-  border-radius: calc(var(--af-radius) - 1px);
-  font-size: var(--af-type-secondary);
-  text-align: start;
-  transition: background-color 110ms var(--af-ease-out);
-}
-.af-status-menu-item:hover { background: var(--af-raised); }
-.af-status-menu-item.is-selected {
-  background: var(--af-selection-fill);
-  color: var(--af-selection);
-  font-weight: 650;
-}
-.af-status-menu-item .af-icon { inline-size: 15px; block-size: 15px; }
-
 .af-card-menu {
   inline-size: min(19.5rem, calc(100vw - 24px));
   padding: var(--af-space-3);
@@ -475,7 +425,7 @@ button.af-poster-status:hover {
   min-block-size: 1.9rem;
   padding: 3px 9px;
   border: 1px solid var(--af-divider);
-  border-radius: 999px;
+  border-radius: var(--af-radius-pill);
   background: var(--af-canvas);
   font-size: var(--af-type-caption);
   font-weight: 600;
@@ -560,7 +510,7 @@ button.af-poster-status:hover {
   gap: 5px;
   padding: 2px 8px;
   border: 1px solid var(--af-divider);
-  border-radius: 999px;
+  border-radius: var(--af-radius-pill);
   background: var(--af-canvas);
   font-size: var(--af-type-caption);
   color: var(--af-secondary-ink);
@@ -715,13 +665,13 @@ button.af-poster-status:hover {
 .af-history-stats { display: flex; flex-wrap: wrap; gap: 5px; font-variant-numeric: tabular-nums; }
 .af-status-chip {
   padding: 2px 7px;
-  border-radius: 999px;
-  font-size: .7rem;
+  border-radius: var(--af-radius-pill);
+  font-size: var(--af-type-caption);
   font-weight: 650;
 }
 .af-status-chip.is-completed {
-  background: #1f2d3c;
-  color: #9dc4ec;
+  background: var(--af-status-completed-fill);
+  color: var(--af-status-completed);
 }
 .af-status-chip.is-rewatch {
   background: color-mix(in srgb, var(--af-gold) 20%, transparent);

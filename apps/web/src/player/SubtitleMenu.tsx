@@ -1,3 +1,4 @@
+import { ModalToastHost } from '../Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { playbackLanguage, samePlaybackLanguage, type SubtitleCue, type SubtitleTrack } from '@afterframe/shared/subtitles';
 import { useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
@@ -403,6 +404,7 @@ export function SubtitleMenu({
             </header>
             <div className="af-sheet-body">{body}</div>
             <div ref={selectPortal} className="af-modal-portal-host af-subtitle-select-portal" />
+            <ModalToastHost />
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>

@@ -1,3 +1,4 @@
+import { ModalToastHost } from '../Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components';
@@ -119,6 +120,7 @@ export function MalImport({ controls }: Readonly<{ controls: LibraryControls }>)
         </>}
         {phase === 'done' && <p role="status">{message}</p>}
         {error && <p className="af-state" role="alert">{error}</p>}
+        <ModalToastHost />
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>;

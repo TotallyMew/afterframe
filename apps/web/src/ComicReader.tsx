@@ -1,3 +1,6 @@
+import { IconFrame } from './IconFrame';
+import { SwitchField } from './UiControls';
+import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { comicEditionCredit, comicLanguage, groupComicEditions } from '@afterframe/shared/comic-display';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
@@ -146,15 +149,15 @@ const ReaderImage = memo(function ReaderImage({ page, src, visible, described, o
 });
 
 function ExpandIcon({ expanded }: Readonly<{ expanded: boolean }>) {
-  return <svg className="af-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  return <IconFrame size="sm">
     <path d={expanded ? 'M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4' : 'M9 4H4v5m16 0V4h-5m0 16h5v-5M4 15v5h5'} />
-  </svg>;
+  </IconFrame>;
 }
 
 function FitIcon() {
-  return <svg className="af-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  return <IconFrame size="sm">
     <path d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3" />
-  </svg>;
+  </IconFrame>;
 }
 
 function doublePageSpread(page: number, total: number, offsetCover: boolean): number[] {
@@ -447,8 +450,8 @@ function ReaderTapZones({
 function useReaderThemeColor(oledMode: boolean) {
   useEffect(() => {
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-    const previousTheme = meta?.getAttribute('content') || '#121416';
-    const readerBg = oledMode ? '#000000' : '#0b0d0f';
+    const previousTheme = meta?.getAttribute('content') || getComputedStyle(document.documentElement).getPropertyValue('--af-canvas').trim();
+    const readerBg = getComputedStyle(document.documentElement).getPropertyValue(oledMode ? '--af-oled' : '--af-reader-canvas').trim();
     if (meta) meta.setAttribute('content', readerBg);
     const prevBodyBg = document.body.style.backgroundColor;
     document.body.style.backgroundColor = readerBg;
@@ -880,20 +883,11 @@ function ReaderSettingsPanel({
     </div>
 
     <div className="af-reader-toggles-box">
-      {layout === 'double' && <label className="af-reader-toggle">
-        <span>Offset cover page (solo page 1)</span>
-        <input type="checkbox" checked={offsetCover} onChange={e => onOffsetCoverChange(e.target.checked)} />
-      </label>}
+      {layout === 'double' && <SwitchField label="Offset cover page (solo page 1)" checked={offsetCover} onChange={onOffsetCoverChange} />}
 
-      {layout === 'scroll' && <label className="af-reader-toggle">
-        <span>Seamless strip (no page gaps)</span>
-        <input type="checkbox" checked={seamlessStrip} onChange={e => onSeamlessStripChange(e.target.checked)} />
-      </label>}
+      {layout === 'scroll' && <SwitchField label="Seamless strip (no page gaps)" checked={seamlessStrip} onChange={onSeamlessStripChange} />}
 
-      <label className="af-reader-toggle">
-        <span>Pin controls while scrolling</span>
-        <input type="checkbox" checked={pinHud} onChange={e => onPinHudChange(e.target.checked)} />
-      </label>
+      <SwitchField label="Pin controls while scrolling" checked={pinHud} onChange={onPinHudChange} />
     </div>
 
     <div className="af-reader-divider" />
@@ -917,15 +911,9 @@ function ReaderSettingsPanel({
     </div>
 
     <div className="af-reader-toggles-box">
-      <label className="af-reader-toggle">
-        <span>Grayscale pages</span>
-        <input type="checkbox" checked={grayscale} onChange={e => onGrayscaleChange(e.target.checked)} />
-      </label>
+      <SwitchField label="Grayscale pages" checked={grayscale} onChange={onGrayscaleChange} />
 
-      <label className="af-reader-toggle">
-        <span>True black OLED canvas</span>
-        <input type="checkbox" checked={oledMode} onChange={e => onOledModeChange(e.target.checked)} />
-      </label>
+      <SwitchField label="True black OLED canvas" checked={oledMode} onChange={onOledModeChange} />
     </div>
 
     <div className="af-reader-control-group">
@@ -939,13 +927,13 @@ function ReaderSettingsPanel({
 
     <div className="af-reader-shortcuts">
       <span className="af-reader-control-label">Shortcuts</span>
-      <div><span>Turn page</span><kbd>← / →</kbd></div>
-      <div><span>Toggle controls</span><kbd>M / X</kbd></div>
-      <div><span>Chapters</span><kbd>G</kbd></div>
-      <div><span>Settings</span><kbd>S</kbd></div>
-      <div><span>Flip RTL / LTR</span><kbd>D</kbd></div>
-      <div><span>Zoom</span><kbd>+ / − / 0</kbd></div>
-      <div><span>Fullscreen</span><kbd>F</kbd></div>
+      <div><span>Turn page</span><kbd className="af-kbd">← / →</kbd></div>
+      <div><span>Toggle controls</span><kbd className="af-kbd">M / X</kbd></div>
+      <div><span>Chapters</span><kbd className="af-kbd">G</kbd></div>
+      <div><span>Settings</span><kbd className="af-kbd">S</kbd></div>
+      <div><span>Flip RTL / LTR</span><kbd className="af-kbd">D</kbd></div>
+      <div><span>Zoom</span><kbd className="af-kbd">+ / − / 0</kbd></div>
+      <div><span>Fullscreen</span><kbd className="af-kbd">F</kbd></div>
     </div>
   </>;
 }
@@ -1000,7 +988,7 @@ function ReaderChaptersPanel({
       <span className="sr-only">Search chapters</span>
       <input
         type="search"
-        className="af-select af-input af-reader-chapter-search"
+        className="af-input af-reader-chapter-search"
         placeholder="Search chapter # or title"
         value={chapterFilter}
         onChange={event => onChapterFilterChange(event.target.value)}
@@ -1245,6 +1233,7 @@ function ReaderMenuDialog({
               ? <ReaderSettingsPanel {...settingsProps} />
               : <ReaderChaptersPanel {...chaptersProps} />}
           </div>
+          <ModalToastHost />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

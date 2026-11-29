@@ -14,7 +14,7 @@
 .af-airing-day { min-inline-size: 0; min-block-size: 28rem; background: var(--af-panel); border: 1px solid var(--af-divider); border-radius: var(--af-radius-art); scroll-snap-align: start; }
 .af-airing-day > header { padding: var(--af-space-3); border-block-end: 1px solid var(--af-divider); }
 .af-airing-day h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-family: var(--af-sans); font-size: var(--af-type-supplemental); font-weight: 650; letter-spacing: 0; }
-.af-airing-day h3 span { font-size: .65rem; font-weight: 600; }
+.af-airing-day h3 span { font-size: var(--af-type-caption); font-weight: 600; }
 .af-airing-day > header > time { display: block; margin-block-start: 3px; font-size: var(--af-type-caption); color: var(--af-secondary-ink); }
 .af-airing-day[data-today="true"] { border-color: var(--af-selection); }
 .af-airing-day[data-today="true"] h3 { color: var(--af-selection); }
@@ -25,8 +25,8 @@
 .af-airing-art img { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; border-radius: inherit; }
 .af-airing-copy { display: grid; gap: var(--af-space-1); min-inline-size: 0; }
 .af-airing-copy strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; font-size: var(--af-type-caption); line-height: 1.4; font-weight: 650; overflow-wrap: normal; }
-.af-airing-episode { font-size: .6875rem; color: var(--af-secondary-ink); line-height: 1.5; font-variant-numeric: tabular-nums; }
-.af-airing-status { justify-self: start; font-size: .6875rem; color: var(--af-selection); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.af-airing-episode { font-size: var(--af-type-caption); color: var(--af-secondary-ink); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.af-airing-status { justify-self: start; font-size: var(--af-type-caption); color: var(--af-selection); line-height: 1.5; font-variant-numeric: tabular-nums; }
 .af-airing-status.is-aired { color: var(--af-secondary-ink); }
 .af-airing-day li.is-aired .af-airing-art { opacity: .65; }
 .af-airing-day li.is-next { border: 1px solid var(--af-selection); border-radius: var(--af-radius); background: var(--af-selection-fill); }
@@ -42,7 +42,7 @@
 .af-schedule-detail-modal > .af-meta { margin-block: var(--af-space-3); }
 .af-schedule-detail-copy { display: flex; align-items: start; gap: var(--af-space-4); margin-block: var(--af-space-5); line-height: 1.6; }
 .af-schedule-detail-copy img { width: 90px; height: auto; border-radius: var(--af-radius-art); }
-.af-airing-time { font-size: .6875rem; line-height: 1.5; color: var(--af-secondary-ink); overflow-wrap: anywhere; }
+.af-airing-time { font-size: var(--af-type-caption); line-height: 1.5; color: var(--af-secondary-ink); overflow-wrap: anywhere; }
 .af-airing-empty { padding: 16px 12px; color: var(--af-secondary-ink); font-size: var(--af-type-caption); }
 @media (max-width: 45rem) {
   .af-airing-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; }

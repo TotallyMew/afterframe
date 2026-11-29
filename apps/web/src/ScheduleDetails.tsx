@@ -1,3 +1,4 @@
+import { ModalToastHost } from './Toast';
 import { useEffect, useRef, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Artwork, Icon, Loading, SaveButton } from './components';
@@ -65,6 +66,7 @@ export function ScheduleDetails({ entry, type, controls, href, returnFocus, onCl
       <a className="af-button af-secondary" href={href}>Full title details</a>
     </div>
     {!episode && <p className="af-meta">Open full title details to check episode availability and tracking.</p>}
+      <ModalToastHost />
     </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>;

@@ -1,3 +1,4 @@
+import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { isAnime } from '@afterframe/shared/discover';
 import { archiveCatalog, type ArchiveEpisode, type ArchiveTitle } from '@afterframe/shared/catalog';
@@ -244,25 +245,25 @@ function PlayerTopbar({
     </div>
     <div className="af-player-topbar-actions">
       {hasSeriesEpisodes && (
-        <button type="button" className="af-button af-secondary af-topbar-btn" aria-pressed={episodesOpen} onClick={onToggleEpisodes}>
+        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-pressed={episodesOpen} onClick={onToggleEpisodes}>
           <PlayerGlyph name="episodes" />
           <span>Episodes</span>
           <kbd className="af-kbd af-topbar-kbd">E</kbd>
         </button>
       )}
       {adjacent.previous && (
-        <button type="button" className="af-button af-secondary af-topbar-btn" aria-label="Previous episode" onClick={() => onNavigateEpisode(adjacent.previous!)}>
+        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Previous episode" onClick={() => onNavigateEpisode(adjacent.previous!)}>
           <PlayerGlyph name="prev" />
           <span className="af-topbar-btn-label">Prev</span>
         </button>
       )}
       {adjacent.next && (
-        <button type="button" className="af-button af-secondary af-topbar-btn" aria-label="Next episode" onClick={() => onNavigateEpisode(adjacent.next!)}>
+        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Next episode" onClick={() => onNavigateEpisode(adjacent.next!)}>
           <span className="af-topbar-btn-label">Next</span>
           <PlayerGlyph name="next" />
         </button>
       )}
-      <button type="button" className="af-button af-secondary af-topbar-btn af-topbar-theatre" aria-pressed={theatreMode} onClick={onToggleTheatre}>
+      <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn af-topbar-theatre" aria-pressed={theatreMode} onClick={onToggleTheatre}>
         <PlayerGlyph name="theatre" />
         <span>{theatreMode ? 'Default' : 'Theatre'}</span>
         <kbd className="af-kbd af-topbar-kbd">T</kbd>
@@ -494,23 +495,23 @@ function PlayerNowPlayingCard({
       )}
     </div>
     <div className="af-now-playing-actions">
-      <button type="button" className="af-button af-secondary" aria-pressed={isCurrentWatched}
+      <button type="button" className="af-button af-secondary af-control-compact" aria-pressed={isCurrentWatched}
         disabled={!controls.ready || controls.isPending(watchedKey)}
         onClick={() => void controls.toggleWatched(hydratedItem, hydratedEpisode ? watchedKey : undefined)}>
         {isCurrentWatched ? <><Icon name="check" />Watched</> : 'Mark watched'}
       </button>
-      <SaveButton item={hydratedItem} controls={controls} />
-      {saved && details && <AfSelect
+      <SaveButton size="compact" item={hydratedItem} controls={controls} />
+      {saved && details && <AfSelect size="compact"
         ariaLabel="Watch status"
         value={effectiveWatchStatus(saved, controls.library)}
         disabled={!controls.ready || controls.isPending(hydratedItem.key)}
         options={watchStatusOptions}
         onChange={value => void controls.setStatus(hydratedItem, value as WatchStatus, details)}
       />}
-      <FolderPickerPopover itemKey={hydratedItem.key} itemTitle={hydratedItem.title} controls={controls} />
+      <FolderPickerPopover size="compact" itemKey={hydratedItem.key} itemTitle={hydratedItem.title} controls={controls} />
       <div className="af-rating af-rating-inline">
         <span>Your rating</span>
-        <AfSelect
+        <AfSelect size="compact"
           ariaLabel="Your rating"
           value={String(savedRating(controls.library.ratings[hydratedItem.key]))}
           disabled={!controls.ready || controls.isPending(hydratedItem.key)}
@@ -666,7 +667,7 @@ function CatalogEpisodesSection({
         {airedInSeason.length > 0 && <p className="af-meta af-tabular">{seasonNamePrefix}{watchedInSeason} of {airedInSeason.length} watched</p>}
       </div>
       {rangeCount > 1 && <div className="af-episode-pickers">
-        <AfSelect
+        <AfSelect size="compact"
           ariaLabel="Episode range"
           value={String(clampedRange)}
           options={buildEpisodeRangeOptions(seasonEpisodes, rangeCount)}
@@ -829,6 +830,7 @@ function MobileEpisodesSheet({
             </Dialog.Close>
           </header>
           {children}
+          <ModalToastHost />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

@@ -1,3 +1,4 @@
+import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './components';
@@ -59,6 +60,7 @@ export function ConfirmProvider({ children }: Readonly<{ children: ReactNode }>)
               {request?.cancelLabel ?? 'Cancel'}
             </button>
           </div>
+          <ModalToastHost />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { post } from './catalog';
 import { Icon } from './components';
 import { guestLibrary, guestSummary, type Library, type LibraryControls, type LibraryCounts } from './library';
-import { useToast } from './Toast';
+import { useToast, ModalToastHost } from './Toast';
 import './Account.css';
 
 type Mode = 'signin' | 'create' | 'reset';
@@ -505,7 +505,7 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
     <Dialog.Root open={open} onOpenChange={next => { if (!next && !inFlight.current) close(); }}>
       <Dialog.Portal>
         <Dialog.Backdrop className="af-scrim" />
-        <Dialog.Popup className="af-modal af-account-modal"
+        <Dialog.Popup className="af-modal af-modal-structured af-account-modal"
           initialFocus={() => usernameInput.current ?? closeButton.current}
           finalFocus={() => invoker.current?.isConnected ? invoker.current : document.getElementById('main')}>
           <header className="af-account-heading">
@@ -518,6 +518,7 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
             {error && <p id="af-account-error" className="af-account-feedback" role="alert" tabIndex={-1} ref={feedback}><span className="sr-only">Error: </span>{error}</p>}
             {(pendingMessage || status) && <output className="af-account-feedback af-meta">{pendingMessage || status}</output>}
           </div>
+          <ModalToastHost />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

@@ -63,7 +63,7 @@ export function LibraryNotifications({ controls }: Readonly<{ controls: LibraryC
       </div>
 
       {visible.length === 0 ? (
-        <p className="af-state">No unread notifications.</p>
+        <EmptyState compact icon="bell" title="All caught up" description="No unread notifications." actions={<button className="af-button af-secondary" onClick={() => setFilter('all')}>Show all notifications</button>} />
       ) : (
         <div className="af-notif-page-list">
           {visible.map(([key, entry]) => (

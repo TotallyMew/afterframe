@@ -10,12 +10,14 @@ export function FolderPickerPopover({
   controls,
   compact = false,
   label = 'Folders',
+  size = 'default',
 }: Readonly<{
   itemKey: string;
   itemTitle: string;
   controls: LibraryControls;
   compact?: boolean;
   label?: string;
+  size?: 'default' | 'compact';
 }>) {
   const { notify } = useToast();
   const [open, setOpen] = useState(false);
@@ -38,7 +40,7 @@ export function FolderPickerPopover({
 
   const baseTriggerClass = compact
     ? 'af-icon-button af-folder-trigger-compact'
-    : 'af-button af-secondary af-folder-trigger';
+    : `af-button af-secondary af-folder-trigger${size === 'compact' ? ' af-control-compact' : ''}`;
   const triggerClass = assignedCount > 0 ? `${baseTriggerClass} has-folders` : baseTriggerClass;
   const folderNoun = assignedCount === 1 ? 'folder' : 'folders';
   const triggerTitle = assignedCount > 0 ? `In ${assignedCount} ${folderNoun}` : 'Add to folder';

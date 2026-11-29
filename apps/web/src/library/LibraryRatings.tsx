@@ -174,7 +174,7 @@ export function LibraryRatings({ controls }: Readonly<{ controls: LibraryControl
           })}
         </div>
       ) : (
-        <p className="af-state">No rated titles match this filter.</p>
+        <EmptyState compact icon="search" title="No matching ratings" description="No rated titles match this filter." actions={<button className="af-button af-secondary" onClick={() => { setMediaFilter('all'); setSelectedScore(null); }}>Clear filters</button>} />
       )}
     </div>
   );

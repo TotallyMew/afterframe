@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Catalogue } from '../Catalogue';
@@ -10,6 +10,7 @@ import { SettingsProvider } from '../Settings';
 import { useSettings } from '../settings-context';
 import { ShortcutsDialog } from '../ShortcutsDialog';
 import { ToastProvider, useToast } from '../Toast';
+import { MobileFilterSheet } from '../UiControls';
 
 function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls {
   return {
@@ -248,7 +249,7 @@ describe('Afterframe web enhancements', () => {
       configurable: true,
       writable: true,
       value: vi.fn((query: string) => ({
-        matches: query.includes('max-width: 640px'),
+        matches: query.includes('max-width: 45rem'),
         media: query,
         onchange: null,
         addListener: vi.fn(),
@@ -270,8 +271,43 @@ describe('Afterframe web enhancements', () => {
       fireEvent.click(screen.getByRole('button', { name: /Filters/i }));
       await waitFor(() => expect(document.querySelector('.af-filter-sheet.af-mobile-sheet')).not.toBeNull());
       expect(screen.getByRole('button', { name: 'Apply filters' })).toBeTruthy();
+      const dialog = screen.getByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('From year'), { target: { value: '2025' } });
+      fireEvent.change(within(dialog).getByLabelText('Through year'), { target: { value: '2020' } });
+      fireEvent.submit(within(dialog).getByRole('button', { name: 'Apply filters' }).closest('form')!);
+      const error = within(dialog).getByRole('alert');
+      expect(error.textContent).toContain('starting year');
+      expect(within(dialog).getByLabelText('From year').getAttribute('aria-describedby')).toBe(error.id);
+      await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByLabelText('From year')));
+      fireEvent.change(within(dialog).getByLabelText('Through year'), { target: { value: '2026' } });
+      fireEvent.submit(within(dialog).getByRole('button', { name: 'Apply filters' }).closest('form')!);
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(window.location.search).toContain('from=2025');
     } finally {
       Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: originalMatchMedia });
     }
+  });
+
+  it('keeps toast feedback and actions inside an open sheet and restores them after closing it', async () => {
+    const undo = vi.fn();
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      const { notify } = useToast();
+      return <MobileFilterSheet open={open} onOpenChange={setOpen}>
+        <button onClick={() => notify({ message: 'Preference saved', action: { label: 'Undo', onAction: undo } })}>Save preference</button>
+      </MobileFilterSheet>;
+    }
+    render(<ToastProvider><Harness /></ToastProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save preference' }));
+    expect(within(dialog).getByText('Preference saved')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Undo' })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close filters' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText('Preference saved')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(undo).toHaveBeenCalledOnce();
+    expect(screen.queryByText('Preference saved')).toBeNull();
   });
 });

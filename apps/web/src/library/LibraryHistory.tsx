@@ -128,7 +128,7 @@ export function LibraryHistory({ controls }: Readonly<{ controls: LibraryControl
       </div>
 
       {filtered.length === 0 ? (
-        <p className="af-state">No history entries match your filter.</p>
+        <EmptyState compact icon="search" title="No matching history" description="No history entries match your filter." actions={<button className="af-button af-secondary" onClick={() => { setSearch(''); setFilter('all'); }}>Clear filters</button>} />
       ) : (
         <div className="af-history-groups">
           {[...groups].map(([label, entries]) => (

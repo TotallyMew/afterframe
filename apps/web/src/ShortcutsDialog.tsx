@@ -1,3 +1,4 @@
+import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { useEffect, useRef } from 'react';
 import { Icon } from './components';
@@ -108,6 +109,7 @@ export function ShortcutsDialog({
             </section>
           ))}
         </div>
+        <ModalToastHost />
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>;

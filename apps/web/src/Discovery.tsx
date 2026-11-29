@@ -1,10 +1,12 @@
+import { FieldError } from './Feedback';
+import { EmptyState } from './EmptyState';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { navigate, normalizeTitles, readBrowseCache, request, routeWithParams, searchHref, webHref, writeBrowseCache, type CatalogRating, type MediaType, type RawTitle, type Title } from './catalog';
 import { currentLocationHref } from './router';
 import { CollectionTabs, InputField, PageHeading, ResultsSummary, SelectField } from './Catalogue';
 import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Shelf } from './components';
 import { guestRecommendations, type LibraryControls } from './library';
-import { FilterPopover } from './UiControls';
+import { FilterPopover, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
 
 const seasons = [['WINTER', 'Winter'], ['SPRING', 'Spring'], ['SUMMER', 'Summer'], ['FALL', 'Fall']] as const;
 const formats = [['TV', 'TV'], ['TV_SHORT', 'TV short'], ['MOVIE', 'Movie'], ['OVA', 'OVA'], ['ONA', 'ONA'], ['SPECIAL', 'Special']] as const;
@@ -164,6 +166,8 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
   const [retry, setRetry] = useState(0);
   const [rangeError, setRangeError] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
+  const compact = useMediaQuery(COMPACT_BROWSE_QUERY);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     if (!loading && entries.length) {
@@ -209,32 +213,14 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
     return Boolean(val) && !(name === 'sort' && val === 'POPULARITY_DESC');
   }).length;
 
-  return <div className="af-wrap af-directory">
-    <PageHeading title="Anime" />
-    <div className="af-catalog-tools">
-      <CollectionTabs type="anime" active={isSeasonal ? 'anime' : 'anime?view=all'} />
-      <form className="af-field-bar" onSubmit={event => {
-        event.preventDefault();
-        const formEl = event.currentTarget;
-        const next = new URLSearchParams();
-        for (const [key, value] of new FormData(formEl)) if (typeof value === 'string' && value.trim()) next.set(key, value.trim());
-        if (next.has('min') && next.has('max') && Number(next.get('min')) > Number(next.get('max'))) {
-          setRangeError('Minimum episodes must be less than or equal to maximum episodes.');
-          setMoreOpen(true);
-          requestAnimationFrame(() => formEl.querySelector<HTMLInputElement>('[name=min]')?.focus());
-          return;
-        }
-        setRangeError('');
-        setMoreOpen(false);
-        if (!next.size || next.toString() === 'sort=POPULARITY_DESC') next.set('view', 'all');
-        navigate(routeWithParams('anime', next));
-      }}>
+  const primaryFilters = <>
         <SelectField label="Season" name="season" empty="Any season" value={params.get('season') || ''} options={seasons} />
         <InputField label="Year" type="number" name="year" min="1900" max="2100" defaultValue={params.get('year') || ''} />
         <SelectField label="Format" name="format" empty="Any format" value={params.get('format') || ''} options={formats} />
         <SelectField label="Status" name="status" empty="Any status" value={params.get('status') || ''} options={statuses} />
         <SelectField label="Audio" name="audio" empty="Any audio" value={params.get('audio') || ''} options={audioOptions} />
-        <FilterPopover activeCount={moreAnimeCount} open={moreOpen} onOpenChange={setMoreOpen}>
+  </>;
+  const advancedFilters = <>
           <SelectField
             label="Genre"
             name="genre"
@@ -252,9 +238,37 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
           <InputField label="Minimum episodes" name="min" placeholder="Any" aria-invalid={Boolean(rangeError)} aria-describedby={rangeError ? 'episode-range-error' : undefined} type="number" min="1" max="5000" defaultValue={params.get('min') || ''} />
           <InputField label="Maximum episodes" name="max" placeholder="Any" aria-invalid={Boolean(rangeError)} aria-describedby={rangeError ? 'episode-range-error' : undefined} type="number" min="1" max="5000" defaultValue={params.get('max') || ''} />
           <SelectField label="Sort by" name="sort" value={params.get('sort') || 'POPULARITY_DESC'} options={sorts} />
-        </FilterPopover>
-        <button className="af-button af-primary" type="submit">Apply filters</button>
-      </form>
+          <FieldError id="episode-range-error">{rangeError}</FieldError>
+  </>;
+  const filterForm = <form className={compact ? 'af-mobile-filter-form' : 'af-field-bar'} onSubmit={event => {
+        event.preventDefault();
+        const formEl = event.currentTarget;
+        const next = new URLSearchParams();
+        for (const [key, value] of new FormData(formEl)) if (typeof value === 'string' && value.trim()) next.set(key, value.trim());
+        if (next.has('min') && next.has('max') && Number(next.get('min')) > Number(next.get('max'))) {
+          setRangeError('Minimum episodes must be less than or equal to maximum episodes.');
+          setMoreOpen(true);
+          requestAnimationFrame(() => formEl.querySelector<HTMLInputElement>('[name=min]')?.focus());
+          return;
+        }
+        setRangeError('');
+        setMoreOpen(false);
+        if (!next.size || next.toString() === 'sort=POPULARITY_DESC') next.set('view', 'all');
+        setFiltersOpen(false);
+        navigate(routeWithParams('anime', next));
+
+      }}>
+        {primaryFilters}
+        {compact ? advancedFilters : <FilterPopover activeCount={moreAnimeCount} open={moreOpen} onOpenChange={setMoreOpen}>{advancedFilters}</FilterPopover>}
+        <button className={`af-button af-primary${compact ? ' af-sheet-submit' : ''}`} type="submit">Apply filters</button>
+      </form>;
+
+  return <div className="af-wrap af-directory">
+    <PageHeading title="Anime" />
+    <div className="af-catalog-tools">
+      <CollectionTabs type="anime" active={isSeasonal ? 'anime' : 'anime?view=all'} />
+      {compact ? <div className="af-mobile-browse-bar"><MobileFilterSheet open={filtersOpen} onOpenChange={setFiltersOpen}
+        activeCount={['season', 'year', 'format', 'status', 'audio', 'genre', 'theme', 'min', 'max', 'sort'].filter(key => params.has(key)).length}>{filterForm}</MobileFilterSheet></div> : filterForm}
     </div>
     <ResultsSummary count={!loading || entries.length ? entries.length : null} loading={loading && page === 1 && !entries.length} route="anime" filters={params} clear={webHref('anime?view=all')} labels={{
       season: value => seasons.find(([key]) => key === value)?.[1] ?? '',
@@ -267,7 +281,6 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
       max: value => `At most ${value} episodes`,
       sort: value => value === 'POPULARITY_DESC' ? '' : sorts.find(([key]) => key === value)?.[1] ?? '',
     }} />
-    {rangeError && <p id="episode-range-error" className="af-state" role="alert">{rangeError}</p>}
     {entries.length > 0 && (
       <div className="af-poster-grid">
         {entries.map((entry, index) => (
@@ -276,8 +289,8 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
       </div>
     )}
     {loading && page === 1 && <Loading label="Loading anime…" />}
-    {error && page === 1 && <p className="af-state" role="alert">{error} <button className="af-text-link" type="button" onClick={() => { setError(''); setLoading(true); setRetry(value => value + 1); }}>Retry</button></p>}
-    {!loading && !error && !entries.length && <output className="af-state">No anime match these filters.</output>}
+    {error && page === 1 && <CatalogProblem error={error} retry={() => { setError(''); setLoading(true); setRetry(value => value + 1); }} />}
+    {!loading && !error && !entries.length && <EmptyState compact icon="search" title="No matching anime" description="No anime match these filters." actions={<a className="af-button af-secondary" href={webHref('anime?view=all')}>Clear filters</a>} />}
     {page > 1 && <output className="af-meta">{loading ? 'Loading more anime…' : error || `${entries.length} anime shown`}</output>}
     {(nextPage || (page > 1 && (loading || error))) && <div className="af-pagination">
       <button type="button" className="af-button af-secondary" aria-disabled={loading} onClick={() => {
@@ -342,7 +355,7 @@ export function RecommendationsPage({ controls }: Readonly<{ controls: LibraryCo
     {!data && !error && !controls.error && <Loading label="Loading recommendations…" />}
     {updating && data && <output className="af-state">Updating recommendations…</output>}
     {data?.mode === 'unavailable' && <CatalogProblem error="Connect the catalog to get recommendations." retry={retryRecommendations} />}
-    {data && data.mode !== 'unavailable' && !visible.length && <output className="af-state">No recommendations are available yet. <a className="af-text-link" href={webHref('movies')}>Browse movies</a></output>}
+    {data && data.mode !== 'unavailable' && !visible.length && <EmptyState compact icon="film" title="No recommendations yet" description="No recommendations are available yet." actions={<a className="af-button af-secondary" href={webHref('movies')}>Browse movies</a>} />}
     {visible.length > 0 && <div className="af-content af-discovery-shelves">{visible.map(section => <Shelf title={section.label} key={section.label}>
       {normalizeTitles(section.items).map(item => (
         <MediaCard item={{ ...item, rating: ratings[item.key] ?? ratings[`${item.type}:${item.id}`] ?? item.rating }} controls={controls} key={item.key} />

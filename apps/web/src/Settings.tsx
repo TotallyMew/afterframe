@@ -1,3 +1,6 @@
+import { IconFrame } from './IconFrame';
+import { FieldError } from './Feedback';
+import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { preferenceDefaults } from '@afterframe/shared/playback';
@@ -141,9 +144,9 @@ function Credits() {
       onClick={() => setExpanded(v => !v)}
     >
       <span>Sources &amp; credits</span>
-      <svg className="af-credits-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <IconFrame size="sm" className="af-credits-chevron">
         <path d="m6 9 6 6 6-6" />
-      </svg>
+      </IconFrame>
     </button>
     <div className="af-settings-credits-collapse" aria-hidden={!expanded}>
       <div className="af-settings-credits-body">
@@ -257,7 +260,7 @@ function Integration({ definition, connected, managed, open, onSaved }: Readonly
             required maxLength={definition.limit} disabled={pending} aria-invalid={Boolean(error)}
             aria-describedby={error ? `af-settings-error-${definition.provider}` : undefined} />
         </label>
-        {error && <p id={`af-settings-error-${definition.provider}`} role="alert">{error}</p>}
+        <FieldError id={`af-settings-error-${definition.provider}`}>{error}</FieldError>
         <div className="af-actions">
           <button className="af-button af-primary" type="submit" disabled={pending}>{definition.action}</button>
           <a className="af-text-link" href={definition.url} target="_blank" rel="noopener noreferrer">Get {definition.provider === 'tmdb' ? 'a catalog' : 'a ratings'} key<span className="sr-only"> (opens in new tab)</span></a>
@@ -317,7 +320,7 @@ export function SettingsProvider({ controls, children }: Readonly<{ controls: Li
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
         <Dialog.Backdrop className="af-scrim" />
-        <Dialog.Popup className="af-modal af-settings-modal" initialFocus={closeButton}
+        <Dialog.Popup className="af-modal af-modal-structured af-settings-modal" initialFocus={closeButton}
           finalFocus={() => invoker.current?.isConnected ? invoker.current : document.getElementById('main')}>
           <ModalPortalContext.Provider value={portalHostRef}>
             <header className="af-settings-header"><Dialog.Title>Settings</Dialog.Title>
@@ -334,6 +337,7 @@ export function SettingsProvider({ controls, children }: Readonly<{ controls: Li
             </div>
             <div ref={portalHostRef} className="af-modal-portal-host" />
           </ModalPortalContext.Provider>
+          <ModalToastHost />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

@@ -1,3 +1,4 @@
+import { EmptyState } from './EmptyState';
 import { comicEditionCredit, comicLanguage, groupComicEditions } from '@afterframe/shared/comic-display';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { comicCover, navigate, previousBrowse, readBrowseCache, request, routeWithParams, webHref, writeBrowseCache, type Comic } from './catalog';
@@ -6,7 +7,7 @@ import { ComicCard, comicFacts, comicFormatOptions as formats, comicStatusOption
 import { ActionLink, Icon, Loading, RatingProblem, SaveButton, Score, Shelf, useOptionalRating } from './components';
 import { readingStatuses, savedRating, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
-import { AfSelect, MobileFilterSheet, useMediaQuery } from './UiControls';
+import { AfSelect, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
 
 export { ComicCard, comicHref, readerHref, releasedAgo } from './ComicCard';
 
@@ -106,7 +107,7 @@ function ComicsFilterBar({
         }}>
           <label className="af-sr-field">
             <span className="sr-only">Find manga</span>
-            <input name="q" className="af-select af-input" type="search" placeholder="Search manga…" maxLength={180} defaultValue={text} />
+            <input name="q" className="af-input" type="search" placeholder="Search manga…" maxLength={180} defaultValue={text} />
           </label>
         </form>
         <MobileFilterSheet open={mobileFiltersOpen} onOpenChange={onMobileFiltersOpenChange} title="Filters" activeCount={comicFilterCount}>
@@ -198,7 +199,7 @@ export function ComicsPage({ query, controls }: Readonly<{ query: string; contro
   const [malRatings, setMalRatings] = useState<Record<string, number>>(cached?.malRatings ?? {});
   const requestedMalRef = useRef<Set<string>>(new Set(Object.keys(cached?.malRatings ?? {})));
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
-  const isCompactBrowse = useMediaQuery('(max-width: 640px)');
+  const isCompactBrowse = useMediaQuery(COMPACT_BROWSE_QUERY);
   const type = params.get('type') || '';
   const text = params.get('q') || '';
   const selectedGenre = params.get('genre') || '';
@@ -368,7 +369,7 @@ export function ComicsPage({ query, controls }: Readonly<{ query: string; contro
     {items.length > 0 && <div className="af-poster-grid">{items.map((item, index) => <ComicCard item={withChapterCount(item)} key={item.key} controls={controls} eager={!recent.length && index < 6} />)}</div>}
     {loading && page === 1 && <Loading label="Loading manga…" />}
     {error && page === 1 && <p className="af-state" role="alert">{error} <button className="af-text-link" type="button" onClick={() => { setError(''); setLoading(true); setAttempt(value => value + 1); }}>Retry</button></p>}
-    {!loading && !error && !items.length && <output className="af-state">{query ? 'No manga match these filters.' : 'No manga are available in the catalog yet.'}</output>}
+    {!loading && !error && !items.length && <EmptyState compact icon="search" title={query ? "No matching manga" : "No manga yet"} description={query ? 'No manga match these filters.' : 'No manga are available in the catalog yet.'} actions={query ? <a className="af-button af-secondary" href={webHref('comics')}>Clear filters</a> : undefined} />}
     {page > 1 && <output className="af-meta">{loading ? 'Loading more manga…' : error || `${items.length} manga shown`}</output>}
     {(nextPage || (page > 1 && (loading || error))) && <div className="af-pagination">
       <button type="button" className="af-button af-secondary" aria-disabled={loading} onClick={() => {
@@ -652,7 +653,7 @@ function ComicChaptersSection({
             <span className="sr-only">Search chapters</span>
             <input
               type="search"
-              className="af-select af-input af-chapter-search"
+              className="af-input af-chapter-search"
               placeholder="Search chapter # or title"
               value={chapterQuery}
               onChange={event => onChapterQueryChange(event.target.value)}
@@ -667,9 +668,9 @@ function ComicChaptersSection({
       {chapterError && <p className="af-state" role="alert">{chapterError} <button type="button" className="af-text-link" onClick={onRetryChapters}>Retry</button></p>}
       {chapterPending && chapters && <output className="af-state">{chapters.preview ? 'Checking other chapter sources…' : 'Updating chapters…'}</output>}
       {!chapters && !chapterError && <Loading label="Loading chapters…" shape="rows" />}
-      {chapters && !chapters.results.length && !chapters.partial && !chapterPending && <output className="af-state">No chapters are available in this language.</output>}
+      {chapters && !chapters.results.length && !chapters.partial && !chapterPending && <EmptyState compact icon="book" title="No chapters yet" description="No chapters are available in this language." />}
       {chapters?.partial && !chapterError && <output className="af-state">Some chapter sources are temporarily unavailable. <button type="button" className="af-text-link" onClick={onRetryChapters}>Retry sources</button></output>}
-      {chapters && chapters.results.length > 0 && !filteredChapters.length && <output className="af-state">No chapters match “{trimmedQuery}”.</output>}
+      {chapters && chapters.results.length > 0 && !filteredChapters.length && <EmptyState compact icon="search" title="No matching chapters" description={`No chapters match “${trimmedQuery}”.`} actions={<button className="af-button af-secondary" onClick={() => onChapterQueryChange('')}>Clear search</button>} />}
       {filteredChapters.length > 0 && <div className="af-chapter-list">
         {filteredChapters.map(editions => (
           <ComicChapterRow key={editions[0].id} item={item} editions={editions} recent={recent} />

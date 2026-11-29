@@ -160,7 +160,7 @@ function formatStageSubtitle(
 
 function formatBufferedGradient(ranges: [number, number][]): string {
   if (!ranges.length) return '';
-  const stops = ranges.map(([s, e]) => `transparent ${s}%, #ffffff80 ${s}% ${e}%, transparent ${e}%`).join(', ');
+  const stops = ranges.map(([s, e]) => `transparent ${s}%, var(--af-buffered-fill) ${s}% ${e}%, transparent ${e}%`).join(', ');
   return `linear-gradient(to right, ${stops})`;
 }
 
@@ -256,7 +256,7 @@ function buildCineSrcEmbedUrl(opts: {
   const resumeTime = resolveCineResumeTime(restore, saved, initPrefs, item);
 
   const url = new URL(`/embed/${item.type}/${item.id}`, cineSrcOrigin);
-  url.searchParams.set('color', '#efb09d');
+  url.searchParams.set('color', getComputedStyle(document.documentElement).getPropertyValue('--af-selection').trim());
   url.searchParams.set('controls', String(providerControls));
   url.searchParams.set(providerControls ? 'back' : 'subtitles', providerControls ? 'close' : 'off');
   if (epSeason !== undefined && epNumber !== undefined) {

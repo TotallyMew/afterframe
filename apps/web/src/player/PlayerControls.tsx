@@ -1,3 +1,5 @@
+import { AfSelect, ModalPortalContext } from '../UiControls';
+import { ModalToastHost } from '../Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { isAnime } from '@afterframe/shared/discover';
 import { preferenceDefaults, type PlaybackPosition, type SkipSegment } from '@afterframe/shared/playback';
@@ -290,13 +292,10 @@ function PlayerSettingsBody({
     </div>
     {!media.embed && nativeAudioTracks.length > 1 && <label className="af-player-language">
       <span>Audio track</span>
-      <select
-        className="af-player-select"
-        value={nativeAudioTracks.find(t => t.enabled)?.index ?? 0}
-        onChange={event => applyNativeAudioTrack(videoRef, nativeAudioTracks, controls, Number(event.target.value))}
-      >
-        {nativeAudioTracks.map(t => <option key={t.index} value={t.index}>{t.label}</option>)}
-      </select>
+      <AfSelect ariaLabel="Audio track" size="compact" className="af-player-language-select"
+        value={String(nativeAudioTracks.find(track => track.enabled)?.index ?? 0)}
+        options={nativeAudioTracks.map(track => ({ value: String(track.index), label: track.label }))}
+        onChange={value => applyNativeAudioTrack(videoRef, nativeAudioTracks, controls, Number(value))} />
     </label>}
   </>;
 }
@@ -515,6 +514,7 @@ function PlayerVolumeControls({
               <Dialog.Close className="af-icon-button" aria-label="Close audio"><Icon name="close" /></Dialog.Close>
             </header>
             <div className="af-sheet-body">{audioBody}</div>
+            <ModalToastHost />
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
@@ -548,8 +548,9 @@ function PlayerSettingsMenu({
   onCloseOtherMenus: (target: HTMLDetailsElement) => void;
   children: ReactNode;
 }>) {
+  const selectPortal = useRef<HTMLDivElement>(null);
   if (useMobileSheets) {
-    return <>
+    return <ModalPortalContext.Provider value={selectPortal}>
       <button
         type="button"
         className="af-player-btn af-player-utility af-player-tune-btn"
@@ -570,14 +571,16 @@ function PlayerSettingsMenu({
               <Dialog.Close className="af-icon-button" aria-label="Close playback settings"><Icon name="close" /></Dialog.Close>
             </header>
             <div className="af-sheet-body">{children}</div>
+            <div ref={selectPortal} className="af-modal-portal-host" />
+            <ModalToastHost />
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
-    </>;
+    </ModalPortalContext.Provider>;
   }
 
   return (
-    <details ref={settingsMenuRef} className="af-player-menu" onToggle={event => { if (event.currentTarget.open) { onCloseOtherMenus(event.currentTarget); onOpenSettings?.(); } }}>
+    <ModalPortalContext.Provider value={selectPortal}><details ref={settingsMenuRef} className="af-player-menu" onToggle={event => { if (event.currentTarget.open) { onCloseOtherMenus(event.currentTarget); onOpenSettings?.(); } }}>
       <summary className="af-player-btn af-player-utility af-player-tune-btn" aria-label="Playback settings" title="Playback settings">
         <PlayerGlyph name="tune" />
         {speed !== 1 && <span className="af-speed-badge af-tabular">{speed}×</span>}
@@ -586,7 +589,8 @@ function PlayerSettingsMenu({
         <p className="af-player-popup-head">Playback</p>
         {children}
       </div>
-    </details>
+      <div ref={selectPortal} className="af-modal-portal-host" />
+    </details></ModalPortalContext.Provider>
   );
 }
 

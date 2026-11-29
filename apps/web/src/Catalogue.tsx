@@ -1,3 +1,5 @@
+import { FieldError } from './Feedback';
+import { EmptyState } from './EmptyState';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   catalogGenres, formatDate, navigate, normalizeTitles, readBrowseCache, request, routeWithParams, titleHref, webHref, writeBrowseCache,
@@ -6,7 +8,7 @@ import {
 import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Score, Shelf, tmdbImageSet, tmdbImageSize } from './components';
 import { ComicCard } from './ComicCard';
 import type { LibraryControls } from './library';
-import { AfSelect, FilterPopover, MobileFilterSheet, useMediaQuery } from './UiControls';
+import { AfSelect, FilterPopover, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
 
 const sortOptions = [['popular', 'Popular'], ['newest', 'Newest'], ['oldest', 'Oldest']] as const;
 const runtimeOptions = [['short', 'Under 90 min'], ['standard', '90–119 min'], ['long', '120–149 min'], ['epic', '150 min and up']] as const;
@@ -49,7 +51,7 @@ export function SelectField({ label, name, value = '', options, empty, onChange 
 }
 
 export function InputField({ label, ...props }: Readonly<{ label: string } & React.InputHTMLAttributes<HTMLInputElement>>) {
-  return <label>{label}<input className="af-select af-input" {...props} /></label>;
+  return <label className="af-field-group">{label}<input className="af-input" {...props} /></label>;
 }
 
 export function PageHeading({ title, children }: Readonly<{ title: string; children?: ReactNode }>) {
@@ -352,6 +354,7 @@ function CatalogueFilterControls({
             {!releases && <div className="af-mobile-year-pair">
               <InputField label="From year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="from" type="number" min="1870" max="2099" defaultValue={params.get('from') || ''} />
               <InputField label="Through year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="to" type="number" min="1870" max="2099" defaultValue={params.get('to') || ''} />
+              <FieldError id="year-error">{formError}</FieldError>
             </div>}
             {!search && <SelectField label={type === 'tv' ? 'Episode runtime' : 'Runtime'} name="runtime" empty="Any length" value={params.get('runtime') || ''} options={runtimeOptions} />}
             <button type="submit" className="af-button af-primary af-sheet-submit">Apply filters</button>
@@ -370,7 +373,8 @@ function CatalogueFilterControls({
       {!search && !releases && <SelectField label="Sort by" name="sort" value={params.get('sort') || 'popular'} options={sortOptions} />}
       <FilterPopover activeCount={moreFilterCount} open={moreFiltersOpen} onOpenChange={onMoreFiltersChange}>
         {!releases && <><InputField label="From year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="from" type="number" min="1870" max="2099" defaultValue={params.get('from') || ''} />
-          <InputField label="Through year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="to" type="number" min="1870" max="2099" defaultValue={params.get('to') || ''} /></>}
+          <InputField label="Through year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="to" type="number" min="1870" max="2099" defaultValue={params.get('to') || ''} />
+          <FieldError id="year-error">{formError}</FieldError></>}
         {!search && <SelectField label={type === 'tv' ? 'Episode runtime' : 'Runtime'} name="runtime" empty="Any length" value={params.get('runtime') || ''} options={runtimeOptions} />}
       </FilterPopover>
       <button type="submit" className="af-button af-primary">Apply filters</button>
@@ -529,7 +533,7 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
   const imdbOptions = imdbValue && !imdbPresetOptions.some(([key]) => key === imdbValue)
     ? [[imdbValue, `${imdbValue}+`] as const, ...imdbPresetOptions]
     : imdbPresetOptions;
-  const isCompactBrowse = useMediaQuery('(max-width: 640px)');
+  const isCompactBrowse = useMediaQuery(COMPACT_BROWSE_QUERY);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
 
@@ -575,7 +579,6 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
       {search && <div className="af-directory-tabs">{typeTabs}</div>}
       {filterControls}
     </>}
-    {formError && <p className="af-state" id="year-error" role="alert">{formError}</p>}
     <ResultsSummary count={summaryCount} loading={loading && page === 1 && !activeCount} route={path} filters={params} clear={clear} labels={{ sort: sortLabel }} />
     {releases && <p className="af-meta af-premiere-context">
       {upcoming ? 'Popular titles with announced premieres in the next 30 days. Dates may change.' : 'Premieres from the last 60 days.'}{' '}
@@ -597,7 +600,7 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
     </div>}
     {loading && page === 1 && <Loading label="" shape={releases ? 'releases' : 'posters'} />}
     {error && page === 1 && <CatalogProblem error={error} retry={() => { setError(''); setLoading(true); setAttempt(value => value + 1); }} />}
-    {!loading && !error && !activeCount && !inlineComics.length && <output className="af-state">{emptyCatalogueMessage(ratingCoverage, next)}</output>}
+    {!loading && !error && !activeCount && !inlineComics.length && <EmptyState compact icon="search" title="No matching titles" description={emptyCatalogueMessage(ratingCoverage, next)} actions={<a className="af-button af-secondary" href={clear}>Clear filters</a>} />}
     {page > 1 && <output className="af-meta">{pageStatusText}</output>}
     {(next || (page > 1 && (loading || error))) && <div className="af-pagination">
       <button type="button" className="af-button af-secondary" aria-disabled={loading} onClick={() => {

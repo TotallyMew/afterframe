@@ -9,15 +9,17 @@ export function EmptyState({
   description,
   actions,
   headingLevel = 2,
+  compact = false,
 }: Readonly<{
   icon: EmptyEmblem;
   title: string;
   description: string;
   actions?: ReactNode;
   headingLevel?: 2 | 3;
+  compact?: boolean;
 }>) {
   const Heading = headingLevel === 3 ? 'h3' : 'h2';
-  return <div className="af-empty-state">
+  return <div className={`af-empty-state${compact ? ' is-compact' : ''}`}>
     <span className="af-empty-emblem" aria-hidden="true">
       <Icon name={icon} />
     </span>

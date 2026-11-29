@@ -1,3 +1,4 @@
+import { IconFrame } from '../IconFrame';
 import type { ReactNode } from 'react';
 
 export type PlayerGlyphName =
@@ -25,5 +26,5 @@ const paths: Record<PlayerGlyphName, ReactNode> = {
 };
 
 export function PlayerGlyph({ name }: Readonly<{ name: PlayerGlyphName }>) {
-  return <svg className="af-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
+  return <IconFrame>{paths[name]}</IconFrame>;
 }

@@ -1,3 +1,4 @@
+import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { isAnime } from '@afterframe/shared/discover';
 import { samePlaybackLanguage } from '@afterframe/shared/subtitles';
@@ -117,6 +118,7 @@ function TrailerModal({ video, title, open, onOpenChange }: Readonly<{
             referrerPolicy="strict-origin-when-cross-origin"
           />
         </div>}
+        <ModalToastHost />
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>;
@@ -651,10 +653,10 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
             onClick={() => handleAudioMode('dub')}
           >Dub</button>
         </fieldset>}
-        {unwatchedAired.length > 0 && <button type="button" className="af-button af-secondary af-tool-btn" disabled={!controls.ready || markingSeason} onClick={() => void handleMarkSeasonWatched()}>
+        {unwatchedAired.length > 0 && <button type="button" className="af-button af-secondary af-control-compact af-tool-btn" disabled={!controls.ready || markingSeason} onClick={() => void handleMarkSeasonWatched()}>
           <Icon name="check" /><span>{markingSeason ? 'Marking…' : 'Mark season watched'}</span>
         </button>}
-        {count > 1 && <AfSelect
+        {count > 1 && <AfSelect size="compact"
           ariaLabel="Episode range"
           value={String(currentRange)}
           options={buildEpisodeRangeOptions(episodes, count)}
@@ -822,20 +824,20 @@ function DetailsHeroSection({
             </div>
 
             <div className="af-hero-utilities">
-              <SaveButton item={item} controls={controls} />
-              {saved && <AfSelect
+              <SaveButton size="compact" item={item} controls={controls} />
+              {saved && <AfSelect size="compact"
                 ariaLabel="Watch status"
                 value={effectiveWatchStatus(saved, controls.library)}
                 disabled={!controls.ready || controls.isPending(item.key)}
                 options={watchStatusOptions}
                 onChange={value => void controls.setStatus(item, value as WatchStatus, details)}
               />}
-              {type === 'movie' && !saved && <button type="button" className="af-button af-secondary" disabled={!controls.ready || controls.isPending(item.key)}
+              {type === 'movie' && !saved && <button type="button" className="af-button af-secondary af-control-compact" disabled={!controls.ready || controls.isPending(item.key)}
                 aria-pressed={marked} onClick={() => void controls.toggleWatched(item)}>{marked ? <><Icon name="check" />Completed</> : 'Mark completed'}</button>}
-              <FolderPickerPopover itemKey={item.key} itemTitle={item.title} controls={controls} />
+              <FolderPickerPopover size="compact" itemKey={item.key} itemTitle={item.title} controls={controls} />
               <div className="af-rating af-rating-inline">
                 <span>Your rating</span>
-                <AfSelect
+                <AfSelect size="compact"
                   ariaLabel="Your rating"
                   value={String(savedRating(controls.library.ratings[item.key]))}
                   disabled={!controls.ready || controls.isPending(item.key)}

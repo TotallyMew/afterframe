@@ -1,3 +1,4 @@
+import { Loading } from './components';
 import { PageHeading, RouteTabs } from './Catalogue';
 import type { LibraryControls } from './library';
 import { LibraryCollection } from './library/LibraryCollection';
@@ -10,9 +11,7 @@ import './library/library.css';
 function renderLibrarySection(path: string, query: string, controls: LibraryControls) {
   if (controls.state === 'loading') {
     return (
-      <output className="af-state">
-        {controls.error ? 'Your library is unavailable.' : 'Loading your library…'}
-      </output>
+      <Loading shape="rows" label={controls.error ? 'Your library is unavailable.' : 'Loading your library…'} />
     );
   }
   if (path === 'notifications') return <LibraryNotifications controls={controls} />;

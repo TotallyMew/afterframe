@@ -102,3 +102,9 @@
 }
 
 .reduce-motion .af-toast { animation: none; }
+
+/* Notifications share the active dialog's focus and stacking context. */
+.af-modal-toast-host { min-width: 0; }
+.af-modal-toast-host:empty { display: none; }
+.af-toast-region.is-modal { position: relative; inset: auto; width: auto; margin: var(--af-space-3); flex: none; }
+.af-toast-region.is-modal .af-toast { box-shadow: none; }

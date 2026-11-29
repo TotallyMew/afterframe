@@ -56,54 +56,14 @@ function readViewMode(): 'grid' | 'list' {
   }
 }
 
-function StatusPillPopover({
-  status,
-  labels,
-  itemTitle,
-  disabled,
-  onSelect,
-}: Readonly<{
-  status: WatchStatus;
-  labels: Record<WatchStatus, string>;
-  itemTitle: string;
-  disabled: boolean;
-  onSelect: (next: WatchStatus) => void;
+function StatusPillPopover({ status, labels, itemTitle, disabled, onSelect }: Readonly<{
+  status: WatchStatus; labels: Record<WatchStatus, string>; itemTitle: string;
+  disabled: boolean; onSelect: (next: WatchStatus) => void;
 }>) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger
-        className={`af-poster-status is-${status}`}
-        aria-label={`Status for ${itemTitle}: ${labels[status]}. Change status`}
-        disabled={disabled}
-      >
-        <span className={`af-status-dot is-${status}`} aria-hidden="true" />
-        <span>{labels[status]}</span>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner className="af-popover-positioner" side="bottom" align="start" sideOffset={6}>
-          <Popover.Popup className="af-popover-popup af-status-menu">
-            {statusOrder.map(option => (
-              <button
-                key={option}
-                type="button"
-                className={`af-status-menu-item ${option === status ? 'is-selected' : ''}`}
-                aria-pressed={option === status}
-                onClick={() => {
-                  setOpen(false);
-                  if (option !== status) onSelect(option);
-                }}
-              >
-                <span className={`af-status-dot is-${option}`} aria-hidden="true" />
-                <span>{labels[option]}</span>
-                {option === status && <Icon name="check" />}
-              </button>
-            ))}
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
-  );
+  return <AfSelect className="af-poster-status" ariaLabel={`Status for ${itemTitle}: ${labels[status]}. Change status`}
+    value={status} disabled={disabled} size="compact"
+    options={statusOrder.map(value => ({ value, label: labels[value], decoration: <span className={`af-status-dot is-${value}`} aria-hidden="true" /> }))}
+    onChange={value => { if (value !== status) onSelect(value as WatchStatus); }} />;
 }
 
 function CardQuickMenu({
@@ -871,13 +831,9 @@ function LibraryItemsDisplay({
 }>) {
   if (items.length === 0) {
     return (
-      <div className="af-lib-empty-filtered">
-        <p className="af-state">
-          {activeFolderName
-            ? `No titles in “${activeFolderName}” match these filters yet.`
-            : 'No titles match these filters.'}
-        </p>
-      </div>
+      <EmptyState compact icon="search" title="No matching titles"
+        description={activeFolderName ? `No titles in “${activeFolderName}” match these filters yet.` : 'No titles match these filters.'}
+        actions={<a className="af-button af-secondary" href={webHref(window.location.pathname.startsWith('/reading') ? 'reading' : 'watchlist')}>Clear filters</a>} />
     );
   }
   if (viewMode === 'grid') {

@@ -1,7 +1,11 @@
+import { ModalToastHost } from './Toast';
+import { IconFrame } from './IconFrame';
 import { Dialog } from '@base-ui/react/dialog';
 import { Popover } from '@base-ui/react/popover';
 import { Select } from '@base-ui/react/select';
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+
+export const COMPACT_BROWSE_QUERY = '(max-width: 45rem)';
 
 const EMPTY_SENTINEL = '__af_empty__';
 
@@ -48,6 +52,7 @@ export function useMediaQuery(query: string): boolean {
 export interface SelectOption {
   value: string;
   label: string;
+  decoration?: ReactNode;
 }
 
 export function AfSelect({
@@ -62,6 +67,8 @@ export function AfSelect({
   disabled,
   className = '',
   placeholder,
+  size = 'default',
+  triggerClassName = '',
 }: Readonly<{
   options: readonly SelectOption[];
   value?: string;
@@ -74,6 +81,8 @@ export function AfSelect({
   disabled?: boolean;
   className?: string;
   placeholder?: string;
+  size?: 'default' | 'compact';
+  triggerClassName?: string;
 }>) {
   const modalPortal = useContext(ModalPortalContext);
   const controlled = value !== undefined;
@@ -92,6 +101,7 @@ export function AfSelect({
     return map;
   }, [options]);
 
+  const selectedDecoration = options.find(option => option.value === current)?.decoration;
   const selectedLabel = itemsMap[encode(current)] ?? placeholder ?? options[0]?.label ?? '';
 
   function handleValueChange(next: string | null) {
@@ -112,17 +122,17 @@ export function AfSelect({
       >
         <Select.Trigger
           id={id}
-          className="af-select af-select-trigger"
+          className={`af-select af-select-trigger ${size === 'compact' ? 'af-control-compact' : ''} ${triggerClassName}`.trim()}
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
         >
           <Select.Value className="af-select-value">
-            {() => selectedLabel}
+            {() => <>{selectedDecoration}<span className="af-select-label">{selectedLabel}</span></>}
           </Select.Value>
           <Select.Icon className="af-select-chevron" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <IconFrame size="sm">
               <path d="m6 9 6 6 6-6" />
-            </svg>
+            </IconFrame>
           </Select.Icon>
         </Select.Trigger>
         <Select.Portal container={modalPortal ?? undefined}>
@@ -132,11 +142,11 @@ export function AfSelect({
                 {options.map(opt => (
                   <Select.Item key={encode(opt.value)} value={encode(opt.value)} className="af-select-item">
                     <Select.ItemIndicator className="af-select-check" aria-hidden="true">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <IconFrame size="xs">
                         <path d="m5 12 4 4L19 6" />
-                      </svg>
+                      </IconFrame>
                     </Select.ItemIndicator>
-                    <Select.ItemText className="af-select-item-text">{opt.label}</Select.ItemText>
+                    <Select.ItemText className="af-select-item-text">{opt.decoration}<span className="af-select-label">{opt.label}</span></Select.ItemText>
                   </Select.Item>
                 ))}
               </Select.List>
@@ -167,14 +177,14 @@ export function FilterPopover({
     <span className="af-more-filters-wrap" ref={hostRef}>
       <Popover.Root open={open} onOpenChange={onOpenChange}>
         <Popover.Trigger className={`af-button af-secondary af-more-filters-trigger ${activeCount > 0 ? 'has-active' : ''}`}>
-          <svg className="af-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <IconFrame size="sm">
             <path d="M4 6h16M7 12h10M10 18h4" />
-          </svg>
+          </IconFrame>
           <span>{label}</span>
           {activeCount > 0 && <span className="af-filter-badge">{activeCount}<span className="sr-only"> active</span></span>}
-          <svg className="af-filter-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <IconFrame size="xs" className="af-filter-chevron">
             <path d="m6 9 6 6 6-6" />
-          </svg>
+          </IconFrame>
         </Popover.Trigger>
         <Popover.Portal container={hostRef} keepMounted>
           <Popover.Positioner className="af-popover-positioner" side="bottom" align="end" sideOffset={8}>
@@ -211,9 +221,9 @@ export function MobileFilterSheet({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Trigger className={`af-button af-secondary af-mobile-filter-trigger ${activeCount > 0 ? 'has-active' : ''}`}>
-        <svg className="af-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <IconFrame size="sm">
           <path d="M4 6h16M7 12h10M10 18h4" />
-        </svg>
+        </IconFrame>
         <span>{title}</span>
         {activeCount > 0 && <span className="af-filter-badge">{activeCount}<span className="sr-only"> active</span></span>}
       </Dialog.Trigger>
@@ -225,14 +235,15 @@ export function MobileFilterSheet({
             <header className="af-sheet-head">
               <Dialog.Title>{title}</Dialog.Title>
               <Dialog.Close className="af-icon-button" aria-label={`Close ${title.toLowerCase()}`}>
-                <svg className="af-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <IconFrame>
                   <path d="m6 6 12 12M6 18 18 6" />
-                </svg>
+                </IconFrame>
               </Dialog.Close>
             </header>
             <div className="af-sheet-body">{children}</div>
             <div ref={portalHostRef} className="af-modal-portal-host" />
           </ModalPortalContext.Provider>
+          <ModalToastHost />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

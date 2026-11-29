@@ -5,7 +5,7 @@ import { request, routeWithParams, webHref } from './catalog';
 import { currentLocationHref } from './router';
 import { airingCountdown, airingWeek, localDayKey, type AiringEntry } from './airing';
 import './airing.css';
-import { FilterPopover, MobileFilterSheet, SwitchField, ViewToggle, useMediaQuery } from './UiControls';
+import { FilterPopover, MobileFilterSheet, SwitchField, ViewToggle, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
 import type { LibraryControls } from './library';
 import { ScheduleDetails } from './ScheduleDetails';
 import { EmptyState } from './EmptyState';
@@ -62,7 +62,7 @@ export function AiringSchedulePage({ type, controls }: Readonly<{ type: 'anime' 
   const [selected, setSelected] = useState<AiringEntry>();
   const invoker = useRef<HTMLElement | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const compact = useMediaQuery('(max-width: 45rem)');
+  const compact = useMediaQuery(COMPACT_BROWSE_QUERY);
   const mode = view || (compact ? 'list' : 'week');
   const [unavailableCount, setUnavailableCount] = useState(0);
   const [error, setError] = useState('');

@@ -91,7 +91,7 @@
 }
 
 .af-account-profile h3,
-.af-account-security h3 { font-weight: 650; }
+.af-account-security h3 { font: 700 var(--af-type-subheading)/var(--af-leading-subheading) var(--af-display); letter-spacing: -.02em; }
 
 .af-account-security {
   display: grid;
@@ -113,7 +113,7 @@
 .af-account-confirm h4 { font-weight: 650; }
 .af-account-confirm-field { display: grid; gap: var(--af-space-1); }
 .af-account-confirm-field label { font-size: var(--af-type-secondary); font-weight: 650; }
-.af-account-recovery output { overflow-wrap: anywhere; user-select: all; font-family: monospace; }
+.af-account-recovery output { overflow-wrap: anywhere; user-select: all; font-family: var(--af-mono); }
 .af-account-feedback[role=alert] { color: var(--af-danger); }
 
 .af-account-notice {
