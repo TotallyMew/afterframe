@@ -5,6 +5,7 @@ import { useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, ty
 import { Icon } from '../components';
 import type { LibraryControls } from '../library';
 import { PlayerGlyph } from './PlayerGlyph';
+import { PlayerPortal, PlayerScrollArea } from './PlayerViewport';
 import type { VideoWithAudioTracks } from './types';
 import { AfSelect, ModalPortalContext } from '../UiControls';
 
@@ -239,12 +240,14 @@ function SubtitleTracksPanel({
     <section className="af-subtitle-off" aria-label="Subtitle selection">{offOption}</section>
     {orderedLanguages.length > 0 && <div className="af-player-language">
       <span>Language</span>
-      <AfSelect ariaLabel="Subtitle language" className="af-subtitle-language-select" value={subLang} onChange={language => {
+      <AfSelect ariaLabel="Subtitle language" className="af-subtitle-language-select" value={subLang}
+        scrollHint={orderedLanguages.length > 6 ? 'Scroll for more languages' : undefined} onChange={language => {
         onForcedOnlyChange(false);
         onSelectLanguage(language);
       }} options={orderedLanguages.map(language => ({ value: language, label: language }))} />
     </div>}
     <section className="af-subtitle-versions" aria-label="Subtitle versions">
+      <p className="af-meta">{visibleTracks.length} {visibleTracks.length === 1 ? 'track' : 'tracks'}</p>
       {showForcedFilter && <div className="af-player-choice-group af-subtitle-filter" role="group" aria-label="Filter subtitle tracks">
         <button type="button" aria-pressed={!forcedOnly} onClick={() => onForcedOnlyChange(false)}>
           All ({tracksForLangCount})
@@ -392,7 +395,7 @@ export function SubtitleMenu({
         <PlayerGlyph name="cc" />
       </button>
       <Dialog.Root open={sheetOpen} onOpenChange={setSheetOpen}>
-        <Dialog.Portal>
+        <PlayerPortal>
           <Dialog.Backdrop className="af-scrim af-sheet-scrim" />
           <Dialog.Popup className="af-mobile-sheet af-player-sheet">
             <div className="af-sheet-handle" aria-hidden="true" />
@@ -402,11 +405,11 @@ export function SubtitleMenu({
                 <Dialog.Close className="af-icon-button" aria-label="Close subtitles"><Icon name="close" /></Dialog.Close>
               </div>
             </header>
-            <div className="af-sheet-body">{body}</div>
+            <PlayerScrollArea moreLabel={tab === 'tracks' ? 'More tracks below' : 'More subtitle options below'}><div className="af-player-subtitle-content">{body}</div></PlayerScrollArea>
             <div ref={selectPortal} className="af-modal-portal-host af-subtitle-select-portal" />
             <ModalToastHost />
           </Dialog.Popup>
-        </Dialog.Portal>
+        </PlayerPortal>
       </Dialog.Root>
     </ModalPortalContext.Provider>;
   }

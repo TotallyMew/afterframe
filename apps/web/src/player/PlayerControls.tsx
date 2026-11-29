@@ -9,6 +9,7 @@ import type { EpisodePosition } from '../catalog';
 import { Icon } from '../components';
 import type { LibraryControls } from '../library';
 import { PlayerGlyph } from './PlayerGlyph';
+import { PlayerPortal, PlayerScrollArea } from './PlayerViewport';
 import { formatClock } from './route';
 import { SubtitleMenu, type CaptionStyle } from './SubtitleMenu';
 import { qualityOptions, speedOptions, type ActiveMedia, type EmnexAvailableTypes, type EmnexServerOption, type VideoWithAudioTracks } from './types';
@@ -505,7 +506,7 @@ function PlayerVolumeControls({
         <PlayerGlyph name={glyphName} />
       </button>
       <Dialog.Root open={audioSheetOpen} onOpenChange={setAudioSheetOpen}>
-        <Dialog.Portal>
+        <PlayerPortal>
           <Dialog.Backdrop className="af-scrim af-sheet-scrim" />
           <Dialog.Popup className="af-mobile-sheet af-player-sheet">
             <div className="af-sheet-handle" aria-hidden="true" />
@@ -516,7 +517,7 @@ function PlayerVolumeControls({
             <div className="af-sheet-body">{audioBody}</div>
             <ModalToastHost />
           </Dialog.Popup>
-        </Dialog.Portal>
+        </PlayerPortal>
       </Dialog.Root>
     </> : (
       <details ref={audioMenuRef} className="af-player-menu af-player-audio-mobile" onToggle={event => { if (event.currentTarget.open) onCloseOtherMenus(event.currentTarget); }}>
@@ -562,7 +563,7 @@ function PlayerSettingsMenu({
         {speed !== 1 && <span className="af-speed-badge af-tabular">{speed}×</span>}
       </button>
       <Dialog.Root open={settingsSheetOpen} onOpenChange={onSettingsSheetOpenChange}>
-        <Dialog.Portal>
+        <PlayerPortal>
           <Dialog.Backdrop className="af-scrim af-sheet-scrim" />
           <Dialog.Popup className="af-mobile-sheet af-player-sheet">
             <div className="af-sheet-handle" aria-hidden="true" />
@@ -570,11 +571,11 @@ function PlayerSettingsMenu({
               <Dialog.Title>Playback settings</Dialog.Title>
               <Dialog.Close className="af-icon-button" aria-label="Close playback settings"><Icon name="close" /></Dialog.Close>
             </header>
-            <div className="af-sheet-body">{children}</div>
+            <PlayerScrollArea><div className="af-player-settings-content">{children}</div></PlayerScrollArea>
             <div ref={selectPortal} className="af-modal-portal-host" />
             <ModalToastHost />
           </Dialog.Popup>
-        </Dialog.Portal>
+        </PlayerPortal>
       </Dialog.Root>
     </ModalPortalContext.Provider>;
   }
@@ -622,7 +623,7 @@ function PlayerViewActions({
 
   return <>
     {hasEpisodesDrawer && onToggleEpisodes && (
-      <button type="button" className="af-player-btn af-player-utility af-desktop-utility" aria-label="Episodes" aria-pressed={episodesOpen} title="Episodes (E)" onClick={onToggleEpisodes}>
+      <button type="button" className="af-player-btn af-player-utility" aria-label="Episodes" aria-pressed={episodesOpen} title="Episodes (E)" onClick={onToggleEpisodes}>
         <PlayerGlyph name="episodes" />
       </button>
     )}
@@ -795,7 +796,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
           pipSupported={pipSupported}
           isFullscreen={isFullscreen}
           theatreMode={theatreMode}
-          canFullscreen={document.fullscreenEnabled || !media.embed}
+          canFullscreen={true}
           onToggleEpisodes={onToggleEpisodes}
           onTogglePip={onTogglePip}
           onToggleTheatre={onToggleTheatre}

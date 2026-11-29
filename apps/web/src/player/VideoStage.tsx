@@ -13,6 +13,7 @@ import type { LibraryControls } from '../library';
 import { EmbedNoticeBar } from './EmbedNoticeBar';
 import { PlayerControls } from './PlayerControls';
 import { PlayerGlyph } from './PlayerGlyph';
+import { MOBILE_PLAYER_QUERY } from './PlayerViewport';
 import { formatClock, rememberCineServer } from './route';
 import { readCaptionStyle, writeCaptionStyle, type CaptionStyle } from './SubtitleMenu';
 import {
@@ -739,7 +740,7 @@ function handleSingleKeyToggle(event: KeyboardEvent, key: string, ctx: KeyboardS
     ctx.skipSegment(ctx.activeSegment);
     return true;
   }
-  if (key === 'f' && document.fullscreenEnabled) {
+  if (key === 'f') {
     event.preventDefault();
     ctx.toggleFullscreen();
     return true;
@@ -1435,7 +1436,8 @@ function StageNativeVideo({
 }
 
 interface VideoStageProps {
-  stageRef: RefObject<HTMLDivElement | null>;
+  isFullscreen: boolean;
+  toggleFullscreen: () => void;
   media: ActiveMedia;
   displayItem: Title;
   displayEpisode?: EpisodePosition & { key?: string; duration?: number };
@@ -1482,7 +1484,7 @@ function initialTrackingProgress(
 }
 
 export function VideoStage({
-  stageRef, media, displayItem, displayEpisode, backHref, adjacent, nextStillPath, controls,
+  isFullscreen, toggleFullscreen, media, displayItem, displayEpisode, backHref, adjacent, nextStillPath, controls,
   initialProvider, onProviderChange, initialAnimeAudio, onAnimeAudioChange, autoPlayEpisode,
   providerControls, onProviderControlsChange,
   preferredQuality, onPreferredQualityChange, onNavigateEpisode,
@@ -1594,9 +1596,7 @@ export function VideoStage({
   const [volume, setVolume] = useState(() => pref('volume') ? (prefs.level ?? 1) : 1);
   const [muted, setMuted] = useState(() => pref('volume') ? Boolean(prefs.muted) : false);
   const [speed, setSpeed] = useState(1);
-  const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement && document.fullscreenElement === stageRef.current));
-  const isMobileViewport = useMediaQuery('(max-width: 720px)');
-  const useMobileSheets = isMobileViewport && !isFullscreen;
+  const useMobileSheets = useMediaQuery(MOBILE_PLAYER_QUERY);
   const [segments, setSegments] = useState<SkipSegment[]>(() => media.nativeMedia?.segments ?? []);
   const [undoSkip, setUndoSkip] = useState<{ from: number; kind: SkipSegment['kind'] } | null>(null);
   const undoSkipTimerRef = useRef<number | undefined>(undefined);
@@ -2489,24 +2489,10 @@ export function VideoStage({
     };
   }, [persistPlayback]);
 
-  // Fullscreen listener
+  // Restore controls after entering or leaving fullscreen.
   useEffect(() => {
-    const onFs = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement && document.fullscreenElement === stageRef.current));
-      revealControls();
-    };
-    document.addEventListener('fullscreenchange', onFs);
-    return () => document.removeEventListener('fullscreenchange', onFs);
-  }, [stageRef, revealControls]);
-
-  const toggleFullscreen = useCallback(() => {
-    const stage = stageRef.current;
-    const video = videoRef.current;
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    else if (video?.webkitDisplayingFullscreen) video.webkitExitFullscreen?.();
-    else if (stage && document.fullscreenEnabled) void stage.requestFullscreen().catch(() => {});
-    else video?.webkitEnterFullscreen?.();
-  }, [stageRef]);
+    revealControls();
+  }, [isFullscreen, revealControls]);
 
   const togglePip = useCallback(() => {
     const video = videoRef.current;
@@ -2973,6 +2959,7 @@ export function VideoStage({
     <div
       ref={videoBoxRef}
       className={videoBoxClassName}
+      data-mobile-controls={useMobileSheets || undefined}
       onPointerMove={event => {
         if (event.pointerType === 'touch') return;
         const now = performance.now();

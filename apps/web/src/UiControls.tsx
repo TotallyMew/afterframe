@@ -69,6 +69,7 @@ export function AfSelect({
   placeholder,
   size = 'default',
   triggerClassName = '',
+  scrollHint,
 }: Readonly<{
   options: readonly SelectOption[];
   value?: string;
@@ -83,6 +84,7 @@ export function AfSelect({
   placeholder?: string;
   size?: 'default' | 'compact';
   triggerClassName?: string;
+  scrollHint?: string;
 }>) {
   const modalPortal = useContext(ModalPortalContext);
   const controlled = value !== undefined;
@@ -150,6 +152,7 @@ export function AfSelect({
                   </Select.Item>
                 ))}
               </Select.List>
+              {scrollHint && <p className="af-select-scroll-hint">{scrollHint}</p>}
             </Select.Popup>
           </Select.Positioner>
         </Select.Portal>

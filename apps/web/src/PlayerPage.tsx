@@ -14,6 +14,7 @@ import { FolderPickerPopover } from './library/FolderPickerPopover';
 import { ArchiveEditionView } from './player/ArchiveEditionView';
 import { PlayerEpisodeRow } from './player/PlayerEpisodeRow';
 import { PlayerGlyph } from './player/PlayerGlyph';
+import { MOBILE_PLAYER_QUERY, PlayerPortal, PlayerPortalContext, usePlayerFullscreen } from './player/PlayerViewport';
 import { archiveMap, archiveToTitle } from './player/route';
 import { cineSrcOrigin, type ActiveMedia, type AnimeProvider, type PlayerRoute } from './player/types';
 import { VideoStage } from './player/VideoStage';
@@ -816,7 +817,7 @@ function MobileEpisodesSheet({
 }>) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
+      <PlayerPortal>
         <Dialog.Backdrop className="af-scrim af-sheet-scrim" />
         <Dialog.Popup className="af-mobile-sheet af-player-sheet af-episodes-sheet" aria-label="Episodes">
           <div className="af-sheet-handle" aria-hidden="true" />
@@ -832,7 +833,7 @@ function MobileEpisodesSheet({
           {children}
           <ModalToastHost />
         </Dialog.Popup>
-      </Dialog.Portal>
+      </PlayerPortal>
     </Dialog.Root>
   );
 }
@@ -888,9 +889,10 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
   const [theatreMode, setTheatreMode] = useState(false);
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
-  const isMobileViewport = useMediaQuery('(max-width: 720px)');
+  const isMobileViewport = useMediaQuery(MOBILE_PLAYER_QUERY);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const { isFullscreen, windowFullscreen, toggleFullscreen } = usePlayerFullscreen(stageRef);
   const seasonCacheRef = useRef(new Map<number, Promise<Episode[]>>());
   const libraryRef = useRef(controls.library);
   libraryRef.current = controls.library;
@@ -1170,14 +1172,14 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
     />
   );
 
-  const useMobileEpisodesSheet = isMobileViewport && !document.fullscreenElement;
+  const useMobileEpisodesSheet = isMobileViewport;
   const episodesDrawerNode = hasSeriesEpisodes && episodesOpen && !useMobileEpisodesSheet ? (
     <DesktopEpisodesDrawer subtitle={drawerSubtitle} closeRef={drawerCloseRef} onClose={closeEpisodesDrawer}>
       {episodesDrawerBody}
     </DesktopEpisodesDrawer>
   ) : null;
 
-  return <div className={`af-wrap af-player-page ${theatreMode ? 'is-theatre' : ''}`}>
+  return <PlayerPortalContext.Provider value={isFullscreen ? stageRef : undefined}><div className={`af-wrap af-player-page ${theatreMode ? 'is-theatre' : ''}`}>
     <h1 className="sr-only" tabIndex={-1}>{watchTitle}</h1>
 
     <PlayerTopbar
@@ -1193,10 +1195,11 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       onToggleTheatre={() => setTheatreMode(v => !v)}
     />
 
-    <div className="af-watch-stage" ref={stageRef}>
+    <div className={`af-watch-stage ${windowFullscreen ? 'is-window-fullscreen' : ''}`} ref={stageRef}>
       <VideoStage
         key={loaded.progressKey}
-        stageRef={stageRef}
+        isFullscreen={isFullscreen}
+        toggleFullscreen={toggleFullscreen}
         media={loaded}
         displayItem={hydratedItem}
         displayEpisode={hydratedEpisode}
@@ -1266,5 +1269,5 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
         {episodesDrawerBody}
       </MobileEpisodesSheet>
     )}
-  </div>;
+  </div></PlayerPortalContext.Provider>;
 }

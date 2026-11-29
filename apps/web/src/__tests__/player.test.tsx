@@ -533,6 +533,7 @@ describe('PlayerPage regressions', () => {
     const origFsEl = Object.getOwnPropertyDescriptor(document, 'fullscreenElement');
     Object.defineProperty(document, 'fullscreenElement', { value: stage, configurable: true });
     try {
+      act(() => { document.dispatchEvent(new Event('fullscreenchange')); });
       rerender(<PlayerPage route={ep2} controls={controls} />);
       // E2 must carry over Dub preference and request type=dub
       await waitFor(() => expect(requestedStreams.some(u => u.includes('/113415/2') && u.includes('type=dub'))).toBe(true));
