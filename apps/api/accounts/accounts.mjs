@@ -340,8 +340,17 @@ function sanitizeSavedValue(value, key) {
   return {
     ...item,
     ...(Number.isFinite(value.added) ? { added: value.added } : {}),
+    ...(Number.isFinite(value.updated) ? { updated: value.updated } : {}),
     ...(value.watchStatus ? { watchStatus: value.watchStatus } : {}),
     ...(Number.isFinite(value.completedAt) ? { completedAt: value.completedAt } : {}),
+    ...(Array.isArray(value.malEntries) && item.type !== 'comic' ? { malEntries: value.malEntries.slice(0, 1000)
+      .filter(entry => entry && Number.isSafeInteger(entry.id) && entry.id > 0 && entry.id <= 999999999 && typeof entry.title === 'string'
+        && Object.hasOwn(watchStatuses, entry.status) && Number.isSafeInteger(entry.watched) && entry.watched >= 0 && entry.watched <= 10000
+        && Number.isSafeInteger(entry.total) && entry.total >= 0 && entry.total <= 10000 && Number.isInteger(entry.score) && entry.score >= 0 && entry.score <= 10
+        && Number.isFinite(entry.updated) && entry.updated >= 0)
+      .map(entry => ({ id: entry.id, title: entry.title.slice(0, 300), status: entry.status, watched: entry.watched, total: entry.total, score: entry.score,
+        updated: Math.min(entry.updated, Date.now()), ...(Number.isFinite(entry.finishedAt) ? { finishedAt: Math.min(entry.finishedAt, Date.now()) } : {}),
+        ...(entry.rewatching === true ? { rewatching: true } : {}) })) } : {}),
   };
 }
 
@@ -950,6 +959,8 @@ const POST_ACCOUNT_HANDLERS = {
   '/api/account/notifications-read': (_request, _response, account, body) => handleNotificationRead(account, body),
   '/api/account/library': (_request, _response, account, body) => handleLibraryUpdate(account, body),
   '/api/account/import': (_request, _response, account, body) => handleLibraryImport(account, body),
+  '/api/account/import-mal': (_request, _response, account, body) => handleLibraryImport(account, { ...body,
+    library: Object.fromEntries(['saved', 'watched', 'ratings'].filter(kind => body?.library?.[kind]).map(kind => [kind, body.library[kind]])) }),
   '/api/account/mark-episodes': (_request, _response, account, body) => handleMarkEpisodes(account, body),
   '/api/account/complete-series': (_request, _response, account, body) => handleCompleteSeries(account, body),
 };

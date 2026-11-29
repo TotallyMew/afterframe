@@ -9,6 +9,7 @@ import { recommendations, seasonalAnime } from './catalog/discovery.mjs';
 import { weeklyAiringSchedule } from './catalog/airing.mjs';
 import { monitorReleases } from './catalog/releases.mjs';
 import { animeFillerGuide } from './catalog/filler.mjs';
+import { resolveMalImportEntry, validMalEntry } from './catalog/mal-import.mjs';
 import { catalogAnimeRating, malRating } from './catalog/mal.mjs';
 import { comicCoverResponse, comicPageResponse, comicsApi } from './comics/comics.mjs';
 import { animeStreamSource, emnexEpisode, emnexServers, enrichAnimeDetails, hasEmnexKey } from './catalog/anime.mjs';
@@ -83,7 +84,7 @@ function enforceRateLimit(request, response, scope, policy) {
 const UNHANDLED = Symbol('unhandled');
 
 function accountMaxBodyBytes(pathname) {
-  if (pathname === '/api/account/import') return 2_097_152;
+  if (pathname === '/api/account/import' || pathname === '/api/account/import-mal') return 2_097_152;
   if (pathname === '/api/account/complete-series') return 500_000;
   return 16_384;
 }
@@ -95,6 +96,12 @@ async function handleHealthRoute(send) {
 }
 
 function enforceApiRateLimit(request, response, pathname) {
+  if (pathname === '/api/import/mal/preview' && request.method === 'POST') {
+    return enforceRateLimit(request, response, 'mal-preview', { limit: 600, windowMs: 15 * 60000 });
+  }
+  if (pathname === '/api/account/import-mal' && request.method === 'POST') {
+    return enforceRateLimit(request, response, 'mal-apply', { limit: 150, windowMs: 15 * 60000 });
+  }
   if (pathname === '/api/account/import' && request.method === 'POST') {
     return enforceRateLimit(request, response, 'account-import', { limit: 5, windowMs: 15 * 60_000 });
   }
@@ -453,6 +460,20 @@ export async function handleApi(request, response, url) {
   }
   if (pathname === '/api/connection' && request.method === 'POST') {
     return handleConnectionRoute(request, response);
+  }
+  if (pathname === '/api/import/mal/preview' && request.method === 'POST') {
+    if (!siteJsonRequest(request)) return send(403, { error: 'Open Afterframe on its configured address to import your list.' });
+    const parsed = await readJsonBody(request, 100000);
+    const entries = parsed.value?.entries;
+    if (parsed.tooLarge) return send(413, { error: 'This import batch is too large.' });
+    if (parsed.invalid || !Array.isArray(entries) || !entries.length || entries.length > 10 || !entries.every(validMalEntry)) return send(400, { error: 'Invalid MAL import entries.' });
+    if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings before importing.' });
+    const results = [];
+    for (const entry of entries) {
+      try { results.push(await resolveMalImportEntry(entry)); }
+      catch { results.push({ entry, reason: 'Catalog lookup failed. Retry the preview before importing this entry.' }); }
+    }
+    return send(200, { results }, { 'cache-control': 'no-store' });
   }
   const preGet = await dispatchPreGetRoutes(request, pathname, searchParams, send);
   if (preGet !== UNHANDLED) return preGet;

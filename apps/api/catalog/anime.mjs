@@ -465,6 +465,34 @@ export async function animeMalSource(type, id, season, episode) {
   return malId ? { malId, episode: anilist.episode } : null;
 }
 
+export async function animeCatalogForMal(malId) {
+  const mappings = await animeMappings();
+  const collect = descriptor => {
+    const matches = new Map();
+    for (const [key, targets] of mappings) {
+      if (!targets?.[descriptor]) continue;
+      const source = tmdbDescriptorPattern.exec(key);
+      if (!source) continue;
+      const type = source[1] === 'show' ? 'tv' : 'movie';
+      const id = Number(source[2]);
+      matches.set(`${type}/${id}`, { type, id });
+    }
+    return [...matches.values()];
+  };
+  const direct = collect(`mal:${malId}`);
+  if (direct.length) return direct;
+  const anilistId = await cacheMetadata(`mal-anilist:${malId}`, 7 * 86400000, async () => {
+    const response = await fetch('https://graphql.anilist.co', {
+      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'query($id:Int!) { Media(idMal:$id,type:ANIME) { id } }', variables: { id: malId } }),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!response.ok) throw new Error('Anime ID matching is temporarily unavailable.');
+    return (await response.json()).data?.Media?.id ?? null;
+  });
+  return anilistId ? collect(`anilist:${anilistId}`) : [];
+}
+
 export async function animeCatalogTitles(ids) {
   await animeMappings();
   const matches = new Map();

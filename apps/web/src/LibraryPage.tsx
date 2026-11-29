@@ -4,6 +4,7 @@ import { LibraryCollection } from './library/LibraryCollection';
 import { LibraryHistory } from './library/LibraryHistory';
 import { LibraryNotifications } from './library/LibraryNotifications';
 import { LibraryRatings } from './library/LibraryRatings';
+import { MalImport } from './library/MalImport';
 import './library/library.css';
 
 function renderLibrarySection(path: string, query: string, controls: LibraryControls) {
@@ -50,7 +51,7 @@ export function LibraryPage({ path, query, controls }: Readonly<{ path: string; 
 
   return (
     <div className="af-wrap af-directory">
-      <PageHeading title={isNotifications ? 'Notifications' : 'Library'} />
+      <div className="af-section-head"><PageHeading title={isNotifications ? 'Notifications' : 'Library'} />{!isNotifications && <MalImport controls={controls} />}</div>
       {!isNotifications && <RouteTabs label="Library sections" active={activeTab} tabs={tabs} />}
       {renderLibrarySection(path, query, controls)}
     </div>

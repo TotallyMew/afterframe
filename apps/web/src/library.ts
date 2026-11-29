@@ -5,6 +5,7 @@ import { watchedSeconds, type preferenceDefaults } from '@afterframe/shared/play
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { canMarkCompleted, episodeKey, isAired, post, request, RequestError, type Comic, type Details, type Episode, type EpisodePosition, type Season, type Title } from './catalog';
 import type { ConfirmFn } from './ConfirmDialog';
+import type { MalEntry } from './library/mal-import';
 
 export const watchStatuses = {
   watching: 'Watching',
@@ -34,7 +35,7 @@ export type Folder = {
 };
 
 export type WatchStatus = keyof typeof watchStatuses;
-export type SavedTitle = (Title | Comic) & { added: number; watchStatus?: WatchStatus; completedAt?: number };
+export type SavedTitle = (Title | Comic) & { added: number; updated?: number; watchStatus?: WatchStatus; completedAt?: number; malEntries?: MalEntry[] };
 type WatchedEntry = { item: Title; updated: number };
 type PersonalRating = { item: Title | Comic; score: number; scale?: number; updated: number };
 export type Progress = {
@@ -1346,11 +1347,12 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     });
   }
 
-  async function importLibrary(incoming: Partial<Library>, options?: { clearGuest?: boolean }) {
+  async function importLibrary(incoming: Partial<Library>, options?: { clearGuest?: boolean; expectedAccountId?: number | null; source?: 'mal' }) {
     const owner = sessionRef.current.account;
+    if (options && 'expectedAccountId' in options && (owner?.id ?? null) !== options.expectedAccountId) throw new Error('Your signed-in account changed. Review the import again.');
     if (owner) {
       const result = await post<{ ok: boolean; totalImported: number; skipped: number; library: Partial<Library> }>(
-        '/api/account/import',
+        options?.source === 'mal' ? '/api/account/import-mal' : '/api/account/import',
         { accountId: owner.id, library: incoming },
       );
       if (identity.current === owner.id) {

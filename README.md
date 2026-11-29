@@ -29,6 +29,7 @@
   - Weekly schedules offer Library-only filtering, a mobile list view, full title details, next-up/current-time markers, and inline library actions. Episode tracking is enabled only after the catalog episode is verified; anime additionally checks the AniList episode mapping.
   - Filter by genre, decade, release year range, runtime, and IMDb/MAL ratings, or press `/` / `Ctrl+K` (`⌘K`) anywhere for instant command palette search.
 - **Personal Library, Stats & Custom Folders**
+  - **Import MyAnimeList** in Library reads Anime List exports (`.xml` / `.xml.gz`) and previews verified MAL-to-catalog matches before saving. Season entries merge into their parent series, watched episodes and 1–10 scores are preserved, and whole-series completion requires all known aired episodes. Existing statuses and ratings are kept unless you opt to update them. Ambiguous matches stay unselected; manga exports are not supported.
   - Track watch and reading statuses (`Watching`, `Completed`, `On-Hold`, `Dropped`, `Plan to Watch`), 1–10 personal ratings, custom color-coded folders, and day-grouped watch history.
   - Built-in **Library Statistics** filterable across `All`, `Movies`, `TV Shows`, and `Anime`, showing time watched, mean score, status distribution bar, and episode totals.
   - **Auto-add as Watching** (enabled by default in **Settings → Playback**) automatically adds series and movies to your Library as `Watching` once you complete an episode or make meaningful playback progress.
