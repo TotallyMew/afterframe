@@ -66,6 +66,15 @@ describe('Afterframe web enhancements', () => {
     window.history.replaceState(null, '', '/');
   });
 
+  it('opens search from Browse when the compact header search is hidden', async () => {
+    render(<ToastProvider><Header controls={makeControls()} route="home" /></ToastProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Browse' }));
+    const browse = await screen.findByRole('dialog', { name: 'Browse' });
+    fireEvent.click(within(browse).getByRole('button', { name: 'Search' }));
+    expect(await screen.findByRole('combobox', { name: 'Search movies, TV, anime, and manga' })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Browse' })).toBeNull();
+  });
+
   it('normalizes legacy hash routes and builds clean URLs', () => {
     expect(webHref('home')).toBe('/');
     expect(webHref('movies')).toBe('/movies');

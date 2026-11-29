@@ -520,13 +520,14 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
 
   return <Dialog.Portal>
     <Dialog.Backdrop className="af-scrim" />
-    <Dialog.Popup className="af-modal" initialFocus={input} finalFocus={finalFocus}>
-      <header className="af-section-head"><Dialog.Title>Search &amp; Commands</Dialog.Title><Dialog.Close className="af-icon-button" aria-label="Close search"><Icon name="close" /></Dialog.Close></header>
+    <Dialog.Popup className="af-modal af-search-modal" initialFocus={input} finalFocus={finalFocus}>
+      <header className="af-section-head af-search-heading"><Dialog.Title>Search<span className="af-search-commands-title"> &amp; Commands</span></Dialog.Title><Dialog.Close className="af-icon-button" aria-label="Close search"><Icon name="close" /></Dialog.Close></header>
       <form onSubmit={submit}>
-        <label className="af-search-field"><Icon name="search" /><input ref={input} type="search" placeholder="Search movies, TV, anime, and manga" aria-label="Search movies, TV, anime, and manga" value={query}
+        <label className="af-search-field"><Icon name="search" /><input ref={input} type="search" name="q" autoComplete="off" placeholder="Search movies, TV, anime, and manga" aria-label="Search movies, TV, anime, and manga" value={query}
           role="combobox" aria-autocomplete="list" aria-expanded={results.length > 0} aria-controls="af-search-results"
           aria-activedescendant={results[selected] ? `af-search-${selected}` : undefined}
           onChange={event => onInput(event.target.value)} onKeyDown={onKey} /></label>
+        <div className="af-search-scroll">
         {!trimmed && recentSearches.length > 0 && <div className="af-recent-searches">
           <div className="af-palette-head">
             <span>Recent searches</span>
@@ -563,6 +564,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
               <Icon name="right" />
             </a>
           ))}
+        </div>
         </div>
         {trimmed && <div className="af-actions af-all-results">
           <button type="submit" className="af-button af-secondary">See all results</button>
@@ -798,6 +800,13 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
           <Dialog.Popup className="af-modal af-menu" finalFocus={() => browseOpeningSettings.current ? false : browseTrigger.current}>
             <header className="af-section-head"><Dialog.Title>Browse</Dialog.Title><Dialog.Close className="af-icon-button" aria-label="Close navigation"><Icon name="close" /></Dialog.Close></header>
             <nav aria-label="Browse menu">
+              <button type="button" aria-haspopup="dialog" onClick={() => {
+                browseOpeningSettings.current = true;
+                searchReturn.current = browseTrigger.current;
+                searchNavigated.current = false;
+                setBrowse(false);
+                setSearch(true);
+              }}>Search</button>
               {pages.map(([label, destination]) => <a href={webHref(destination)} onClick={() => setBrowse(false)} key={destination} aria-current={path === destination ? 'page' : undefined}>{label}</a>)}
               <button type="button" aria-haspopup="dialog" onClick={() => {
                 browseOpeningSettings.current = true;

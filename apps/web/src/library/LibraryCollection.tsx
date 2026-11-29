@@ -830,6 +830,8 @@ function LibraryItemsDisplay({
   onStatusChange: (target: SavedTitle, next: WatchStatus) => void;
 }>) {
   if (items.length === 0) {
+    const hasSavedTitles = Object.values(library.saved).some(item => mode === 'reading' ? isComic(item) : isVideo(item));
+    if (!activeFolderName && !hasSavedTitles) return <LibraryEmptyState mode={mode} />;
     return (
       <EmptyState compact icon="search" title="No matching titles"
         description={activeFolderName ? `No titles in “${activeFolderName}” match these filters yet.` : 'No titles match these filters.'}

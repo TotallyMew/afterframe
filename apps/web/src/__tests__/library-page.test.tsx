@@ -97,6 +97,14 @@ describe('Reworked Library stats, folders, views, ratings, and history', () => {
     window.history.replaceState(null, '', '/');
   });
 
+  it('offers discovery when history exists but no titles have been saved', () => {
+    const controls = makeControls({ library: { ...sampleLibrary, saved: {} } });
+    render(<ToastProvider><ConfirmProvider><LibraryPage path="watchlist" query="" controls={controls} /></ConfirmProvider></ToastProvider>);
+    expect(screen.getByRole('heading', { name: 'Your library is empty' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Browse movies' }).getAttribute('href')).toBe('/movies');
+    expect(screen.queryByRole('link', { name: 'Clear filters' })).toBeNull();
+  });
+
   it('computes filterable Library stats across All, Movies, TV Shows, Anime, and Reading', () => {
     const all = computeLibraryStats(sampleLibrary, 'video', '');
     expect(all.totalEntries).toBe(3);

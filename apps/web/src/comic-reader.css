@@ -881,6 +881,15 @@
 
 /* Mobile full-bleed framing */
 @media (max-width: 48rem) {
+  .af-reader-capsule-btn, .af-reader-cap-label { min-block-size: var(--af-touch-control); }
+  .af-reader-cap-arrow, .af-reader-dock-btn {
+    inline-size: var(--af-touch-control);
+    block-size: var(--af-touch-control);
+    flex: none;
+  }
+  .af-reader-cap-label { min-inline-size: 0; padding-inline: 4px; }
+  .af-reader-segmented button { min-block-size: var(--af-touch-control); }
+  .af-reader-range, .af-reader-dim-slider { min-block-size: var(--af-touch-control); touch-action: pan-y; }
   .af-reader-pages[data-layout='scroll'] {
     padding-inline: 0;
   }
@@ -891,11 +900,11 @@
   }
 
   .af-reader-float-back {
-    left: 10px;
+    left: max(10px, env(safe-area-inset-left));
   }
 
   .af-reader-float-chapter {
-    right: 10px;
+    right: max(10px, env(safe-area-inset-right));
   }
 
   .af-reader-back-title {
@@ -903,7 +912,7 @@
   }
 
   .af-reader-dock {
-    right: 10px;
+    right: max(10px, env(safe-area-inset-right));
   }
 
   .af-reader-zoom-pill {

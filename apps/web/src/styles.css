@@ -47,6 +47,7 @@ img, svg, video { display: block; max-width: 100%; }
 }
 
 button, select { cursor: pointer; }
+a, button, summary { touch-action: manipulation; }
 button:disabled, select:disabled { cursor: default; opacity: .5; }
 a, button, input, select, summary { outline-offset: 3px; }
 :focus-visible { outline: 2px solid var(--af-focus); }
@@ -247,6 +248,12 @@ a.af-episode-title:hover { color: var(--af-selection); }
 .af-scrim { position: fixed; z-index: var(--af-z-scrim); inset: 0; background: var(--af-scrim); backdrop-filter: blur(4px); animation: af-fade-in var(--af-duration-fast) var(--af-ease-out); }
 .af-modal { position: fixed; top: min(12vh, 100px); left: 50%; transform: translateX(-50%); z-index: var(--af-z-modal); width: min(688px, calc(100vw - 26px)); max-height: calc(100dvh - min(12vh, 100px) - 16px); overflow: auto; padding: clamp(15px, 2.3vw, 25px); border: 1px solid var(--af-divider); border-radius: var(--af-radius-overlay); background: var(--af-panel); box-shadow: 0 16px 54px var(--af-shadow-strong); animation: af-modal-in var(--af-duration-normal) var(--af-ease-out); }
 .af-modal .af-section-head > [data-base-ui-focus-guard] { display: none; }
+.af-search-modal { display: flex; flex-direction: column; overflow: hidden; }
+.af-search-modal form { display: flex; flex-direction: column; min-height: 0; }
+.af-search-heading { flex: none; flex-wrap: nowrap; align-items: flex-start; gap: var(--af-space-2); }
+.af-search-heading h2 { min-width: 0; }
+.af-search-modal .af-search-field, .af-search-modal .af-all-results, .af-search-modal .af-search-footer { flex: none; }
+.af-search-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: var(--af-secondary-ink) var(--af-canvas); scroll-padding: 8px; }
 .af-search-field { display: flex; align-items: center; gap: 11px; min-height: 49px; padding-inline: 11px; border: 1px solid var(--af-control-edge); border-radius: var(--af-radius); background: var(--af-canvas); }
 .af-search-field input { width: 100%; min-width: 0; min-height: 43px; border: 0; outline: 0; background: transparent; }
 .af-search-status:not(:empty) { padding-block: 11px; color: var(--af-secondary-ink); }
@@ -2282,19 +2289,21 @@ a.af-heatmap-cell:active { transform: scale(.96); }
 
 @media (max-width: 45rem) {
   /* Prevent iOS Safari automatic zoom on focused form controls */
+  :root {
+    scroll-padding-top: calc(var(--header) + env(safe-area-inset-top) + 12px);
+    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+  }
+  .af-header { padding-block-start: env(safe-area-inset-top); }
   input, select, textarea, .af-input {
     font-size: var(--af-type-body);
   }
 
-  /* Single-row horizontally scrollable route tabs (Browse, Manga formats, Library) */
-  .af-route-tabs {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: none;
-    gap: 4px 18px;
+  /* Keep every destination visible on phones, including Library and Manga formats. */
+  .af-route-tabs, .af-comic-sort .af-route-tabs, .af-airing-page .af-route-tabs {
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 4px 16px;
   }
-  .af-route-tabs::-webkit-scrollbar { display: none; }
   .af-route-tabs a {
     flex: none;
     white-space: nowrap;
@@ -2324,15 +2333,16 @@ a.af-heatmap-cell:active { transform: scale(.96); }
     padding-inline: 8px;
   }
 
-  /* Settings Modal as Mobile Bottom Sheet + Scrollable Subnav Tabs */
-  .af-settings-modal {
+  /* Settings Modal as Mobile Bottom Sheet */
+  .af-modal.af-settings-modal {
     top: auto;
     bottom: 0;
     left: 0;
     right: 0;
     transform: none;
     width: 100%;
-    max-height: 92dvh;
+    block-size: min(44rem, calc(100dvh - max(12px, env(safe-area-inset-top))));
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
     border-radius: var(--af-radius-sheet) var(--af-radius-sheet) 0 0;
     border-bottom: 0;
     animation: af-sheet-in 210ms var(--af-ease-out);
@@ -2341,21 +2351,19 @@ a.af-heatmap-cell:active { transform: scale(.96); }
     padding-bottom: max(var(--af-space-5), env(safe-area-inset-bottom));
   }
   .af-settings-subnav {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     max-width: 100%;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: none;
-    scroll-snap-type: x proximity;
   }
-  .af-settings-subnav::-webkit-scrollbar { display: none; }
   .af-settings-subnav button {
     flex: none;
     white-space: nowrap;
     min-height: var(--af-touch-control);
-    padding-inline: 14px;
-    scroll-snap-align: start;
+    padding-inline: 8px;
+    border: 1px solid transparent;
   }
+  .af-settings-subnav .af-segmented-indicator { display: none; }
+  .af-settings-subnav > button[aria-pressed="true"] { background: var(--af-selection-fill); border-color: var(--af-selection); }
 
   /* Search Modal mobile ergonomics */
   .af-modal:where(:not(.af-modal-structured):not(.af-trailer-modal)) {
@@ -2364,6 +2372,18 @@ a.af-heatmap-cell:active { transform: scale(.96); }
     max-height: calc(100dvh - 24px);
     padding: var(--af-space-4);
   }
+  .af-modal.af-search-modal {
+    top: max(12px, env(safe-area-inset-top));
+    height: calc(100dvh - max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)));
+    max-height: none;
+  }
+  .af-search-modal form { flex: 1; }
+  .af-search-scroll { flex: 1; margin-top: 8px; scrollbar-gutter: stable; }
+  .af-search-footer, .af-search-commands-title { display: none; }
+  .af-search-heading h2 { font-size: var(--af-type-subheading); }
+  .af-section-head .af-text-link, .af-recent-searches .af-text-link, .af-chip-btn { min-height: var(--af-touch-control); }
+  .af-brand { min-height: var(--af-touch-control); }
+  .af-password-toggle { min-height: var(--af-touch-control); }
   .af-all-results .af-text-link,
   .af-all-results .af-button {
     min-height: var(--af-touch-control);
@@ -2418,9 +2438,10 @@ a.af-heatmap-cell:active { transform: scale(.96); }
 
 @media (max-width: 380px) {
   .af-tools .af-icon-button {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: var(--af-touch-control);
+    min-height: var(--af-touch-control);
   }
+  .af-header .af-search-trigger { display: none; }
 }
 @media (max-width: 360px) {
   .af-header { padding-inline: var(--af-space-3); }
