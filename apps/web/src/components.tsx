@@ -6,7 +6,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { Popover } from '@base-ui/react/popover';
 import { isAnime } from '@afterframe/shared/discover';
 import { Children, memo, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { comicCover, comicDetailsHref, formatDate, imagePath, libraryItemHref, navigate, normalizeTitles, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
+import { comicCover, comicDetailsHref, formatDate, imagePath, isUnreleased, libraryItemHref, navigate, normalizeTitles, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
 import { AccountButton } from './Account';
 import { resumeEntries, type LibraryControls } from './library';
 import { useSettings } from './settings-context';
@@ -142,11 +142,21 @@ export function RatingProblem({ name, rating }: Readonly<{ name: string; rating:
   </>}</output>;
 }
 
-export function Score({ rating, mal }: Readonly<{ rating?: CatalogRating; mal?: number }>) {
+export function Score({ rating, mal, ratingStatus }: Readonly<{ rating?: CatalogRating; mal?: number; ratingStatus?: Title['ratingStatus'] }>) {
   return <>
     {rating && rating.score > 0 && <span className="af-score" title={rating.votes ? `${rating.votes.toLocaleString()} IMDb votes` : undefined}><span aria-hidden="true">★</span> {rating.score.toFixed(1)} <small>IMDb</small></span>}
+    {!rating && ratingStatus && ratingStatus !== 'rated' && <span className="af-meta af-rating-empty"
+      title={ratingStatus === 'unrated' ? 'No IMDb score is available from the ratings provider yet.' : 'The IMDb ratings provider could not be reached. Try again later.'}>
+      {ratingStatus === 'unrated' ? 'IMDb score unavailable' : 'IMDb unavailable'}
+    </span>}
     {mal != null && mal > 0 && <span className="af-score">{mal.toFixed(2)} <small>MAL</small></span>}
   </>;
+}
+
+export function ReleaseStatus({ item }: Readonly<{ item: Title }>) {
+  if (!isUnreleased(item)) return null;
+  const date = formatDate(item.date);
+  return <span className="af-card-release">Not yet released{date && <> · <time dateTime={item.date}>{date}</time></>}</span>;
 }
 
 export const MediaCard = memo(function MediaCard({ item, controls, href, context, percent, landscape = false, eager, onDismiss }: Readonly<{
@@ -168,8 +178,9 @@ export const MediaCard = memo(function MediaCard({ item, controls, href, context
         {percent != null && <progress className="af-progress af-card-progress" max={100} value={percent} aria-label={`${item.title} progress`} />}
       </span>
       <strong>{item.title}</strong>
+      <ReleaseStatus item={item} />
       <span className="af-card-meta">{context || label}</span>
-      {!context && <Score rating={item.rating} mal={item.mal} />}
+      {!context && <Score rating={item.rating} mal={item.mal} ratingStatus={item.ratingStatus} />}
     </a>
     {onDismiss ? <button type="button" className="af-icon-button af-card-save af-card-dismiss"
       aria-label={`Remove ${item.title} from Continue Watching`} title="Remove from Continue Watching"

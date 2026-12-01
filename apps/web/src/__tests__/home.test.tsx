@@ -96,6 +96,20 @@ describe('Home cached IMDb rating hydration', () => {
     await waitFor(() => expect(screen.getByText('Chainsaw Man')).toBeTruthy());
   });
 
+  it('fills missing shelf IMDb scores with live facts even when the rating cache is empty', async () => {
+    const movie = { id: 990, media_type: 'movie', title: 'Upcoming film', release_date: '2099-12-20' };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/trending') return Response.json({ results: [movie] });
+      if (url.startsWith('/api/catalog/facts?')) return Response.json({ facts: { 'movie-990': { rating: { score: 8.3, votes: 1000 } } } });
+      return Response.json({ results: [], ratings: {} });
+    });
+    render(<Home controls={makeControls()} />);
+    expect(await screen.findByText(/Not yet released/)).toBeTruthy();
+    expect(await screen.findByText(/8\.3/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/catalog/facts?'))).toBe(true);
+  });
+
   it('allows expanding and collapsing long featured hero descriptions via the inline more/less button', async () => {
     const longOverview = 'Return to the world of Panem 24 years before Katniss Everdeen volunteers in her sister\'s place, commencing on the morning of the reaping of the 50th Hunger Games, also known as the Second Quarter Quell, where twice as many tributes are taken from every district across Panem.';
     const movie = {

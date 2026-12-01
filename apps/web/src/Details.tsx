@@ -1,6 +1,7 @@
 import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { isAnime } from '@afterframe/shared/discover';
+import { isSpecialEpisodeKey, regularSeriesCounts } from '@afterframe/shared/library';
 import { samePlaybackLanguage } from '@afterframe/shared/subtitles';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -9,7 +10,7 @@ import {
   type CatalogRating, type Details as TitleDetails, type DetailsImage, type DetailsVideo,
   type Episode, type MediaType, type Season, type Title, type TitleResults,
 } from './catalog';
-import { Artwork, HeroBackdrop, Icon, Loading, MediaCard, MutationStatus, RatingProblem, SaveButton, Score, Shelf, useOptionalRating } from './components';
+import { Artwork, HeroBackdrop, Icon, Loading, MediaCard, MutationStatus, RatingProblem, ReleaseStatus, SaveButton, Score, Shelf, useOptionalRating } from './components';
 import { effectiveWatchStatus, getSeason, progressPercent, resumeFor, savedRating, watchStatuses, type Library, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
 import { readAnimeAudioPreference, writeAnimeAudioPreference } from './player/types';
@@ -654,7 +655,7 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
           >Dub</button>
         </fieldset>}
         {unwatchedAired.length > 0 && <button type="button" className="af-button af-secondary af-control-compact af-tool-btn" disabled={!controls.ready || markingSeason} onClick={() => void handleMarkSeasonWatched()}>
-          <Icon name="check" /><span>{markingSeason ? 'Marking…' : 'Mark season watched'}</span>
+          <Icon name="check" /><span>{markingSeason ? 'Marking…' : season === 0 ? 'Mark specials watched' : 'Mark season watched'}</span>
         </button>}
         {count > 1 && <AfSelect size="compact"
           ariaLabel="Episode range"
@@ -678,6 +679,7 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
       </SwitchField>
     </div>}
     <SeasonTabs seasons={seasons} season={season} onSelectSeason={selectSeason} />
+    {season === 0 && <p className="af-meta">Specials are optional and do not count toward series completion.</p>}
 
     {currentSeasonObj?.overview && <p className="af-season-overview">{currentSeasonObj.overview}</p>}
 
@@ -693,7 +695,7 @@ function resolveCreditSummary(directors: string[], creators: string[]): { role: 
 
 function formatTitleLengthFact(type: MediaType, details: TitleDetails, item: Title): string {
   if (type === 'tv') {
-    const count = details.number_of_seasons;
+    const count = regularSeriesCounts(details).seasons;
     if (!count) return '';
     return `${count} ${count === 1 ? 'season' : 'seasons'}`;
   }
@@ -801,6 +803,7 @@ function DetailsHeroSection({
               <Score rating={imdb.value ?? item.rating} mal={mal.value} />
             </div>
             <RatingProblem name="IMDb" rating={imdb} /><RatingProblem name="MyAnimeList" rating={mal} />
+            <ReleaseStatus item={item} />
             {item.description && <p className="af-overview">{item.description}</p>}
 
             <div className="af-hero-cta-row">
@@ -984,7 +987,7 @@ function useTitleDetailsData(type: MediaType, id: number) {
     return () => controller.abort();
   }, [type, id, attempt]);
 
-  const item = useMemo(() => details && { ...normalizeTitle(details, type), totalEpisodes: details.number_of_episodes }, [details, type]);
+  const item = useMemo(() => details && { ...normalizeTitle(details, type), totalEpisodes: regularSeriesCounts(details).episodes }, [details, type]);
 
   useEffect(() => {
     if (item && isAnime(item.originalLanguage, item.genreIds)) {
@@ -1032,7 +1035,7 @@ function buildDetailsViewModel(options: {
     type === 'tv' ? status : '',
   ].filter((value): value is string => Boolean(value));
 
-  const count = Object.keys(watched).filter(key => key.startsWith(`${item.key}/cinesrc-s`) && !key.startsWith(`${item.key}/cinesrc-s0e`)).length;
+  const count = Object.keys(watched).filter(key => key.startsWith(`${item.key}/`) && !isSpecialEpisodeKey(key)).length;
   const resumeEpisode = resume?.episode;
   const canShowOptimistic = !selectionResolved && regular.length > 0 && (!item.date || item.date <= today());
   const optimisticEpisode = canShowOptimistic ? { season: regular[0].season_number, number: 1, title: 'Episode 1' } : undefined;

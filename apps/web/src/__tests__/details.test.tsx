@@ -53,6 +53,28 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
 }
 
 describe('Anime filler details', () => {
+  it('counts regular seasons and leaves specials unwatched when the series is Completed', async () => {
+    const item = { key: 'tv-99101', id: 99101, type: 'tv' as const, title: 'Specials fixture' };
+    const controls = makeControls();
+    controls.library.saved[item.key] = { ...item, added: 1, watchStatus: 'completed' };
+    controls.library.watched[`${item.key}/cinesrc-s1e1`] = { item, updated: 1 };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/99101') return Response.json({ id: 99101, name: item.title, number_of_seasons: 2, number_of_episodes: 2,
+        seasons: [{ season_number: 0, name: 'Specials', episode_count: 1 }, { season_number: 1, name: 'Season 1', episode_count: 1 }] });
+      if (url === '/api/tv/99101/season/0') return Response.json({ episodes: [{ season_number: 0, episode_number: 1, name: 'Optional special', air_date: '2020-01-01' }] });
+      if (url === '/api/tv/99101/season/1') return Response.json({ episodes: [{ season_number: 1, episode_number: 1, name: 'Regular episode', air_date: '2020-01-01' }] });
+      return Response.json({ results: [], seasons: [] });
+    });
+    render(<DetailsPage type="tv" id={99101} controls={controls} />);
+    await screen.findByText('1 season');
+    fireEvent.click(screen.getByRole('tab', { name: 'Specials' }));
+    const watched = await screen.findByRole('button', { name: 'Mark Optional special as watched' });
+    expect(watched.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('Specials are optional and do not count toward series completion.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Mark specials watched' })).toBeTruthy();
+  });
+
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
   it('shows a series count, labels filler, preserves manual play, and saves the auto-skip preference', async () => {
     const episodes = [1, 2, 3].map(number => ({ season_number: 1, episode_number: number, name: `Episode title ${number}`, air_date: '2020-01-01' }));

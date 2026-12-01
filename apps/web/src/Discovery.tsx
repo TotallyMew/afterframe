@@ -1,7 +1,8 @@
 import { FieldError } from './Feedback';
+import { applyCatalogFact, useCatalogFacts } from './catalog-facts';
 import { EmptyState } from './EmptyState';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { navigate, normalizeTitles, readBrowseCache, request, routeWithParams, searchHref, webHref, writeBrowseCache, type CatalogRating, type MediaType, type RawTitle, type Title } from './catalog';
+import { navigate, normalizeTitles, readBrowseCache, request, routeWithParams, searchHref, webHref, writeBrowseCache, type MediaType, type RawTitle, type Title } from './catalog';
 import { currentLocationHref } from './router';
 import { CollectionTabs, InputField, PageHeading, ResultsSummary, SelectField } from './Catalogue';
 import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Shelf } from './components';
@@ -307,7 +308,6 @@ type Recommendations = { mode?: string; personalized: boolean; sections: { label
 
 export function RecommendationsPage({ controls }: Readonly<{ controls: LibraryControls }>) {
   const [data, setData] = useState<Recommendations>();
-  const [ratings, setRatings] = useState<Record<string, CatalogRating>>({});
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const [updating, setUpdating] = useState(false);
@@ -336,14 +336,7 @@ export function RecommendationsPage({ controls }: Readonly<{ controls: LibraryCo
     normalizeTitles(section.items).map(item => `${item.type}:${item.id}`),
   ))].slice(0, 100).join(','), [visible]);
 
-  useEffect(() => {
-    if (!ratingKeys) return;
-    const task = new AbortController();
-    request<{ ratings: Record<string, CatalogRating> }>(`/api/imdb/cached?titles=${ratingKeys}`, { signal: task.signal })
-      .then(({ ratings: found }) => { if (!task.signal.aborted) setRatings(current => ({ ...found, ...current })); })
-      .catch(() => {});
-    return () => task.abort();
-  }, [ratingKeys]);
+  const catalogFacts = useCatalogFacts(ratingKeys);
 
   const retryRecommendations = () => { setError(''); setRetry(value => value + 1); };
   return <div className="af-wrap af-directory">
@@ -358,7 +351,7 @@ export function RecommendationsPage({ controls }: Readonly<{ controls: LibraryCo
     {data && data.mode !== 'unavailable' && !visible.length && <EmptyState compact icon="film" title="No recommendations yet" description="No recommendations are available yet." actions={<a className="af-button af-secondary" href={webHref('movies')}>Browse movies</a>} />}
     {visible.length > 0 && <div className="af-content af-discovery-shelves">{visible.map(section => <Shelf title={section.label} key={section.label}>
       {normalizeTitles(section.items).map(item => (
-        <MediaCard item={{ ...item, rating: ratings[item.key] ?? ratings[`${item.type}:${item.id}`] ?? item.rating }} controls={controls} key={item.key} />
+        <MediaCard item={applyCatalogFact(item, catalogFacts[item.key])} controls={controls} key={item.key} />
       ))}
     </Shelf>)}</div>}
   </div>;

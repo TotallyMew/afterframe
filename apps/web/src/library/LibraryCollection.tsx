@@ -1,12 +1,13 @@
 import { Popover } from '@base-ui/react/popover';
 import { isAnime } from '@afterframe/shared/discover';
+import { regularSeriesCounts } from '@afterframe/shared/library';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   comicCover, libraryItemHref, navigate, playerHref, playHref, request, resumeHref, routeWithParams, webHref,
   type Comic, type Details, type Title,
 } from '../catalog';
 import { InputField, ResultsSummary, SelectField } from '../Catalogue';
-import { ActionLink, Artwork, Icon, MediaCard, Shelf, tmdbImageSet, tmdbImageSize } from '../components';
+import { ActionLink, Artwork, Icon, MediaCard, ReleaseStatus, Shelf, tmdbImageSet, tmdbImageSize } from '../components';
 import { ComicCard, readerHref } from '../ComicCard';
 import { EmptyState } from '../EmptyState';
 import {
@@ -389,6 +390,7 @@ function LibraryGridCard({
 
       <a className="af-lib-card-copy" href={libraryItemHref(item)}>
         <strong title={item.title}>{item.title}</strong>
+        {item.type !== 'comic' && <ReleaseStatus item={item} />}
         <span className="af-card-meta">
           {metaLine}
           {itemFolders.length > 0 && (
@@ -903,7 +905,7 @@ function useLibraryStatusMutation(
       const details = item.type === 'tv' && nextStatus === 'completed'
         ? await request<Details>(`/api/tv/${item.id}`)
         : { id: item.id };
-      await controls.setStatus({ ...item, totalEpisodes: details.number_of_episodes ?? item.totalEpisodes }, nextStatus, details);
+      await controls.setStatus({ ...item, totalEpisodes: regularSeriesCounts(details).episodes ?? item.totalEpisodes }, nextStatus, details);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not update this title.';
       setCompletionError(current => ({ ...current, [item.key]: message }));

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { applyCatalogFact, useCatalogFacts } from './catalog-facts';
 import {
   normalizeTitle, normalizeTitles, playHref, readBrowseCache, request, resumeHref, titleHref, today, webHref, writeBrowseCache,
   type CatalogRating, type Comic, type MediaType, type RawTitle, type Title, type TitleResults,
@@ -336,17 +337,6 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
   const jobs = useRef<Partial<Record<ShelfKey, AbortController>>>({});
   const [retrying, setRetrying] = useState<Partial<Record<ShelfKey, boolean>>>({});
 
-  useEffect(() => {
-    const loadedShelves = Object.entries(data).filter(([, value]) => value && 'titles' in value);
-    if (loadedShelves.length > 0 || recentComics.length > 0) {
-      writeBrowseCache<CachedHome>('home:shelves', {
-        data: Object.fromEntries(loadedShelves),
-        ratings,
-        recentComics,
-      });
-    }
-  }, [data, ratings, recentComics]);
-
   function loadShelf(key: ShelfKey) {
     const path = shelves.find(([name]) => name === key)?.[1];
     if (!path) return;
@@ -388,15 +378,22 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
   }, [filter, trendingByType]);
 
   const ratingKeys = collectVisibleRatingKeys(data, filter, trendingByType);
+  const catalogFacts = useCatalogFacts(ratingKeys);
+
   useEffect(() => {
-    if (!ratingKeys) return;
-    const task = new AbortController();
-    const timer = window.setTimeout(() => {
-      request<{ ratings: Record<string, CatalogRating> }>(`/api/imdb/cached?titles=${ratingKeys}`, { signal: task.signal })
-        .then(({ ratings }) => { if (!task.signal.aborted) setRatings(current => ({ ...ratings, ...current })); }).catch(() => {});
-    }, 80);
-    return () => { clearTimeout(timer); task.abort(); };
-  }, [ratingKeys]);
+    const loadedShelves = Object.entries(data).filter(([, value]) => value && 'titles' in value);
+    if (loadedShelves.length > 0 || recentComics.length > 0) {
+      const mergedRatings: Record<string, CatalogRating> = { ...ratings };
+      for (const [key, fact] of Object.entries(catalogFacts)) {
+        if (fact.rating) mergedRatings[key] = fact.rating;
+      }
+      writeBrowseCache<CachedHome>('home:shelves', {
+        data: Object.fromEntries(loadedShelves),
+        ratings: mergedRatings,
+        recentComics,
+      });
+    }
+  }, [data, ratings, catalogFacts, recentComics]);
 
   function shelfTitles(key: ShelfKey) {
     const shelf = data[key];
@@ -408,7 +405,8 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
   const pending = Object.keys(data).length < shelves.length || (failures.length === shelves.length && refreshing);
 
   function withRating(item: Title) {
-    return { ...item, rating: ratings[item.key] ?? ratings[`${item.type}:${item.id}`] ?? item.rating };
+    const fallbackRating = ratings[item.key] ?? ratings[`${item.type}:${item.id}`] ?? item.rating;
+    return applyCatalogFact({ ...item, rating: fallbackRating }, catalogFacts[item.key]);
   }
 
   const featuredChoices = [...new Map([...shelfTitles('trending'), ...(data.trending ? shelfTitles('newMovies') : [])]

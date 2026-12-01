@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { imdbDataset } from './imdb-dataset.mjs';
 
 const database = process.env.DATABASE_URL?.trim();
 const pool = database ? new pg.Pool({ connectionString: database, max: 3, connectionTimeoutMillis: 2500, statement_timeout: 3500 }) : null;
@@ -63,7 +64,9 @@ function persistMetadata(key, payload, expires) {
 
 export async function cacheMetadata(key, ttl, load, refresh = false) {
   const saved = memory.get(key);
-  if (!refresh && saved?.expires > Date.now()) {
+  const now = Date.now();
+  const isFresh = (payload, expires) => expires > now && (typeof ttl !== 'function' || expires <= now + ttl(payload));
+  if (!refresh && saved && isFresh(saved.payload, saved.expires)) {
     memory.delete(key);
     memory.set(key, saved);
     return saved.payload;
@@ -72,13 +75,13 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
   const pending = (async () => {
     const result = await dbQuery('SELECT payload, expires_at FROM afterframe_metadata WHERE cache_key = $1', [key]);
     const stored = result?.rows[0];
-    if (!refresh && stored?.expires_at > new Date()) {
+    if (!refresh && stored && isFresh(stored.payload, stored.expires_at.getTime())) {
       writeMemory(key, stored.payload, stored.expires_at.getTime());
       return stored.payload;
     }
     try {
       const payload = await load();
-      const expires = Date.now() + ttl;
+      const expires = Date.now() + (typeof ttl === 'function' ? ttl(payload) : ttl);
       writeMemory(key, payload, expires);
       persistMetadata(key, payload, expires);
       return payload;
@@ -92,8 +95,14 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
 }
 
 export async function imdbRating(id, strict = false) {
-  if (!omdbKey || !/^tt\d{7,12}$/.test(id || '')) return null;
-  return cacheMetadata(`imdb:${id}`, 7 * 86400000, async () => {
+  if (!/^tt\d{7,12}$/.test(id || '')) return null;
+  const official = await imdbDataset.rating(id);
+  if (official) return official;
+  if (!omdbKey) {
+    if (official === undefined && strict) throw new Error('IMDb ratings are temporarily unavailable.');
+    return null;
+  }
+  return cacheMetadata(`imdb:${id}`, rating => rating ? 7 * 86400000 : 3600000, async () => {
     const day = new Date().toISOString().slice(0, 10);
     if (day !== quotaDay) { quotaDay = day; used = 0; }
     if (used >= 900) throw new Error('OMDb daily budget reached');
@@ -154,7 +163,7 @@ function collectMemoryRatings(keys, now) {
   for (const key of keys) {
     const details = peekMetadata(`title:v2:${key}:`) || peekMetadata(`title:${key}:`) || peekMetadata(`basic:${key}:`);
     const id = details?.external_ids?.imdb_id || details?.imdb_id;
-    const rating = peekMetadata(`imdb:${id}`);
+    const rating = imdbDataset.peek(id) || peekMetadata(`imdb:${id}`);
     const cardKey = key.replace(':', '-');
     if (rating) {
       ratings[cardKey] = rating;
@@ -177,14 +186,18 @@ export async function cachedRatings(keys) {
   const now = Date.now();
   const { ratings, missing } = collectMemoryRatings(keys, now);
   if (!missing.length) return ratings;
-  const result = await dbQuery(`SELECT regexp_replace(t.cache_key, '^(?:title:v2:|title:|basic:)|:$', '', 'g') AS title, r.payload
-    FROM afterframe_metadata t JOIN afterframe_metadata r ON r.cache_key =
+  const result = await dbQuery(`SELECT regexp_replace(t.cache_key, '^(?:title:v2:|title:|basic:)|:$', '', 'g') AS title,
+      COALESCE(t.payload #>> '{external_ids,imdb_id}', t.payload ->> 'imdb_id') AS imdb_id, r.payload
+    FROM afterframe_metadata t LEFT JOIN afterframe_metadata r ON r.cache_key =
       'imdb:' || COALESCE(t.payload #>> '{external_ids,imdb_id}', t.payload ->> 'imdb_id')
-    WHERE t.cache_key = ANY($1::text[]) AND r.payload <> 'null'::jsonb
+    WHERE t.cache_key = ANY($1::text[])
     ORDER BY t.expires_at`,
   [missing.flatMap(key => [`title:v2:${key}:`, `title:${key}:`, `basic:${key}:`])]);
-  for (const row of result?.rows || []) ratings[row.title.replace(':', '-')] = row.payload;
-  if (!result) return ratings;
+  for (const row of result?.rows || []) {
+    const rating = imdbDataset.peek(row.imdb_id) || row.payload;
+    if (rating) ratings[row.title.replace(':', '-')] = rating;
+  }
+  if (!result || !imdbDataset.index) return ratings;
   for (const key of missing) {
     if (!ratings[key.replace(':', '-')]) recordMissingRating(key, now);
   }

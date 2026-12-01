@@ -8,6 +8,13 @@ export interface CatalogRating {
   votes?: number;
 }
 
+export interface CatalogFact {
+  rating?: CatalogRating | null;
+  ratingStatus?: 'rated' | 'unrated' | 'unavailable';
+  mal?: number | null;
+  status?: string;
+}
+
 export interface RawTitle {
   id: number;
   media_type?: MediaType;
@@ -24,7 +31,8 @@ export interface RawTitle {
   runtime?: number;
   imdb_id?: string;
   external_ids?: { imdb_id?: string };
-  catalog_facts?: { rating?: CatalogRating; mal?: number };
+  status?: string;
+  catalog_facts?: CatalogFact;
 }
 
 export interface Title {
@@ -34,6 +42,7 @@ export interface Title {
   title: string;
   year?: string;
   date?: string;
+  status?: string;
   description?: string;
   poster?: string;
   backdrop?: string;
@@ -44,6 +53,7 @@ export interface Title {
   duration?: number;
   imdb?: string;
   rating?: CatalogRating;
+  ratingStatus?: CatalogFact['ratingStatus'];
   mal?: number;
   totalEpisodes?: number;
 }
@@ -250,11 +260,12 @@ export function normalizeTitle(raw: RawTitle, type = raw.media_type): Title {
   const genreIds = raw.genre_ids ?? raw.genres?.map(({ id }) => id);
   return {
     key: `${mediaType}-${raw.id}`, type: mediaType, id: raw.id, title: raw.title || raw.name || 'Untitled',
-    year: date?.slice(0, 4), date, description: raw.overview,
+    year: date?.slice(0, 4), date, status: raw.catalog_facts?.status ?? raw.status, description: raw.overview,
     poster: imagePath(raw.poster_path), backdrop: imagePath(raw.backdrop_path, 'w1280'),
     genre: raw.genres?.[0]?.name || genres[genreIds?.[0] ?? 0], genreIds,
     originalLanguage: raw.original_language, duration: raw.runtime || undefined,
-    imdb: raw.external_ids?.imdb_id || raw.imdb_id, rating: raw.catalog_facts?.rating, mal: raw.catalog_facts?.mal,
+    imdb: raw.external_ids?.imdb_id || raw.imdb_id, rating: raw.catalog_facts?.rating ?? undefined, mal: raw.catalog_facts?.mal ?? undefined,
+    ratingStatus: raw.catalog_facts?.ratingStatus,
   };
 }
 
@@ -379,6 +390,12 @@ export function episodeKey(item: Pick<Title, 'key'>, episode: Episode) {
 
 export function today() {
   return new Date().toISOString().slice(0, 10);
+}
+
+export function isUnreleased(item: Pick<Title, 'type' | 'date' | 'status'>) {
+  if (item.type !== 'movie') return false;
+  if (item.date && item.date > today()) return true;
+  return ['Rumored', 'Planned', 'In Production', 'Post Production'].includes(item.status ?? '');
 }
 
 export function isAired(episode: Pick<Episode, 'air_date'>) {

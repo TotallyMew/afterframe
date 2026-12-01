@@ -1,7 +1,7 @@
 import { isAnime } from '@afterframe/shared/discover';
 import { useState } from 'react';
 import { comicCover, libraryItemHref, webHref, type Comic, type Title } from '../catalog';
-import { ActionLink, Artwork, Icon, tmdbImageSet } from '../components';
+import { ActionLink, Artwork, Icon, ReleaseStatus, tmdbImageSet } from '../components';
 import { EmptyState } from '../EmptyState';
 import { savedRating, type LibraryControls } from '../library';
 import { AfSelect } from '../UiControls';
@@ -157,6 +157,7 @@ export function LibraryRatings({ controls }: Readonly<{ controls: LibraryControl
                     </span>
                   </span>
                   <strong title={item.title}>{item.title}</strong>
+                  {item.type !== 'comic' && <ReleaseStatus item={item} />}
                   <span className="af-card-meta">{subtitle}</span>
                 </a>
                 <div className="af-lib-rating-edit">

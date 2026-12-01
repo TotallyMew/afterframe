@@ -1,11 +1,12 @@
 import { FieldError } from './Feedback';
+import { applyCatalogFact, loadCatalogFacts } from './catalog-facts';
 import { EmptyState } from './EmptyState';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   catalogGenres, formatDate, navigate, normalizeTitles, readBrowseCache, request, routeWithParams, titleHref, webHref, writeBrowseCache,
-  type CatalogRating, type Comic, type MediaType, type RatingCoverage, type Title, type TitleResults,
+  type CatalogFact, type Comic, type MediaType, type RatingCoverage, type Title, type TitleResults,
 } from './catalog';
-import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Score, Shelf, tmdbImageSet, tmdbImageSize } from './components';
+import { Artwork, CatalogProblem, Icon, Loading, MediaCard, ReleaseStatus, SaveButton, Score, Shelf, tmdbImageSet, tmdbImageSize } from './components';
 import { ComicCard } from './ComicCard';
 import type { LibraryControls } from './library';
 import { AfSelect, FilterPopover, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
@@ -161,7 +162,8 @@ function Releases({ items, controls, upcoming }: Readonly<{ items: Title[]; cont
       </a>
       <div className="af-release-copy">
         <h3><a href={titleHref(item)}>{item.title}</a></h3>
-        <div className="af-meta">{item.genre}<Score rating={item.rating} /></div>
+        <ReleaseStatus item={item} />
+        <div className="af-meta">{item.genre}<Score rating={item.rating} mal={item.mal} ratingStatus={item.ratingStatus} /></div>
         {item.description && <p className="af-overview">{item.description}</p>}
       </div>
       <div className="af-release-save"><SaveButton item={item} controls={controls} compact /></div>
@@ -215,19 +217,9 @@ function mergeMangaMalRatings(current: Comic[], ratings: Record<string, number>)
 
 function mergeCatalogFacts(
   current: Title[],
-  facts: Record<string, { rating?: CatalogRating | null; mal?: number | null }>,
+  facts: Record<string, CatalogFact>,
 ): Title[] {
-  return current.map(item => {
-    const info = facts[item.key];
-    return info ? { ...item, rating: info.rating ?? item.rating, mal: info.mal ?? item.mal } : item;
-  });
-}
-
-function mergeCachedImdbRatings(current: Title[], ratings: Record<string, CatalogRating>): Title[] {
-  return current.map(item => {
-    const rating = ratings[`${item.type}:${item.id}`] ?? ratings[item.key];
-    return rating && !item.rating ? { ...item, rating } : item;
-  });
+  return current.map(item => applyCatalogFact(item, facts[item.key]));
 }
 
 async function fetchMangaMalRatings(list: Comic[], signal: AbortSignal): Promise<Record<string, number> | null> {
@@ -450,12 +442,10 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
     const task = new AbortController();
     const { signal } = task;
 
-    async function enrichCachedSearch() {
-      if (!cached || !search || comicSearch || !cached.items.some(item => !item.rating)) return;
-      const keys = cached.items.filter(item => !item.rating).slice(0, 20).map(item => `${item.type}:${item.id}`);
-      if (!keys.length) return;
-      const { facts } = await request<{ facts: Record<string, { rating?: CatalogRating | null; mal?: number | null }> }>(`/api/catalog/facts?titles=${keys.join(',')}`, { signal });
-      if (!signal.aborted && facts) setItems(current => mergeCatalogFacts(current, facts));
+    async function enrichTitles(titles: Title[]) {
+      await loadCatalogFacts(titles.map(item => `${item.type}:${item.id}`), signal, facts => {
+        setItems(current => mergeCatalogFacts(current, facts));
+      });
     }
 
     async function loadComicPage() {
@@ -480,19 +470,11 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
       setNext(result.nextPage ?? null);
       setTotal(result.total ?? null);
       setRatingCoverage(result.ratingCoverage);
-      const keys = video.filter(item => !item.rating).map(item => `${item.type}:${item.id}`);
-      if (!keys.length) return;
-      if (search) {
-        const { facts } = await request<{ facts: Record<string, { rating?: CatalogRating | null; mal?: number | null }> }>(`/api/catalog/facts?titles=${keys.slice(0, 20).join(',')}`, { signal }).catch(() => ({ facts: null }));
-        if (!signal.aborted && facts) setItems(current => mergeCatalogFacts(current, facts));
-      } else {
-        const { ratings } = await request<{ ratings: Record<string, CatalogRating> }>(`/api/imdb/cached?titles=${keys.join(',')}`, { signal }).catch(() => ({ ratings: {} as Record<string, CatalogRating> }));
-        if (!signal.aborted && Object.keys(ratings).length) setItems(current => mergeCachedImdbRatings(current, ratings));
-      }
+      await enrichTitles(video);
     }
 
     if (cached && page === cached.page && attempt === 0) {
-      void enrichCachedSearch().catch(() => {});
+      if (!comicSearch) void enrichTitles(cached.items).catch(() => {});
       return () => task.abort();
     }
 

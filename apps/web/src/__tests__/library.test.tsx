@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider, useConfirm } from '../ConfirmDialog';
-import { useLibrary } from '../library';
+import { titleCoverage, useLibrary, watchedEpisodeCount } from '../library';
 import type { Title } from '../catalog';
 
 const sampleMovie: Title = {
@@ -33,6 +33,11 @@ function Harness() {
     <button type="button" onClick={() => void controls.toggleSaved(sampleMovie)}>Toggle save</button>
     <button type="button" onClick={() => void controls.toggleWatched(sampleSeries, 'tv-99/s1e1')}>Watch ep 1</button>
     <button type="button" onClick={() => void controls.setStatus(sampleSeries, 'hold', { id: sampleSeries.id })}>Put series on hold</button>
+    <button type="button" onClick={() => void controls.setStatus(sampleSeries, 'completed', {
+      id: sampleSeries.id, number_of_episodes: 9, number_of_seasons: 2,
+      seasons: [{ season_number: 0, name: 'Specials', episode_count: 7 }, { season_number: 1, name: 'Season 1', episode_count: 2 }],
+      last_episode_to_air: { season_number: 1, episode_number: 2, name: 'Finale', air_date: '2020-01-01' },
+    })}>Complete series</button>
     <button type="button" onClick={() => controls.recordProgress('tv-99/s1e1', {
       item: sampleSeries,
       episode: { season: 1, number: 1 },
@@ -55,6 +60,33 @@ function Harness() {
 }
 
 describe('useLibrary and ConfirmProvider', () => {
+  it('completes only regular episodes, corrects the total, and leaves specials and their playback progress alone', async () => {
+    localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: 'watching' } }));
+    const special = { item: sampleSeries, episode: { season: 0, number: 1 }, time: 100, duration: 200, ranges: [[0, 100]], updated: 1 };
+    localStorage.setItem('afterframe.progress', JSON.stringify({ 'tv-99/cinesrc-s0e1': special }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(String(input) === '/api/account'
+      ? { account: null, library: null }
+      : { episodes: [1, 2].map(number => ({ season_number: 1, episode_number: number, name: `Episode ${number}`, air_date: '2020-01-01' })) }));
+    render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('guest'));
+    fireEvent.click(screen.getByRole('button', { name: 'Complete series' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark completed' }));
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('completed'));
+    expect(JSON.parse(localStorage.getItem('afterframe.saved')!)[sampleSeries.key].totalEpisodes).toBe(2);
+    expect(Object.keys(JSON.parse(localStorage.getItem('afterframe.watched')!)).sort()).toEqual(['tv-99/cinesrc-s1e1', 'tv-99/cinesrc-s1e2']);
+    expect(JSON.parse(localStorage.getItem('afterframe.progress')!)['tv-99/cinesrc-s0e1']).toEqual(special);
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/season/0'))).toBe(false);
+  });
+
+  it('excludes legacy and current specials from episode counts and partial series coverage', () => {
+    const item = { ...sampleSeries, totalEpisodes: 2 };
+    const library = { saved: {}, watched: {
+      'tv-99/cinesrc-s1e1': { item, updated: 1 }, 'tv-99/cinesrc-s0e1': { item, updated: 1 }, 'tv-99/s0e2': { item, updated: 1 },
+    }, progress: { 'tv-99/s0e3': { item, time: 100, duration: 200, updated: 2, ranges: [[0, 100]] as [number, number][] } }, ratings: {}, reading: {}, history: {}, notifications: {}, preferences: {} };
+    expect(watchedEpisodeCount(item, library)).toEqual({ watched: 1, total: 2 });
+    expect(titleCoverage(item, library)).toBe(50);
+  });
+
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();

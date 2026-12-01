@@ -1,5 +1,5 @@
 import { isAnime } from '@afterframe/shared/discover';
-import { hasUnwatchedRelease } from '@afterframe/shared/library';
+import { hasUnwatchedRelease, isSpecialEpisodeKey, regularSeriesCounts } from '@afterframe/shared/library';
 import { withGuestLibraryLock, writeGuestRecords } from '@afterframe/shared/guest-storage';
 import { watchedSeconds, type preferenceDefaults } from '@afterframe/shared/playback';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -258,7 +258,7 @@ export function progressPercent(entry: Progress) {
 export function watchedEpisodeCount(item: Title, library: Library): { watched: number; total?: number } {
   if (item.type !== 'tv') return { watched: 0 };
   const prefix = `${item.key}/`;
-  const watched = Object.keys(library.watched).filter(key => key.startsWith(prefix) && !key.startsWith(`${prefix}cinesrc-s0e`)).length;
+  const watched = Object.keys(library.watched).filter(key => key.startsWith(prefix) && !isSpecialEpisodeKey(key)).length;
   return { watched, total: item.totalEpisodes };
 }
 
@@ -405,8 +405,8 @@ export function computeLibraryStats(
 export function titleCoverage(item: Title, library: Library) {
   if (library.watched[item.key] || library.saved[item.key]?.watchStatus === 'completed') return 100;
   const prefix = `${item.key}/`;
-  const completeEpisodes = Object.keys(library.watched).filter(key => key.startsWith(prefix) && !key.startsWith(`${prefix}cinesrc-s0e`)).length;
-  const latest = Object.entries(library.progress).filter(([key]) => !library.watched[key] && (key === item.key || key.startsWith(prefix)))
+  const completeEpisodes = Object.keys(library.watched).filter(key => key.startsWith(prefix) && !isSpecialEpisodeKey(key)).length;
+  const latest = Object.entries(library.progress).filter(([key]) => !library.watched[key] && !isSpecialEpisodeKey(key) && (key === item.key || key.startsWith(prefix)))
     .sort(([, a], [, b]) => b.updated - a.updated)[0]?.[1];
   const partial = latest ? progressPercent(latest) : 0;
   const total = item.totalEpisodes;
@@ -1218,6 +1218,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   }
 
   async function completeSeriesStatus(item: Title, saved: SavedTitle & Title, details: Details, archiveEpisodeKeys?: string[]) {
+    item = { ...item, totalEpisodes: regularSeriesCounts(details).episodes ?? item.totalEpisodes };
     setUndoable(undefined);
     setMutationMessage('');
     setCompleting(current => [...current, item.key]);

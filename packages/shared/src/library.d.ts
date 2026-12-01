@@ -8,6 +8,11 @@ export const watchStatuses: {
 
 export function ratingOnTen<T extends { score: number; scale?: number }>(entry: T): T & { scale: 10 };
 export function watchStatus(entry?: { watchStatus?: string } | null): keyof typeof watchStatuses;
+export function isSpecialEpisodeKey(key: string): boolean;
+export function regularSeriesCounts(details?: {
+  seasons?: { season_number: number; episode_count?: number }[];
+  number_of_seasons?: number; number_of_episodes?: number;
+}): { seasons: number | undefined; episodes: number | undefined };
 export function hasUnwatchedRelease(
   item: { key: string; type: string; watchStatus?: string; archiveId?: string },
   watched: Record<string, unknown>,

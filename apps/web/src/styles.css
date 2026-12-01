@@ -149,6 +149,7 @@ h2 { font-size: var(--af-type-section); line-height: 1.12; font-weight: 700; }
 .af-score { color: var(--af-ink); white-space: nowrap; font-weight: 650; margin-inline-start: 4px; font-size: var(--af-type-caption); }
 .af-score > span { color: var(--af-gold); }
 .af-score small { color: var(--af-secondary-ink); font-size: .9em; }
+.af-rating-empty { font-size: var(--af-type-caption); }
 .af-back { color: var(--af-ink); justify-self: start; }
 .af-fallback-poster { width: clamp(86px, 13vw, 160px); border-radius: var(--af-radius-art); aspect-ratio: 2/3; object-fit: cover; }
 .af-details-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--af-space-2) var(--af-space-5); flex-wrap: wrap; }
@@ -199,6 +200,7 @@ h2 { font-size: var(--af-type-section); line-height: 1.12; font-weight: 700; }
 .af-media-card strong, .af-media-card .af-card-meta { display: block; }
 .af-media-card strong { margin-top: var(--af-space-2); font-size: var(--af-type-secondary); line-height: 1.3; overflow-wrap: anywhere; }
 .af-media-card .af-card-meta { margin-top: var(--af-space-1); }
+.af-card-release { display: block; margin-top: var(--af-space-1); color: var(--af-ink); font-size: var(--af-type-caption); font-weight: 700; line-height: 1.5; }
 .af-media-card > a:is(:hover, :focus-visible) strong { color: var(--af-selection); }
 .af-rail .af-media-card strong { text-wrap: balance; }
 .af-poster { display: grid; place-items: center; position: relative; border-radius: var(--af-radius-art); overflow: hidden; aspect-ratio: 2 / 3; background: var(--af-panel); }

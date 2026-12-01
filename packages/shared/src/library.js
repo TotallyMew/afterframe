@@ -12,6 +12,20 @@ export function watchStatus(entry) {
   return Object.hasOwn(watchStatuses, entry?.watchStatus) ? entry.watchStatus : 'planned';
 }
 
+export function isSpecialEpisodeKey(key) {
+  return /(?:^|\/)(?:cinesrc-)?s0e\d+$/.test(key);
+}
+
+export function regularSeriesCounts(details) {
+  if (!Array.isArray(details?.seasons)) return { seasons: details?.number_of_seasons, episodes: details?.number_of_episodes };
+  const regular = details.seasons.filter(season => season.season_number > 0);
+  return {
+    seasons: regular.length,
+    episodes: regular.every(season => Number.isSafeInteger(season.episode_count) && season.episode_count >= 0)
+      ? regular.reduce((sum, season) => sum + season.episode_count, 0) : details.number_of_episodes,
+  };
+}
+
 // Only a confirmed last-aired episode can reopen a completed series. Announced
 // episode totals include future releases and cannot establish availability.
 export function hasUnwatchedRelease(item, watched, lastEpisode, now = Date.now()) {
@@ -27,8 +41,8 @@ export function hasUnwatchedRelease(item, watched, lastEpisode, now = Date.now()
 
 export function titleProgress({ key, type, totalEpisodes }, progress, watched) {
   if (watched[key]) return 100;
-  const completed = Object.keys(watched).filter(id => id.startsWith(`${key}/`) && !id.startsWith(`${key}/cinesrc-s0e`)).length;
-  const entries = Object.entries(progress).filter(([id]) => !watched[id] && (id === key || id.startsWith(`${key}/`)));
+  const completed = Object.keys(watched).filter(id => id.startsWith(`${key}/`) && !isSpecialEpisodeKey(id)).length;
+  const entries = Object.entries(progress).filter(([id]) => !watched[id] && !isSpecialEpisodeKey(id) && (id === key || id.startsWith(`${key}/`)));
   const current = entries.toSorted(([, a], [, b]) => b.updated - a.updated)[0]?.[1];
   const ranges = Array.isArray(current?.ranges) ? current.ranges : [];
   const coverage = current?.duration > 0 ? Math.min(1, watchedSeconds(ranges, current.duration) / current.duration) : 0;

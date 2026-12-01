@@ -1,4 +1,5 @@
 import { discoverParams, isAnime } from '@afterframe/shared/discover';
+import { regularSeriesCounts } from '@afterframe/shared/library';
 import { animeVirtualSeasonPlan, enrichAnimeDetails, enrichAnimeSeason, sliceVirtualSeason } from './anime.mjs';
 import { catalogAnimeRating } from './mal.mjs';
 import { cacheMetadata, cachedRatings, hasOmdbKey, imdbRating, peekMetadata, setOmdbKey } from './metadata.mjs';
@@ -139,8 +140,12 @@ export async function titleMetadata(type, id, season, refresh = false) {
     return loadTvSeasonMetadata(id, season, refresh);
   }
   const data = await rawTitleMetadata(type, id, season, refresh);
-  if (type !== 'tv' || !isAnimeTitle(data)) return data;
-  return enrichAnimeDetails(id, data, seasonNumber => rawTitleMetadata('tv', id, String(seasonNumber))).catch(() => data);
+  if (type !== 'tv') return data;
+  const details = isAnimeTitle(data)
+    ? await enrichAnimeDetails(id, data, seasonNumber => rawTitleMetadata('tv', id, String(seasonNumber))).catch(() => data)
+    : data;
+  const counts = regularSeriesCounts(details);
+  return { ...details, number_of_seasons: counts.seasons, number_of_episodes: counts.episodes };
 }
 
 export function basicTitle(type, id) {
@@ -153,18 +158,22 @@ export function basicTitle(type, id) {
 async function resolveFactDetails(key, type, id, hasCachedRating, hasMal) {
   const peeked = peekMetadata(`title:v2:${key}:`) ?? peekMetadata(`basic:${key}:`);
   const peekedIsNonAnimeMovie = type === 'movie' && Boolean(peeked) && !isAnimeTitle(peeked);
-  const needOmdb = !hasCachedRating && hasOmdbKey();
+  const needImdb = !hasCachedRating;
   const needMal = hasMal && !peekedIsNonAnimeMovie;
-  if (type !== 'tv' && !needOmdb && !needMal) return null;
+  if (type !== 'tv' && !needImdb && !needMal) return null;
   return peeked ?? basicTitle(type, id);
 }
 
 function fetchFactSignals(type, id, details, cachedRating, hasMal) {
   const external = details?.external_ids?.imdb_id || details?.imdb_id;
   const anime = isAnimeTitle(details);
-  const ratingPromise = cachedRating ? Promise.resolve(cachedRating) : imdbRating(external);
+  const ratingPromise = cachedRating ? Promise.resolve({ rating: cachedRating, ratingStatus: 'rated' })
+    : external ? imdbRating(external, true)
+      .then(rating => ({ rating, ratingStatus: rating ? 'rated' : 'unrated' }))
+      .catch(() => ({ rating: null, ratingStatus: 'unavailable' }))
+      : Promise.resolve({ rating: null, ratingStatus: details ? 'unrated' : 'unavailable' });
   const malPromise = anime && hasMal ? catalogAnimeRating(type, id, 1).catch(() => null) : Promise.resolve(null);
-  const vPlanPromise = anime && type === 'tv' && details?.number_of_seasons === 1
+  const vPlanPromise = anime && type === 'tv' && regularSeriesCounts(details).seasons === 1
     ? animeVirtualSeasonPlan(id).catch(() => null)
     : Promise.resolve(null);
   return Promise.all([ratingPromise, malPromise, vPlanPromise]);
@@ -180,10 +189,10 @@ async function loadFactForKey(key, cached, hasMal) {
   const cardKey = `${type}-${id}`;
   try {
     const details = await resolveFactDetails(key, type, id, Boolean(cached[cardKey]), hasMal);
-    const [rating, mal, vPlan] = await fetchFactSignals(type, id, details, cached[cardKey], hasMal);
+    const [{ rating, ratingStatus }, mal, vPlan] = await fetchFactSignals(type, id, details, cached[cardKey], hasMal);
     const virtualCount = countVirtualSeasons(vPlan, details);
-    const seasons = virtualCount >= 2 ? virtualCount : details?.number_of_seasons;
-    return [cardKey, { rating, ...(mal ? { mal } : {}), seasons, status: details?.status }];
+    const seasons = virtualCount >= 2 ? virtualCount : regularSeriesCounts(details).seasons;
+    return [cardKey, { rating, ratingStatus, ...(mal ? { mal } : {}), seasons, status: details?.status }];
   } catch {
     if (cached[cardKey]) return [cardKey, { rating: cached[cardKey] }];
     return null;

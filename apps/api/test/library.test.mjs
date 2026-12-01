@@ -4,9 +4,19 @@ import { test } from 'node:test';
 import { migrateAccounts } from '../accounts/account-migrations.mjs';
 import { recommendations } from '../catalog/discovery.mjs';
 import { malRating } from '../catalog/mal.mjs';
-import { recommendationProfile, titleProgress } from '@afterframe/shared/library';
+import { recommendationProfile, regularSeriesCounts, titleProgress } from '@afterframe/shared/library';
 
 const item = { key: 'tv-8001', id: 8001, title: 'Fixture series', type: 'tv', genreIds: [18], totalEpisodes: 10 };
+
+test('series counts and progress ignore specials in both current and legacy episode keys', () => {
+  assert.deepEqual(regularSeriesCounts({ number_of_seasons: 3, number_of_episodes: 100, seasons: [
+    { season_number: 0, episode_count: 80 }, { season_number: 1, episode_count: 10 }, { season_number: 2, episode_count: 10 },
+  ] }), { seasons: 2, episodes: 20 });
+  assert.deepEqual(regularSeriesCounts({ number_of_seasons: 2, number_of_episodes: 10 }), { seasons: 2, episodes: 10 });
+  assert.equal(titleProgress(item, { 'tv-8001/s0e2': { updated: 2, duration: 100, ranges: [[0, 50]] } }, {
+    'tv-8001/s1e1': {}, 'tv-8001/s0e1': {}, 'tv-8001/cinesrc-s0e1': {},
+  }), 10);
+});
 
 test('MAL scores use the official endpoint and the mapped ID', async t => {
   const previous = process.env.MAL_CLIENT_ID;
@@ -162,13 +172,15 @@ test('playback conflicts, release deduplication and one-time recovery', async ()
   assert.equal(undo.body.stale, true);
   assert.equal((await readLibrary(accountId)).ratings[item.key].score, 10);
 
-  const completion = await call('complete-series', { accountId, item, episodes: ['s1e1', 's1e2'] }, firstSession);
+  const completion = await call('complete-series', { accountId, item, episodes: ['s1e1', 's1e2', 's0e1', 'cinesrc-s0e2'] }, firstSession);
   assert.equal(completion.code, 200);
   const completed = await readLibrary(accountId);
   assert.equal(completed.saved[item.key].watchStatus, 'completed');
   assert.equal(Object.hasOwn(completed.watched, `${item.key}/s1e1`), true);
   assert.equal(Object.hasOwn(completed.watched, `${item.key}/s1e2`), true);
   assert.equal(Object.hasOwn(completed.watched, `${item.key}/s1e3`), false);
+  assert.equal(Object.hasOwn(completed.watched, `${item.key}/s0e1`), false);
+  assert.equal(Object.hasOwn(completed.watched, `${item.key}/cinesrc-s0e2`), false);
   assert.equal((await write('progress', mediaKey, position, now, secondSession)).body.stale, true);
 
   const date = new Date('2025-11-10T10:00:00Z');
