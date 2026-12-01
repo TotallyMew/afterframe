@@ -8,3 +8,7 @@ node_modules/
 *.sqlite-shm
 *.sqlite-wal
 *.log
+.tmp/
+.agents/
+.codex/
+.impeccable/

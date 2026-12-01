@@ -1,2 +1,6 @@
 UI_UX_AUDIT.md
 audit-evidence/
+.tmp/
+.agents/
+.codex/
+.impeccable/
