@@ -70,6 +70,52 @@ describe('MyAnimeList import', () => {
     expect(batches.every(batch => Object.values(batch).reduce((sum, bucket) => sum + Object.keys(bucket).length, 0) <= 200)).toBe(true);
   });
 
+  it('splits gateway timeout batches and keeps successful matches in order', async () => {
+    const entries = Array.from({ length: 10 }, (_, index) => ({ ...entry, id: index + 1 }));
+    const sizes: number[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const batch = JSON.parse(init!.body as string).entries as MalEntry[];
+      sizes.push(batch.length);
+      return batch.length > 2 ? new Response('<html>Gateway Timeout</html>', { status: 504 })
+        : new Response(JSON.stringify({ results: batch.map(row => ({ ...match, entry: row })) }));
+    });
+    const results = await malTools.previewMalEntries(entries, new AbortController().signal);
+    expect(sizes).toEqual([10, 5, 3, 2, 1, 2, 5, 3, 2, 1, 2]);
+    expect(results.map(result => result.entry.id)).toEqual(entries.map(row => row.id));
+    expect(results.every(result => result.item)).toBe(true);
+  });
+
+  it('isolates a title that still times out and continues matching other entries', async () => {
+    const entries = [entry, { ...entry, id: 11 }];
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const batch = JSON.parse(init!.body as string).entries as MalEntry[];
+      if (batch.some(row => row.id === entry.id)) throw new DOMException('Too slow', 'TimeoutError');
+      return new Response(JSON.stringify({ results: batch.map(row => ({ ...match, entry: row })) }));
+    });
+    const results = await malTools.previewMalEntries(entries, new AbortController().signal);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(results[0].item).toBeUndefined();
+    expect(results[0].reason).toContain('timed out');
+    expect(results[1].entry.id).toBe(11);
+    expect(results[1].item).toEqual(item);
+  });
+
+  it('never retries cancelled previews or non-timeout server errors', async () => {
+    const controller = new AbortController();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      controller.abort();
+      throw new DOMException('Cancelled', 'AbortError');
+    });
+    await expect(malTools.previewMalEntries([entry, entry], controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fetch.mockResolvedValue(new Response(JSON.stringify({ error: 'Connect the catalog' }), { status: 503 }));
+    await expect(malTools.previewMalEntries([entry, entry], new AbortController().signal)).rejects.toThrow('Connect the catalog');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const cancelled = new AbortController(); cancelled.abort();
+    await expect(malTools.previewMalEntries([entry], cancelled.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('stops a batched import if the signed-in account changes instead of writing to the new account', async () => {
     const watched = Array.from({ length: 201 }, (_, index) => `tv-1/cinesrc-s1e${index + 1}`);
     vi.spyOn(malTools, 'readMalExport').mockResolvedValue({ entries: [entry], issues: [] });

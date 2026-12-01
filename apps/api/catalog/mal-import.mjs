@@ -40,41 +40,81 @@ function dateMatch(episode, records) {
 
 export async function resolveMalImportEntry(entry, {
   findCatalog = animeCatalogForMal, loadTitle = titleMetadata, resolveEpisode = animeMalSource, loadMalEpisodes = malFillerEpisodes,
+  signal = undefined,
 } = {}) {
+  signal?.throwIfAborted();
   const candidates = await findCatalog(entry.id);
+  signal?.throwIfAborted();
   if (candidates.length !== 1) return { entry, reason: candidates.length ? 'Multiple catalog matches; skipped to avoid importing the wrong title.' : 'No verified catalog match.' };
   const { type, id } = candidates[0];
   const details = await loadTitle(type, id);
+  signal?.throwIfAborted();
   if (details.adult || !details.genres?.some(genre => genre.id === 16)) return { entry, reason: 'The catalog match is not an available animated title.' };
   const item = catalogItem(type, details);
   if (type === 'movie') return { entry, item, watched: entry.status === 'completed' ? [item.key] : [], aired: [], coverageComplete: true, mappedWatched: entry.status === 'completed' ? 1 : 0, expectedWatched: entry.status === 'completed' ? 1 : 0, position: 0 };
   const seasons = (details.seasons ?? []).filter(season => season.season_number >= 0 && season.episode_count > 0);
   if (seasons.reduce((sum, season) => sum + season.episode_count, 0) > 10000) return { entry, reason: 'This series exceeds the supported episode limit.' };
-  const records = await loadMalEpisodes(entry.id).catch(() => ({}));
+  // Most entries have exact ID mappings. Fetch the paginated MAL list only
+  // when an episode actually needs the air-date fallback.
+  let records;
   const watched = [], airedKeys = [], matchedMalEpisodes = new Set();
   const expectedWatched = entry.status === 'completed' ? entry.total || entry.watched : entry.watched;
   let coverageComplete = seasons.some(season => season.season_number > 0);
   let position = 0;
   const today = new Date().toISOString().slice(0, 10);
-  for (const season of seasons) {
-    let episodes;
-    try { episodes = (await loadTitle('tv', id, String(season.season_number))).episodes; }
-    catch { if (season.season_number > 0) coverageComplete = false; continue; }
-    if (!Array.isArray(episodes) || episodes.length < season.episode_count) { if (season.season_number > 0) coverageComplete = false; continue; }
-    for (const episode of episodes) {
-      if (!Number.isSafeInteger(episode.episode_number) || episode.episode_number < 1 || episode.season_number !== season.season_number) continue;
-      const key = `${item.key}/cinesrc-s${season.season_number}e${episode.episode_number}`;
-      const aired = airedEpisode(episode, details.last_episode_to_air, today);
-      if (aired && season.season_number > 0) airedKeys.push(key);
-      const source = await resolveEpisode('tv', id, season.season_number, episode.episode_number);
-      const number = source?.malId === entry.id ? source.episode : !source ? dateMatch(episode, records) : null;
-      if (!number) continue;
-      position = Math.max(position, season.season_number * 100000 + episode.episode_number);
-      if (number <= expectedWatched && aired) { watched.push(key); matchedMalEpisodes.add(number); }
+  for (let start = 0; start < seasons.length; start += 4) {
+    signal?.throwIfAborted();
+    const batch = seasons.slice(start, start + 4);
+    const loaded = await Promise.allSettled(batch.map(season => loadTitle('tv', id, String(season.season_number))));
+    signal?.throwIfAborted();
+    for (const [index, season] of batch.entries()) {
+      const result = loaded[index];
+      const episodes = result.status === 'fulfilled' ? result.value.episodes : undefined;
+      if (!Array.isArray(episodes) || episodes.length < season.episode_count) { if (season.season_number > 0) coverageComplete = false; continue; }
+      for (const episode of episodes) {
+        signal?.throwIfAborted();
+        if (!Number.isSafeInteger(episode.episode_number) || episode.episode_number < 1 || episode.season_number !== season.season_number) continue;
+        const key = `${item.key}/cinesrc-s${season.season_number}e${episode.episode_number}`;
+        const aired = airedEpisode(episode, details.last_episode_to_air, today);
+        if (aired && season.season_number > 0) airedKeys.push(key);
+        const source = await resolveEpisode('tv', id, season.season_number, episode.episode_number);
+        signal?.throwIfAborted();
+        if (!source && expectedWatched > 0 && aired) records ??= loadMalEpisodes(entry.id).catch(() => ({}));
+        const number = source?.malId === entry.id ? source.episode : !source && records ? dateMatch(episode, await records) : null;
+        if (!number) continue;
+        position = Math.max(position, season.season_number * 100000 + episode.episode_number);
+        if (number <= expectedWatched && aired) { watched.push(key); matchedMalEpisodes.add(number); }
+      }
     }
   }
   return { entry, item, watched: [...new Set(watched)], aired: [...new Set(airedKeys)], coverageComplete,
     mappedWatched: matchedMalEpisodes.size, expectedWatched, position,
     ...(matchedMalEpisodes.size < expectedWatched ? { warning: `Only ${matchedMalEpisodes.size} of ${expectedWatched} watched episodes could be verified. Unmatched episodes are kept unwatched.` } : {}),
   };
+}
+
+export async function resolveMalImportEntries(entries, { resolveEntry = resolveMalImportEntry, loadTitle = titleMetadata, signal = undefined } = {}) {
+  // Share title/season requests when multiple MAL seasons map to one series.
+  const titles = new Map();
+  const sharedTitle = (type, id, season) => {
+    const key = `${type}:${id}:${season ?? ''}`;
+    if (!titles.has(key)) titles.set(key, loadTitle(type, id, season));
+    return titles.get(key);
+  };
+  const results = new Array(entries.length);
+  let cursor = 0;
+  async function worker() {
+    while (cursor < entries.length) {
+      signal?.throwIfAborted();
+      const index = cursor++;
+      const entry = entries[index];
+      try { results[index] = await resolveEntry(entry, { loadTitle: sharedTitle, signal }); }
+      catch {
+        signal?.throwIfAborted();
+        results[index] = { entry, reason: 'Catalog lookup failed. Retry the preview before importing this entry.' };
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(2, entries.length) }, worker));
+  return results;
 }

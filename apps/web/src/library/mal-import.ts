@@ -78,12 +78,33 @@ export async function readMalExport(file: File) {
 }
 
 export async function previewMalEntries(entries: MalEntry[], signal: AbortSignal): Promise<MalMatch[]> {
+  signal.throwIfAborted();
   const deadline = AbortSignal.timeout(120000);
-  const response = await fetch('/api/import/mal/preview', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ entries }), signal: AbortSignal.any([signal, deadline]) });
-  const data = await response.json();
-  if (!response.ok || !Array.isArray(data.results)) throw new Error(data.error || 'Could not match this import. Retry the preview.');
-  return data.results;
+  let retrySmaller = false;
+  try {
+    const response = await fetch('/api/import/mal/preview', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ entries }), signal: AbortSignal.any([signal, deadline]) });
+    // A proxy timeout may return HTML, so handle its status before reading JSON.
+    retrySmaller = response.status === 502 || response.status === 504;
+    if (retrySmaller) await response.body?.cancel();
+    else {
+      const data = await response.json();
+      if (!response.ok || !Array.isArray(data.results)) throw new Error(data.error || 'Could not match this import. Retry the preview.');
+      return data.results;
+    }
+  } catch (problem) {
+    signal.throwIfAborted();
+    if (!deadline.aborted && !(problem instanceof DOMException && problem.name === 'TimeoutError')) throw problem;
+    retrySmaller = true;
+  }
+  signal.throwIfAborted();
+  if (retrySmaller && entries.length > 1) {
+    const middle = Math.ceil(entries.length / 2);
+    const first = await previewMalEntries(entries.slice(0, middle), signal);
+    const second = await previewMalEntries(entries.slice(middle), signal);
+    return [...first, ...second];
+  }
+  return entries.map(entry => ({ entry, reason: 'Catalog lookup timed out for this entry. Retry the preview to match it.' }));
 }
 
 export function buildMalLibraryImport(matches: MalMatch[], library: Library, overwrite = false, now = Date.now()): Partial<Library> {

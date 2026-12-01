@@ -9,11 +9,12 @@ import { recommendations, seasonalAnime } from './catalog/discovery.mjs';
 import { weeklyAiringSchedule } from './catalog/airing.mjs';
 import { monitorReleases } from './catalog/releases.mjs';
 import { animeFillerGuide } from './catalog/filler.mjs';
-import { resolveMalImportEntry, validMalEntry } from './catalog/mal-import.mjs';
+import { resolveMalImportEntries, validMalEntry } from './catalog/mal-import.mjs';
 import { catalogAnimeRating, malRating } from './catalog/mal.mjs';
 import { comicCoverResponse, comicPageResponse, comicsApi } from './comics/comics.mjs';
 import { animeStreamSource, emnexEpisode, emnexServers, enrichAnimeDetails, hasEmnexKey } from './catalog/anime.mjs';
 import { cacheMetadata, cachedRatings, closeMetadataPool, imdbRating, refreshMetadataPeriodically, setOmdbKey, validateOmdbKey } from './catalog/metadata.mjs';
+import { imdbDataset } from './catalog/imdb-dataset.mjs';
 import { basicTitle, catalogFacts, connectionStatus, discover, hasTmdbCredential, loadInitialCredentials, rawTitleMetadata, setTmdbCredential, titleMetadata, tmdb, tvRatingsMap } from './catalog/tmdb.mjs';
 import { loadSegments } from './catalog/segments.mjs';
 import { relayArchive } from './archive-stream.mjs';
@@ -468,12 +469,13 @@ export async function handleApi(request, response, url) {
     if (parsed.tooLarge) return send(413, { error: 'This import batch is too large.' });
     if (parsed.invalid || !Array.isArray(entries) || !entries.length || entries.length > 10 || !entries.every(validMalEntry)) return send(400, { error: 'Invalid MAL import entries.' });
     if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings before importing.' });
-    const results = [];
-    for (const entry of entries) {
-      try { results.push(await resolveMalImportEntry(entry)); }
-      catch { results.push({ entry, reason: 'Catalog lookup failed. Retry the preview before importing this entry.' }); }
-    }
-    return send(200, { results }, { 'cache-control': 'no-store' });
+    const controller = new AbortController();
+    const cancel = () => { if (!response.writableEnded) controller.abort(); };
+    response.once('close', cancel);
+    try {
+      const results = await resolveMalImportEntries(entries, { signal: controller.signal });
+      return send(200, { results }, { 'cache-control': 'no-store' });
+    } finally { response.off('close', cancel); }
   }
   const preGet = await dispatchPreGetRoutes(request, pathname, searchParams, send);
   if (preGet !== UNHANDLED) return preGet;
@@ -599,6 +601,7 @@ export function createApiServer() {
 
 export async function startApiServer() {
   await loadInitialCredentials();
+  imdbDataset.start();
   const server = createApiServer();
   const stopRefresh = refreshMetadataPeriodically(async key => {
     const match = key.match(/^title:v2:(movie|tv):(\d{1,10}):(\d{0,4})$/);
@@ -622,7 +625,7 @@ export async function startApiServer() {
     stopRefresh();
     stopReleases();
     server.close(async () => {
-      await Promise.allSettled([closeAccountStorage(), closeMetadataPool()]);
+      await Promise.allSettled([closeAccountStorage(), closeMetadataPool(), imdbDataset.close()]);
       process.exit(0);
     });
     setTimeout(() => process.exit(1), 10000).unref();

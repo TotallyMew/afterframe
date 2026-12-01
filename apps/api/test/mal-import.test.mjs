@@ -3,7 +3,7 @@ import { test } from 'node:test';
 process.env.AFTERFRAME_DB = ':memory:';
 if (process.env.AFTERFRAME_TEST_POSTGRES_URL) process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL = process.env.AFTERFRAME_TEST_POSTGRES_URL;
 else delete process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
-const { resolveMalImportEntry, validMalEntry } = await import('../catalog/mal-import.mjs');
+const { resolveMalImportEntries, resolveMalImportEntry, validMalEntry } = await import('../catalog/mal-import.mjs');
 
 const entry = { id: 10, title: 'Season 1', status: 'completed', watched: 2, total: 2, score: 8, updated: 100 };
 const details = { id: 1, name: 'Series', genres: [{ id: 16 }], original_language: 'ja', number_of_episodes: 4,
@@ -47,6 +47,97 @@ test('movie completion creates a movie watched key and a missing score remains u
   });
   assert.deepEqual(result.watched, ['movie-2']);
   assert.equal(result.entry.score, 0);
+});
+
+test('long series load at most four seasons together and exact mappings never fetch MAL episode pages', async () => {
+  const seasons = Array.from({ length: 12 }, (_, index) => ({ season_number: index + 1, episode_count: 2 }));
+  let active = 0, peak = 0, fallbackCalls = 0;
+  const result = await resolveMalImportEntry(entry, {
+    findCatalog: async () => [{ type: 'tv', id: 1 }],
+    loadTitle: async (_type, _id, season) => {
+      if (!season) return { ...details, seasons };
+      active++; peak = Math.max(peak, active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      if (season === '12') throw new Error('Season unavailable');
+      return { episodes: [1, 2].map(number => ({ season_number: Number(season), episode_number: number, air_date: '2020-01-01' })) };
+    },
+    resolveEpisode: async (_type, _id, season, episode) => ({ malId: season === 1 ? 10 : 11, episode }),
+    loadMalEpisodes: async () => { fallbackCalls++; return {}; },
+  });
+  assert.equal(peak, 4);
+  assert.equal(fallbackCalls, 0);
+  assert.deepEqual(result.watched, ['tv-1/cinesrc-s1e1', 'tv-1/cinesrc-s1e2']);
+  assert.equal(result.coverageComplete, false);
+});
+
+test('air-date fallback loads once for unmapped watched episodes and is unnecessary for planned entries', async () => {
+  let fallbackCalls = 0;
+  const options = {
+    findCatalog: async () => [{ type: 'tv', id: 1 }],
+    loadTitle: async (_type, _id, season) => !season ? { ...details, seasons: [details.seasons[0]] }
+      : { episodes: [1, 2].map(number => ({ season_number: 1, episode_number: number, air_date: `2020-01-0${number}` })) },
+    resolveEpisode: async () => null,
+    loadMalEpisodes: async () => { fallbackCalls++; return { 1: { date: '2020-01-01' }, 2: { date: '2020-01-02' } }; },
+  };
+  const result = await resolveMalImportEntry(entry, options);
+  assert.equal(fallbackCalls, 1);
+  assert.equal(result.mappedWatched, 2);
+  fallbackCalls = 0;
+  const planned = await resolveMalImportEntry({ ...entry, status: 'planned', watched: 0 }, options);
+  assert.equal(fallbackCalls, 0);
+  assert.deepEqual(planned.watched, []);
+});
+
+test('preview uses two workers, shares title requests, preserves order, and isolates entry failures', async () => {
+  const entries = Array.from({ length: 10 }, (_, index) => ({ ...entry, id: index + 1 }));
+  let active = 0, peak = 0, titleCalls = 0;
+  const results = await resolveMalImportEntries(entries, {
+    loadTitle: async () => { titleCalls++; await new Promise(resolve => setImmediate(resolve)); return details; },
+    resolveEntry: async (row, { loadTitle }) => {
+      active++; peak = Math.max(peak, active);
+      await loadTitle('tv', 1);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      if (row.id === 3) throw new Error('Lookup unavailable');
+      return { entry: row, item: { key: 'tv-1' } };
+    },
+  });
+  assert.equal(peak, 2);
+  assert.equal(titleCalls, 1);
+  assert.deepEqual(results.map(result => result.entry.id), entries.map(row => row.id));
+  assert.match(results[2].reason, /lookup failed/);
+  assert.equal(results.filter(result => result.item).length, 9);
+});
+
+test('cancelled previews stop scheduling additional titles and seasons', async () => {
+  const controller = new AbortController();
+  let titleCalls = 0;
+  await assert.rejects(resolveMalImportEntries(Array.from({ length: 10 }, () => entry), {
+    signal: controller.signal,
+    resolveEntry: async () => {
+      titleCalls++;
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort();
+      return { entry };
+    },
+  }), { name: 'AbortError' });
+  assert.equal(titleCalls, 2);
+
+  const seasonController = new AbortController();
+  let seasonCalls = 0;
+  await assert.rejects(resolveMalImportEntry(entry, {
+    signal: seasonController.signal,
+    findCatalog: async () => [{ type: 'tv', id: 1 }],
+    loadTitle: async (_type, _id, season) => {
+      if (!season) return { ...details, seasons: Array.from({ length: 12 }, (_, index) => ({ season_number: index + 1, episode_count: 1 })) };
+      seasonCalls++;
+      await new Promise(resolve => setImmediate(resolve));
+      seasonController.abort();
+      return { episodes: [] };
+    },
+  }), { name: 'AbortError' });
+  assert.equal(seasonCalls, 4);
 });
 
 test('mapped OVAs import into Specials without counting them as regular series completion', async () => {

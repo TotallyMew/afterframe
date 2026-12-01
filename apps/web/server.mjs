@@ -108,6 +108,9 @@ function copyAllowedResponseHeaders(incomingHeaders, response) {
 function forward(request, response, host, isStream = false) {
   const safePath = sanitizeUpstreamPath(request.url);
   if (!safePath) return reply(response, 400, 'Invalid request path.');
+  // Large MAL previews need longer than ordinary API lookups. Keep this
+  // below the client's two-minute deadline so it can split a slow batch.
+  const timeout = request.method === 'POST' && safePath.split('?')[0] === '/api/import/mal/preview' ? 115_000 : 30_000;
   const headers = withoutHopHeaders(request.headers);
   headers.host = host;
   headers['x-forwarded-for'] = forwardedClientIp(request);
@@ -118,7 +121,7 @@ function forward(request, response, host, isStream = false) {
     method: request.method,
     path: safePath,
     headers,
-    ...(isStream ? {} : { timeout: 30_000 }),
+    ...(isStream ? {} : { timeout }),
   }, incoming => {
     const rawStatus = incoming.statusCode ?? 502;
     const statusCode = rawStatus >= 300 && rawStatus < 400 && rawStatus !== 304 ? 502 : rawStatus;

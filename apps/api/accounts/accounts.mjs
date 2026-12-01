@@ -2,7 +2,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { comicChapterIdPattern, comicIdPattern } from '@afterframe/shared/comic-ids';
 import { preferenceDefaults } from '@afterframe/shared/playback';
-import { hasUnwatchedRelease, ratingOnTen, watchStatuses, watchStatus } from '@afterframe/shared/library';
+import { hasUnwatchedRelease, isSpecialEpisodeKey, ratingOnTen, watchStatuses, watchStatus } from '@afterframe/shared/library';
 import { isPrivateIp } from '../http-settings.mjs';
 import { openAccountStorage } from './account-storage.mjs';
 
@@ -95,6 +95,22 @@ const getVersion = db.prepare('SELECT updated FROM playback_versions WHERE accou
 const versionSql = 'INSERT INTO playback_versions VALUES (?, ?, ?, ?) ON CONFLICT(account_id,kind,key) DO UPDATE SET updated = ';
 const setVersion = db.prepare(versionSql + 'max(playback_versions.updated, excluded.updated)',
   versionSql + 'greatest(playback_versions.updated, excluded.updated)');
+const setImportEntries = db.prepare(
+  `INSERT INTO library (account_id, kind, key, value)
+   SELECT ?, json_extract(value, '$.kind'), json_extract(value, '$.key'), json_extract(value, '$.serialized')
+   FROM json_each(?) WHERE true
+   ON CONFLICT (account_id, kind, key) DO UPDATE SET value = excluded.value`,
+  `INSERT INTO library (account_id, kind, key, value)
+   SELECT ?, kind, key, serialized FROM jsonb_to_recordset(?::jsonb) AS entries(kind text, key text, serialized text)
+   ON CONFLICT (account_id, kind, key) DO UPDATE SET value = excluded.value`);
+const setImportVersions = db.prepare(
+  `INSERT INTO playback_versions (account_id, kind, key, updated)
+   SELECT ?, json_extract(value, '$.kind'), json_extract(value, '$.key'), json_extract(value, '$.version')
+   FROM json_each(?) WHERE true
+   ON CONFLICT (account_id, kind, key) DO UPDATE SET updated = max(playback_versions.updated, excluded.updated)`,
+  `INSERT INTO playback_versions (account_id, kind, key, updated)
+   SELECT ?, kind, key, version FROM jsonb_to_recordset(?::jsonb) AS entries(kind text, key text, version bigint)
+   ON CONFLICT (account_id, kind, key) DO UPDATE SET updated = greatest(playback_versions.updated, excluded.updated)`);
 const setWatchedEpisodes = db.prepare(
   `INSERT INTO library (account_id, kind, key, value)
    SELECT ?, 'watched', value, ? FROM json_each(?) WHERE true ON CONFLICT DO NOTHING`,
@@ -746,12 +762,13 @@ function planLibraryImport(validOps, existingRows, existingVersionRows, now, cou
   return state;
 }
 
-async function applyImportWrites(accountId, writes, index = 0) {
-  if (index >= writes.length) return;
-  const { kind, key, serialized, version } = writes[index];
-  await setEntry.run(accountId, kind, key, serialized);
-  await setVersion.run(accountId, kind, key, version);
-  return applyImportWrites(accountId, writes, index + 1);
+async function applyImportWrites(accountId, writes) {
+  if (!writes.length) return;
+  // Keep the entire batch and its conflict revisions atomic without paying
+  // two database round trips for every imported episode.
+  const payload = JSON.stringify(writes);
+  await setImportEntries.run(accountId, payload);
+  await setImportVersions.run(accountId, payload);
 }
 
 async function handleLibraryImport(account, body) {
@@ -834,7 +851,7 @@ async function handleCompleteSeries(account, body) {
   const validTotalEpisodes = Number.isSafeInteger(item.totalEpisodes) && item.totalEpisodes > 0 && item.totalEpisodes <= 100_000
     ? item.totalEpisodes
     : undefined;
-  return applyCompleteSeries({ accountId: account.id, key, episodes, validTotalEpisodes });
+  return applyCompleteSeries({ accountId: account.id, key, episodes: episodes.filter(episode => !isSpecialEpisodeKey(episode)), validTotalEpisodes });
 }
 
 function checkAndRecordAuthAttempts(path, ip, username, now) {
