@@ -39,6 +39,7 @@
   - Verified **Intro / Recap / Credits** skipping powered by [AniSkip](https://aniskip.com/) and [TheIntroDB](https://theintrodb.org/) with confidence guards and a one-click **Undo** pill.
   - Keyboard shortcuts (`Space`, `←/→`, `F`, `S`) and subtitle/audio/quality preference persistence.
   - Afterframe controls are the normal viewing experience. Provider-specific controls and alternative players appear only as playback recovery options. Subtitle language selection uses the shared animated picker, including in fullscreen and mobile sheets.
+  - Anime starts with EmnexAnime and falls back to CineSrc after its audio/server retries. CineSrc errors or a 20-second connection/stall timeout automatically try [AniFlow](https://api.aniflow.cc/) for anime, movies, and TV. AniFlow uses its own player controls, preserves the playback offset, and reports progress back to Afterframe. Anime uses the existing AniList/MAL episode mappings; TMDB embeds cover titles without a mapping. No additional API key is required. If AniFlow also fails, reload or manually retry CineSrc; automatic fallback does not loop.
 - **Immersive Manga Reader**
   - Built-in reader supporting **Long strip** (default on mobile, full-bleed edge-to-edge with `0px` gaps), **Single**, and **Double** page spreads with RTL/LTR direction and image fit controls.
   - Auto-hiding translucent floating controls on scroll, tap-to-reveal capsules, an ultra-thin `3px` clickable edge progress bar (`Left` / `Bottom` / `Right` / `Off`), centered Settings & Chapters modals, screen dimming, grayscale mode, and true-black OLED canvas.
@@ -144,7 +145,7 @@ Catalog credentials can be configured via **Settings → Integrations** (in loca
 | Variable | Description |
 | --- | --- |
 | `TMDB_READ_TOKEN` / `TMDB_API_KEY` | Required for the full Movies & TV catalog ([Get a TMDb key](https://www.themoviedb.org/settings/api)). |
-| `OMDB_API_KEY` | Optional — supplies IMDb scores and vote counts ([Get an OMDb key](https://www.omdbapi.com/apikey.aspx)). |
+| `OMDB_API_KEY` | Optional — fallback for IMDb scores missing from the official daily ratings dataset ([Get an OMDb key](https://www.omdbapi.com/apikey.aspx)). |
 | `MAL_CLIENT_ID` | Optional — supplies MyAnimeList scores for mapped anime and manga ([MAL API](https://myanimelist.net/apiconfig)). |
 | `DATABASE_URL` | Optional — enables persistent PostgreSQL metadata caching (falls back to in-memory cache). |
 | `AFTERFRAME_ACCOUNTS_DATABASE_URL` | Optional — stores accounts and libraries in PostgreSQL instead of `afterframe/data/accounts.sqlite`. |
@@ -153,6 +154,10 @@ Catalog credentials can be configured via **Settings → Integrations** (in loca
 | `AFTERFRAME_ANNOUNCEMENTS_FILE` | Optional JSON file path for verified upcoming season announcements (`seriesId`, `season`, `source`). |
 | `AFTERFRAME_COMIC_TRANSCRIPTS_FILE` | Optional JSON file path for publisher-authorized manga chapter text transcripts. |
 | `MANGADEX_BLOCKED_GROUPS` | Optional comma-separated MangaDex scanlation group IDs to exclude. |
+
+### Official IMDb Ratings
+
+IMDb scores use IMDb's official `title.ratings.tsv.gz` dataset first, with OMDb as an optional fallback. The API imports it in the background on first startup and checks for updates once a day. Validated scores are indexed in memory; a compressed snapshot is kept in PostgreSQL when `DATABASE_URL` is set, or in `afterframe/data/imdb-ratings.snapshot` otherwise. Restarts reuse the snapshot, failed refreshes retain the last good data, and missing scores are never represented as zero. The dataset is supplied by IMDb for personal/non-commercial use: [IMDb dataset documentation and terms](https://data.imdb.com/non-commercial-datasets/).
 
 ### Migrating SQLite Accounts to PostgreSQL
 

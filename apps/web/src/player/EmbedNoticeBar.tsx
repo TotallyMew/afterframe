@@ -21,7 +21,7 @@ export function EmbedNoticeBar({
   onToggleProviderControls: () => void;
   onReload: () => void;
 }>) {
-  const isExternalControls = provider === 'cinesrc' && providerControls;
+  const isExternalControls = provider === 'aniflow' || (provider === 'cinesrc' && providerControls);
   const modeLabel = isExternalControls ? 'External controls' : (streamMeta || 'Afterframe controls');
   const detail = (embedStatus.canRetry ? embedStatus.message : '')
     || fallbackNotice
@@ -40,15 +40,15 @@ export function EmbedNoticeBar({
       <output className="af-embed-notice-text">{detail}</output>
     </div>
     <div className="af-actions af-source-actions">
-      {animeEligible && embedStatus.canRetry && <button type="button" className="af-button af-secondary af-source-btn" onClick={() => onSwitchProvider(animePlayers[provider].next)}>
+      {(animeEligible || provider !== 'emnex') && embedStatus.canRetry && <button type="button" className="af-button af-secondary af-source-btn" onClick={() => onSwitchProvider(animePlayers[provider].next)}>
         Try fallback source
       </button>}
       {provider === 'cinesrc' && (providerControls || embedStatus.canRetry) && <button type="button" className="af-button af-secondary af-source-btn" onClick={onToggleProviderControls}>
         {providerControls ? 'Return to Afterframe controls' : 'Try fallback controls'}
       </button>}
-      {(embedStatus.canRetry || provider === 'cinesrc' || provider === 'emnex') && <button type="button" className="af-button af-secondary af-source-btn" onClick={onReload}>
+      <button type="button" className="af-button af-secondary af-source-btn" onClick={onReload}>
         Reload
-      </button>}
+      </button>
     </div>
   </div>;
 }

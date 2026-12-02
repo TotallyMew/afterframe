@@ -1,0 +1,136 @@
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import type { PlaybackPosition } from '@afterframe/shared/playback';
+import { request, type MediaType } from '../catalog';
+import { aniflowOrigin } from './types';
+
+interface AnimeSource {
+  id: number;
+  episode: number;
+  idType?: 'anilist' | 'mal';
+}
+
+interface EmbedOptions {
+  type: MediaType;
+  id: number;
+  season?: number;
+  episode?: number;
+  audio: string;
+  startAt: number;
+  skipIntro: boolean;
+  skipOutro: boolean;
+}
+
+export function buildAniflowEmbedUrl(opts: EmbedOptions, source: AnimeSource | null = null): string {
+  const path = source
+    ? `/embed/${source.idType === 'mal' ? 'mal' : 'ani'}/${source.id}/${source.episode}/${opts.audio}`
+    : opts.type === 'movie' ? `/embed/movie/${opts.id}` : `/embed/tv/${opts.id}/${opts.season ?? 1}/${opts.episode ?? 1}`;
+  const url = new URL(path, aniflowOrigin);
+  if (!source) url.searchParams.set('audio', opts.audio);
+  if (Number.isFinite(opts.startAt) && opts.startAt > 0) url.searchParams.set('startAt', String(Math.floor(opts.startAt)));
+  url.searchParams.set('autoskipIntro', opts.skipIntro ? '1' : '0');
+  url.searchParams.set('autoskipOutro', opts.skipOutro ? '1' : '0');
+  url.searchParams.set('parentHost', window.location.hostname);
+  return url.href;
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+// AniFlow emits both the aniembed envelope and legacy PLAYER_EVENT / watching-log messages.
+export function readAniflowEvent(value: unknown): { name: string; data: Record<string, unknown> } | null {
+  const envelope = record(value);
+  if (!envelope) return null;
+  const data = record(envelope.data);
+  if (envelope.type === 'watching-log') return { name: 'progress', data: envelope };
+  if (envelope.type === 'PLAYER_EVENT' && data && typeof data.type === 'string') return { name: data.type, data };
+  if (envelope.source !== 'aniembed' || envelope.version !== 1 || !data || typeof envelope.name !== 'string') return null;
+  const name = envelope.name === 'PLAYER_EVENT' ? data.type : envelope.name;
+  return typeof name === 'string' ? { name, data } : null;
+}
+
+export function AniflowEmbed({
+  frameRef, title, anime, onStatus, onPlayback, ...opts
+}: Readonly<EmbedOptions & {
+  frameRef: RefObject<HTMLIFrameElement | null>;
+  title: string;
+  anime: boolean;
+  onStatus: (status: { message: string; canRetry: boolean }) => void;
+  onPlayback: (position: PlaybackPosition | null, event: string) => void;
+}>) {
+  const [src, setSrc] = useState('');
+  // Only a new episode or an explicit reload remounts this component. Progress saves and
+  // late catalog hydration must not rebuild the iframe URL or restart playback.
+  const initial = useRef(opts).current;
+  const callbacks = useRef({ onStatus, onPlayback });
+  callbacks.current = { onStatus, onPlayback };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      let source: AnimeSource | null = null;
+      if (anime) {
+        const query = initial.type === 'tv' ? `?s=${initial.season ?? 1}&e=${initial.episode ?? 1}` : '';
+        try {
+          const result = await request<{ source: AnimeSource | null }>(`/api/anime/${initial.type}/${initial.id}${query}`, {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+          });
+          source = result.source;
+        } catch { /* TMDB embeds remain available when anime mapping is unavailable. */ }
+      }
+      if (!controller.signal.aborted) setSrc(buildAniflowEmbedUrl(initial, source));
+    };
+    void load();
+    return () => controller.abort();
+  }, [anime, initial]);
+
+  useEffect(() => {
+    const { onStatus: status } = callbacks.current;
+    status({ message: 'Connecting to AniFlow…', canRetry: false });
+    const timeout = window.setTimeout(() => {
+      callbacks.current.onStatus({ message: 'AniFlow is taking longer than expected. Reload the player or try another source.', canRetry: true });
+    }, 30_000);
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== aniflowOrigin || !frameRef.current || event.source !== frameRef.current.contentWindow) return;
+      const parsed = readAniflowEvent(event.data);
+      if (!parsed) return;
+      const { name, data } = parsed;
+      if (name === 'error') {
+        clearTimeout(timeout);
+        callbacks.current.onStatus({ message: 'AniFlow could not play this source. Reload the player or try another source.', canRetry: true });
+        return;
+      }
+      if (!['ready', 'play', 'pause', 'progress', 'time', 'status', 'seeked', 'ended', 'complete'].includes(name)) return;
+      const { currentTime, duration } = data;
+      const validPosition = typeof currentTime === 'number' && typeof duration === 'number'
+        && Number.isFinite(currentTime) && Number.isFinite(duration) && duration > 0
+        && currentTime >= 0 && currentTime <= duration + 0.5;
+      if (validPosition || name === 'ready' || name === 'play') {
+        clearTimeout(timeout);
+        callbacks.current.onStatus({ message: '', canRetry: false });
+      }
+      const paused = typeof data.paused === 'boolean' ? data.paused : name === 'pause' || name === 'ended' || name === 'complete';
+      callbacks.current.onPlayback(validPosition ? { currentTime: Math.min(currentTime, duration), duration, paused } : null, name);
+    };
+    window.addEventListener('message', onMessage);
+    const poll = window.setInterval(() => {
+      frameRef.current?.contentWindow?.postMessage({ source: 'aniembed', version: 1, type: 'command', name: 'getStatus' }, aniflowOrigin);
+    }, 5000);
+    return () => {
+      clearTimeout(timeout);
+      clearInterval(poll);
+      window.removeEventListener('message', onMessage);
+    };
+  }, [frameRef]);
+
+  return src ? <iframe
+    ref={frameRef}
+    src={src}
+    title={`${title} video player`}
+    allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+    allowFullScreen
+    sandbox="allow-scripts allow-same-origin allow-presentation"
+    referrerPolicy="no-referrer"
+    onError={() => callbacks.current.onStatus({ message: 'AniFlow could not be reached. Reload the player to try again.', canRetry: true })}
+  /> : null;
+}

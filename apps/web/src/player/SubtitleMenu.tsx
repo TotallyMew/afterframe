@@ -15,6 +15,7 @@ export interface CaptionStyle {
   size: CaptionSize;
   bg: CaptionBg;
   offset: number;
+  timingRate?: number;
 }
 
 const captionStyleKey = 'afterframe.captionStyle';
@@ -26,16 +27,37 @@ export function readCaptionStyle(): CaptionStyle {
     if (raw && typeof raw === 'object') {
       const size = (['small', 'medium', 'large'] as const).includes(raw.size) ? raw.size : 'medium';
       const bg = (['box', 'shadow', 'translucent'] as const).includes(raw.bg) ? raw.bg : 'box';
-      const offset = typeof raw.offset === 'number' && Number.isFinite(raw.offset) ? Math.max(-15, Math.min(15, raw.offset)) : 0;
-      return { size, bg, offset };
+      // Old global timing corrections must not delay every unrelated title.
+      return { size, bg, offset: 0 };
     }
   } catch { /* ignore */ }
   return defaultCaptionStyle;
 }
 
 export function writeCaptionStyle(style: CaptionStyle) {
-  try { localStorage.setItem(captionStyleKey, JSON.stringify(style)); }
+  try { localStorage.setItem(captionStyleKey, JSON.stringify({ size: style.size, bg: style.bg })); }
   catch { /* ignore */ }
+}
+
+const captionTimingKey = 'afterframe.captionTiming';
+
+export function readCaptionTiming(key: string): Pick<CaptionStyle, 'offset' | 'timingRate'> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(captionTimingKey) || '{}')[key];
+    return {
+      offset: typeof raw?.offset === 'number' && Number.isFinite(raw.offset) ? Math.max(-15, Math.min(15, raw.offset)) : 0,
+      timingRate: typeof raw?.timingRate === 'number' && Number.isFinite(raw.timingRate) ? Math.max(0.9, Math.min(1.1, raw.timingRate)) : 1,
+    };
+  } catch { return { offset: 0, timingRate: 1 }; }
+}
+
+export function writeCaptionTiming(key: string, style: CaptionStyle) {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(captionTimingKey) || '{}');
+    const entries = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.entries(raw).filter(([storedKey]) => storedKey !== key) : [];
+    entries.push([key, { offset: style.offset, timingRate: style.timingRate ?? 1 }]);
+    localStorage.setItem(captionTimingKey, JSON.stringify(Object.fromEntries(entries.slice(-100))));
+  } catch { /* Storage unavailable */ }
 }
 
 function languagePriority(lang: string, preferredLanguage?: string): number {
@@ -104,6 +126,18 @@ function SubtitleStylePanel({
         <button type="button" disabled={captionStyle.offset === 0} onClick={() => onChangeCaptionStyle({ ...captionStyle, offset: 0 })}>Reset</button>
         <button type="button" onClick={() => stepOffset(0.5)}>+0.5s</button>
       </div>
+    </div>
+    <div>
+      <div className="af-sub-sync-head">
+        <span className="af-meta">Subtitle speed</span>
+        <output className="af-tabular af-sub-sync-val">{((captionStyle.timingRate ?? 1) * 100).toFixed(1)}%</output>
+      </div>
+      <div className="af-player-choice-group af-sub-sync-row">
+        <button type="button" aria-label="Slow subtitles down" onClick={() => onChangeCaptionStyle({ ...captionStyle, timingRate: Math.max(0.9, Math.round(((captionStyle.timingRate ?? 1) - 0.001) * 1000) / 1000) })}>−0.1%</button>
+        <button type="button" aria-label="Reset subtitle speed" disabled={(captionStyle.timingRate ?? 1) === 1} onClick={() => onChangeCaptionStyle({ ...captionStyle, timingRate: 1 })}>Reset</button>
+        <button type="button" aria-label="Speed subtitles up" onClick={() => onChangeCaptionStyle({ ...captionStyle, timingRate: Math.min(1.1, Math.round(((captionStyle.timingRate ?? 1) + 0.001) * 1000) / 1000) })}>+0.1%</button>
+      </div>
+      <p className="af-meta">Increase if subtitles fall behind as you watch. Timing is saved for this track and video source.</p>
     </div>
   </div>;
 }

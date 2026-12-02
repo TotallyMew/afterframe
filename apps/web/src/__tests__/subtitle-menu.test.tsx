@@ -16,12 +16,13 @@ function mountMenu({ mobile = false, native = false, remember = true, tracks = [
     const [active, setActive] = useState(true);
     const [language, setLanguage] = useState('English');
     const [chosen, setChosen] = useState(tracks[0]?.url || '');
+    const [captionStyle, setCaptionStyle] = useState(defaultCaptionStyle);
     return <SubtitleMenu menuRef={createRef()} videoRef={videoRef} isEmbed={!native} useMobileSheets={mobile}
       activeCues={!native && active ? { url: chosen, cues: [] } : null} nativeCaptionsOn={native && active}
       subTracks={tracks} subLang={language} subStatus="" rememberSubtitles={remember} preferredLanguage="en"
-      captionStyle={defaultCaptionStyle} controls={{ setPreference } as unknown as LibraryControls}
+      captionStyle={captionStyle} controls={{ setPreference } as unknown as LibraryControls}
       onOpen={() => {}} onTurnOff={() => setActive(false)} onEnableNative={() => setActive(true)} onSelectLanguage={setLanguage}
-      onChooseTrack={track => { setChosen(track.url); setActive(true); }} onChangeCaptionStyle={() => {}} />;
+      onChooseTrack={track => { setChosen(track.url); setActive(true); }} onChangeCaptionStyle={setCaptionStyle} />;
   }
   const result = render(<Harness />);
   if (mobile) fireEvent.click(screen.getByRole('button', { name: 'Subtitles on' }));
@@ -30,6 +31,17 @@ function mountMenu({ mobile = false, native = false, remember = true, tracks = [
 }
 
 describe('Subtitle off list option', () => {
+  it.each([false, true])('adjusts and resets progressive subtitle drift (mobile=%s)', mobile => {
+    mountMenu({ mobile });
+    fireEvent.click(screen.getByRole('tab', { name: 'Style & sync' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Speed subtitles up' }));
+    expect(screen.getByText('100.1%')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Slow subtitles down' }));
+    expect(screen.getByText('100.0%')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Speed subtitles up' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset subtitle speed' }));
+    expect(screen.getByText('100.0%')).toBeTruthy();
+  });
   it.each([false, true])('turns subtitles off from the track list and restores selection (mobile=%s)', mobile => {
     const { setPreference, nativeTrack } = mountMenu({ mobile });
     const choices = screen.getByRole('region', { name: 'Subtitle versions' });

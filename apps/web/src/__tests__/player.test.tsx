@@ -91,6 +91,41 @@ describe('PlayerPage regressions', () => {
     window.location.hash = '';
   });
 
+  it('falls back after a CineSrc timeout, tracks AniFlow progress, and stops automatic switching on failure', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
+      String(input).startsWith('/api/movie/550')
+        ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
+        : { segments: [] },
+    ));
+    const controls = makeControls();
+    vi.useFakeTimers();
+    const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={controls} />);
+    await act(async () => {});
+    expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
+    act(() => vi.advanceTimersByTime(19_999));
+    expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
+    await act(async () => vi.advanceTimersByTime(1));
+    const frame = container.querySelector('iframe')!;
+    expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
+    const message = (type: string, currentTime: number) => act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://api.aniflow.cc', source: frame.contentWindow,
+      data: { type: 'PLAYER_EVENT', data: { type, currentTime, duration: 8340, paused: type === 'pause' || type === 'ended' } },
+    })));
+    message('progress', 120);
+    act(() => vi.advanceTimersByTime(5000));
+    message('progress', 125);
+    expect(controls.recordProgress).toHaveBeenLastCalledWith('movie-550/cinesrc', expect.objectContaining({ provider: 'aniflow', time: 125, ranges: [[120, 125]] }));
+    // Skipping to the end never earns unwatched coverage.
+    message('seeked', 8339);
+    message('ended', 8340);
+    expect(controls.toggleWatched).not.toHaveBeenCalled();
+    message('error', 8340);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(screen.getAllByRole('button', { name: /Reload/ }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: /Switch to CineSrc|Try fallback source/ }).length).toBeGreaterThan(0);
+  });
+
   it('hides idle TV controls despite retained focus or hover and restores remote navigation', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => new Response(JSON.stringify(
       String(input).startsWith('/api/movie/550')
@@ -282,14 +317,13 @@ describe('PlayerPage regressions', () => {
     expect(screen.queryByRole('button', { name: /Provider video sources|Use CineSrc controls|Use EmnexAnime/ })).toBeNull();
     expect(container.querySelector('.af-embed-notice')).toBeNull();
     expect(new URL(container.querySelector('iframe')!.src).searchParams.get('controls')).toBe('false');
-    // Provider controls are a recovery option only after the primary stream reports failure.
+    // A primary stream failure switches to AniFlow at the current playback offset.
     await act(async () => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://cinesrc.st', source: iframe.contentWindow, data: { type: 'cinesrc:error', message: 'Source failed' },
     })));
-    const fallback = await screen.findAllByRole('button', { name: 'Try fallback controls' });
-    fireEvent.click(fallback[0]);
-    expect(new URL(container.querySelector('iframe')!.src).searchParams.get('controls')).toBe('true');
-    expect(new URL(container.querySelector('iframe')!.src).searchParams.get('t')).toBe('11');
+    await waitFor(() => expect(container.querySelector('iframe')?.src).toContain('https://api.aniflow.cc/embed/movie/550'));
+    expect(new URL(container.querySelector('iframe')!.src).searchParams.get('startAt')).toBe('11');
+    expect(container.querySelector('.af-embed-notice')?.getAttribute('data-mode')).toBe('external');
   });
 
   it('plays anime via EmnexAnime HLS video and falls back to CineSrc when EmnexAnime fails', async () => {
@@ -338,6 +372,11 @@ describe('PlayerPage regressions', () => {
       expect(screen.queryByRole('button', { name: /Use CineSrc|Use EmnexAnime/ })).toBeNull();
     });
     expect(container.querySelector('iframe')).toBeNull();
+    const nativeVideo = container.querySelector('video')!;
+    Object.defineProperty(nativeVideo, 'duration', { configurable: true, value: 1414 });
+    Object.defineProperty(nativeVideo, 'currentTime', { configurable: true, value: 1.5 });
+    fireEvent.timeUpdate(nativeVideo);
+    await waitFor(() => expect(container.querySelector('.af-player-caption')?.textContent).toBe('Hello'));
     unmount();
 
     // When EmnexAnime stream resolution fails, automatically falls back to CineSrc iframe
@@ -349,6 +388,10 @@ describe('PlayerPage regressions', () => {
       return node!;
     });
     expect(cineFrame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-presentation');
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://cinesrc.st', source: cineFrame.contentWindow, data: { type: 'cinesrc:error' },
+    })));
+    await waitFor(() => expect(fallbackContainer.querySelector('iframe')?.src).toContain('https://api.aniflow.cc/embed/ani/113415/1/sub'));
   });
 
   it('preserves the watch stage element across episode switches on the same TV show', async () => {

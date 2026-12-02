@@ -513,6 +513,8 @@ test('security hardening: redirect:error default, private IP/SSRF guards, byte l
   applySecurityHeaders({ setHeader: (k, v) => headers.set(k.toLowerCase(), v) });
   assert.equal(headers.get('x-frame-options'), 'DENY');
   assert.match(headers.get('content-security-policy'), /object-src 'none'/);
+  const frameSources = headers.get('content-security-policy').split(';').find(directive => directive.trim().startsWith('frame-src ')).trim().split(/\s+/).slice(1);
+  assert.deepEqual(frameSources, ['https://cinesrc.st', 'https://api.aniflow.cc', 'https://www.youtube-nocookie.com']);
   assert.ok(headers.get('permissions-policy'));
 });
 

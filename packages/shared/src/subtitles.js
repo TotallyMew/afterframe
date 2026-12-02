@@ -350,5 +350,5 @@ export async function loadSubtitle(track, signal) {
     if (end > start && text) cues.push({ start, end, text });
   }
   if (!cues.length) throw new Error('This subtitle file has no readable captions.');
-  return cues;
+  return cues.sort((a, b) => a.start - b.start || a.end - b.end);
 }
