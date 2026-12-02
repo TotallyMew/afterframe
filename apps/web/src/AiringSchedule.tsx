@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { CollectionTabs, PageHeading, SelectField } from './Catalogue';
-import { Artwork, Icon, Loading } from './components';
+import { Artwork, Icon } from './components';
 import { request, routeWithParams, webHref } from './catalog';
 import { currentLocationHref } from './router';
 import { airingCountdown, airingWeek, localDayKey, type AiringEntry } from './airing';
@@ -48,6 +48,21 @@ function ScheduleEntry({ entry, now, next, onOpen }: Readonly<{ entry: AiringEnt
     {href ? <a className="af-airing-entry" href={href} aria-haspopup="dialog" onClickCapture={open}>{content}</a>
       : <div className="af-airing-entry is-unavailable" title="This title has no match in the connected catalog.">{content}</div>}
   </li>;
+}
+
+function SchedulePlaceholders() {
+  return <ul aria-hidden="true" className="af-airing-placeholders">
+    {[0, 1, 2].map(index => <li key={index}>
+      <div className="af-airing-entry">
+        <span className="af-airing-art" />
+        <span className="af-airing-copy">
+          <span className="af-airing-placeholder-title" />
+          <span className="af-airing-placeholder-episode" />
+          <span className="af-airing-placeholder-status" />
+        </span>
+      </div>
+    </li>)}
+  </ul>;
 }
 
 export function AiringSchedulePage({ type, controls }: Readonly<{ type: 'anime' | 'tv'; controls?: LibraryControls }>) {
@@ -156,14 +171,14 @@ export function AiringSchedulePage({ type, controls }: Readonly<{ type: 'anime' 
     <section className="af-airing" aria-labelledby="airing-heading">
       <h2 id="airing-heading" className="sr-only">Weekly airing schedule</h2>
       <div className="af-results-bar">
+        {loading && <output className="af-meta af-results-count">Loading weekly schedule…</output>}
         {!loading && !error && <output className="af-meta af-results-count">{visible.length} {visible.length === 1 ? 'episode' : 'episodes'} this week</output>}
         <p className="af-meta af-airing-context">{type === 'tv' ? 'Weekly scripted series from US broadcasts & global streaming services' : 'Japanese weekly series'} · {timezone}</p>
       </div>
-      {loading && <Loading shape="rows" label="Loading weekly schedule…" />}
       {error && <p className="af-state" role="alert">{error} <button className="af-text-link" type="button" onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
-      {!loading && !error && <>
-        {visible.length === 0 ? <EmptyState icon="clock" title="No episodes this week" description={emptyMessage} actions={libraryOnly ? <button className="af-button af-primary" onClick={() => setLibraryOnly(false)}>Show all titles</button> : undefined} />
-          : <div className={`af-airing-board${mode === 'list' ? ' is-list' : ''}`} ref={board} role="region" aria-label="Seven-day airing schedule" tabIndex={0}>
+      {!error && <>
+        {!loading && visible.length === 0 ? <EmptyState icon="clock" title="No episodes this week" description={emptyMessage} actions={libraryOnly ? <button className="af-button af-primary" onClick={() => setLibraryOnly(false)}>Show all titles</button> : undefined} />
+          : <div className={`af-airing-board${mode === 'list' ? ' is-list' : ''}`} ref={board} role="region" aria-label="Seven-day airing schedule" aria-busy={loading} tabIndex={0}>
           {week.days.map(date => {
             const key = localDayKey(date);
             const isToday = key === today;
@@ -173,7 +188,7 @@ export function AiringSchedulePage({ type, controls }: Readonly<{ type: 'anime' 
             const marker = <li className="af-airing-now"><time dateTime={new Date(now).toISOString()}>Now · {clock.format(now)}</time></li>;
             return <section key={key} className="af-airing-day" data-today={isToday} aria-label={`${weekday.format(date)}, ${shortDate.format(date)}${isToday ? ', today' : ''}`}>
               <header><h3>{weekday.format(date)}{isToday && <span>Today</span>}</h3><time dateTime={key}>{shortDate.format(date)}</time></header>
-              {entries.length ? <ul>{entries.map((entry, index) => <Fragment key={entry.id}>
+              {loading ? <SchedulePlaceholders /> : entries.length ? <ul>{entries.map((entry, index) => <Fragment key={entry.id}>
                 {isToday && index === markerIndex && marker}
                 <ScheduleEntry entry={entry} now={now} next={entry.id === next} onOpen={(entry, anchor) => { invoker.current = anchor; setSelected(entry); }} />
               </Fragment>)}{isToday && markerIndex === entries.length && marker}</ul> : <p className="af-airing-empty">No episodes scheduled</p>}

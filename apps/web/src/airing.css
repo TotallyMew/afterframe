@@ -44,6 +44,14 @@
 .af-schedule-detail-copy img { width: 90px; height: auto; border-radius: var(--af-radius-art); }
 .af-airing-time { font-size: var(--af-type-caption); line-height: 1.5; color: var(--af-secondary-ink); overflow-wrap: anywhere; }
 .af-airing-empty { padding: 16px 12px; color: var(--af-secondary-ink); font-size: var(--af-type-caption); }
+.af-airing-placeholders .af-airing-copy { flex: 1; }
+.af-airing-placeholders .af-airing-copy > span { display: block; block-size: 1em; background: var(--af-raised); border-radius: var(--af-radius-sm); }
+.af-airing-placeholder-title { inline-size: 90%; min-block-size: 2.4em; }
+.af-airing-placeholder-episode { inline-size: 75%; }
+.af-airing-placeholder-status { inline-size: 55%; }
+.af-airing-board.is-list .af-airing-placeholder-title { min-block-size: 1em; }
+.af-airing-board.is-list .af-airing-placeholder-episode { inline-size: 7em; }
+.af-airing-board.is-list .af-airing-placeholder-status { inline-size: 4em; }
 @media (max-width: 45rem) {
   .af-airing-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .af-airing-week-field { grid-column: 1; grid-row: 1; }
@@ -56,6 +64,8 @@
   .af-airing-art { flex-basis: 40px; }
   .af-airing-copy strong { font-size: var(--af-type-supplemental); }
   .af-airing-board.is-list .af-airing-copy { grid-template-columns: minmax(0, 1fr); }
+  .af-airing-board.is-list .af-airing-placeholder-episode { inline-size: 75%; }
+  .af-airing-board.is-list .af-airing-placeholder-status { inline-size: 55%; }
 }
 @media (max-width: 380px) {
   .af-airing-controls > .af-airing-week-field { grid-column: 1 / -1; }

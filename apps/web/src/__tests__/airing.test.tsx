@@ -8,6 +8,27 @@ import type { LibraryControls } from '../library';
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Weekly airing schedule', () => {
+  it('keeps seven real day headers and matching entry placeholders in the selected loading layout', async () => {
+    let finish!: (response: Response) => void;
+    vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const { container } = render(<AiringSchedulePage type="tv" />);
+    const board = screen.getByRole('region', { name: 'Seven-day airing schedule' });
+    expect(board.getAttribute('aria-busy')).toBe('true');
+    expect(board.querySelectorAll('.af-airing-day')).toHaveLength(7);
+    expect(board.querySelectorAll('.af-airing-entry')).toHaveLength(21);
+    expect(board.querySelectorAll('.af-airing-placeholders[aria-hidden="true"]')).toHaveLength(7);
+    expect(container.querySelector('.af-placeholder-rows')).toBeNull();
+    const headers = [...board.querySelectorAll('h3')].map(node => node.textContent);
+    fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+    expect(board.classList.contains('is-list')).toBe(true);
+    finish(Response.json({ results: [{ id: 'one', title: 'Loaded show', episode: 1, airingAt: Date.now() / 1000, timeKnown: true, catalog: 'tv/123' }] }));
+    await screen.findByText('Loaded show');
+    expect(screen.getByRole('region', { name: 'Seven-day airing schedule' })).toBe(board);
+    expect(board.getAttribute('aria-busy')).toBe('false');
+    expect([...board.querySelectorAll('h3')].map(node => node.textContent)).toEqual(headers);
+    expect(board.querySelector('.af-airing-placeholders')).toBeNull();
+  });
+
   it('exposes schedule navigation beside Seasonal and All anime and on TV', () => {
     const { rerender } = render(<CollectionTabs type="anime" active="anime?view=schedule" />);
     expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual(['Seasonal', 'All anime', 'Weekly airing schedule']);
