@@ -173,38 +173,51 @@ export function SeriesPacingEstimator({
     { key: 4, label: '4 eps/day' },
   ];
 
+  const dailyMinutes = formatDurationCompact(Math.round(activeRate * minutesPerEp));
+  const rateLabel = selectedPace === 'personal' && personalPace
+    ? `your pace (${personalPace.epsPerDay} eps/day)`
+    : `${activeRate} ${activeRate === 1 ? 'ep' : 'eps'}/day`;
+
   return (
-    <section className="af-pacing-card" aria-label="Binge and pacing estimator">
+    <section className="af-pacing-card" aria-label="Time to finish estimator">
       <div className="af-pacing-summary">
         <span className="af-pacing-icon" aria-hidden="true"><Icon name="clock" size="sm" /></span>
         <div className="af-pacing-copy">
+          <div className="af-pacing-title-row">
+            <span className="af-pacing-label">Time to finish</span>
+            <span className="af-meta">{`~${estimate.formattedTime} total · ~${minutesPerEp} min/ep`}</span>
+          </div>
           <strong>
-            {remaining} {remaining === 1 ? 'episode' : 'episodes'} left · ~{estimate.formattedTime}
-          </strong>
-          <span className="af-meta">
+            {remaining} {remaining === 1 ? 'episode' : 'episodes'} left
+            {' · '}
             {estimate.daysNeeded === 1
               ? 'Finish today'
               : `Finish by ${estimate.finishDateLabel} (~${estimate.daysNeeded} days)`}
-            {` · ~${minutesPerEp} min/ep`}
+          </strong>
+          <span className="af-meta">
+            {`At ${rateLabel} (~${dailyMinutes}/day)`}
           </span>
         </div>
       </div>
-      <fieldset className="af-pacing-pills" aria-label="Choose daily episode pace">
-        {paceOptions.map(option => {
-          const active = selectedPace === option.key || (selectedPace === 'personal' && !personalPace && option.key === 2);
-          return (
-            <button
-              key={String(option.key)}
-              type="button"
-              className={`af-pacing-pill ${active ? 'is-active' : ''}`}
-              aria-pressed={active}
-              onClick={() => setSelectedPace(option.key)}
-            >
-              {option.label}
-            </button>
-          );
-        })}
-      </fieldset>
+      <div className="af-pacing-controls">
+        <span className="af-meta af-pacing-pace-label">Daily pace:</span>
+        <fieldset className="af-pacing-pills" aria-label="Choose daily episode pace">
+          {paceOptions.map(option => {
+            const active = selectedPace === option.key || (selectedPace === 'personal' && !personalPace && option.key === 2);
+            return (
+              <button
+                key={String(option.key)}
+                type="button"
+                className={`af-pacing-pill ${active ? 'is-active' : ''}`}
+                aria-pressed={active}
+                onClick={() => setSelectedPace(option.key)}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </fieldset>
+      </div>
     </section>
   );
 }
@@ -243,35 +256,47 @@ export function MangaPacingEstimator({
   });
   if (!estimate) return null;
 
+  const dailyMinutes = formatDurationCompact(Math.round(chaptersPerDay * minutesPerChapter));
+
   return (
-    <section className="af-pacing-card" aria-label="Reading pace estimator">
+    <section className="af-pacing-card" aria-label="Reading time estimator">
       <div className="af-pacing-summary">
         <span className="af-pacing-icon" aria-hidden="true"><Icon name="book" size="sm" /></span>
         <div className="af-pacing-copy">
+          <div className="af-pacing-title-row">
+            <span className="af-pacing-label">Time to finish</span>
+            <span className="af-meta">
+              {`~${estimate.formattedTime} total · ~${minutesPerChapter} min/ch${measured ? ' (your pace)' : ' est.'}`}
+            </span>
+          </div>
           <strong>
-            {remaining} {remaining === 1 ? 'chapter' : 'chapters'} left · ~{estimate.formattedTime}
-          </strong>
-          <span className="af-meta">
+            {remaining} {remaining === 1 ? 'chapter' : 'chapters'} left
+            {' · '}
             {estimate.daysNeeded === 1
               ? 'Finish today'
               : `Finish by ${estimate.finishDateLabel} (~${estimate.daysNeeded} days)`}
-            {` · ~${minutesPerChapter} min/ch${measured ? ' (your pace)' : ''}`}
+          </strong>
+          <span className="af-meta">
+            {`At ${chaptersPerDay} ch/day (~${dailyMinutes}/day)`}
           </span>
         </div>
       </div>
-      <fieldset className="af-pacing-pills" aria-label="Choose daily chapter pace">
-        {[3, 5, 10, 20].map(rate => (
-          <button
-            key={rate}
-            type="button"
-            className={`af-pacing-pill ${chaptersPerDay === rate ? 'is-active' : ''}`}
-            aria-pressed={chaptersPerDay === rate}
-            onClick={() => setChaptersPerDay(rate)}
-          >
-            {rate} ch/day
-          </button>
-        ))}
-      </fieldset>
+      <div className="af-pacing-controls">
+        <span className="af-meta af-pacing-pace-label">Daily pace:</span>
+        <fieldset className="af-pacing-pills" aria-label="Choose daily chapter pace">
+          {[3, 5, 10, 20].map(rate => (
+            <button
+              key={rate}
+              type="button"
+              className={`af-pacing-pill ${chaptersPerDay === rate ? 'is-active' : ''}`}
+              aria-pressed={chaptersPerDay === rate}
+              onClick={() => setChaptersPerDay(rate)}
+            >
+              {rate} ch/day
+            </button>
+          ))}
+        </fieldset>
+      </div>
     </section>
   );
 }

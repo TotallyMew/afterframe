@@ -2,13 +2,15 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AmbientScreensaver, describeFocusedElement, findSpatialTarget, pickScreensaverSlides, readCouchMode, writeCouchMode } from '../CouchMode';
 import type { Library, LibraryControls } from '../library';
-import { WatchPartyButton } from '../player/WatchParty';
+import { effectivePlaybackTime, WatchPartyButton } from '../player/WatchParty';
 import { RemoteCompanionPage } from '../RemoteCompanion';
 import { ToastProvider } from '../Toast';
+import { WatchPartyPage } from '../WatchPartyPage';
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   delete document.documentElement.dataset.couch;
   vi.restoreAllMocks();
 });
@@ -94,9 +96,29 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Watch Party/i }));
     expect(screen.getByText('Start a new Watch Party')).toBeTruthy();
     expect(screen.getByPlaceholderText('ABCDEF')).toBeTruthy();
+
+    // Wall-clock drift compensation when playing vs paused
+    expect(effectivePlaybackTime({
+      mediaPath: '/movie/2/watch',
+      title: 'Dune',
+      currentTime: 100,
+      paused: false,
+      playbackRate: 1.5,
+      actorId: 'a',
+      updatedAt: 10_000,
+    }, 20_000)).toBe(115);
+    expect(effectivePlaybackTime({
+      mediaPath: '/movie/2/watch',
+      title: 'Dune',
+      currentTime: 100,
+      paused: true,
+      playbackRate: 1.5,
+      actorId: 'a',
+      updatedAt: 10_000,
+    }, 20_000)).toBe(100);
   });
 
-  it('finds the closest spatial navigation target in Couch Mode (#39)', () => {
+  it('locks Left/Right spatial navigation to the same row in Couch Mode (#39)', () => {
     const a = document.createElement('button');
     const b = document.createElement('button');
     const c = document.createElement('button');
@@ -111,12 +133,20 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
     );
     expect(target).toBe(a);
 
+    // Must NOT jump diagonally down to another row when pressing right at end of a row
+    const noDiagonalJump = findSpatialTarget(
+      { left: 0, top: 0, width: 100, height: 50 },
+      [{ element: c, rect: { left: 140, top: 220, width: 100, height: 50 } }],
+      'right',
+    );
+    expect(noDiagonalJump).toBeNull();
+
     writeCouchMode(true);
     expect(readCouchMode()).toBe(true);
     expect(document.documentElement.dataset.couch).toBe('true');
   });
 
-  it('renders Phone Remote D-pad, live selected TV item, and tabs when paired (#58)', async () => {
+  it('renders Phone Remote screen picker, D-pad, live selected TV item, and tabs when paired (#58)', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(JSON.stringify({
         code: 'ABC234',
@@ -129,6 +159,10 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
           isPlaying: false,
           focusedLabel: 'Severance',
           focusedKind: 'Title',
+          screenItems: [
+            { label: 'Severance', kind: 'Title', href: '/tv/95396' },
+            { label: 'The Bear', kind: 'Title', href: '/tv/136315' },
+          ],
         },
       }), {
         status: 200,
@@ -137,7 +171,8 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
     );
     render(<RemoteCompanionPage initialCode="ABC234" controls={makeControls()} />);
     expect(await screen.findByText('ABC234')).toBeTruthy();
-    expect(await screen.findByText('Severance')).toBeTruthy();
+    expect(await screen.findByText('On this TV screen')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /The Bear/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'OK' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Send to TV' })).toBeTruthy();
 
@@ -146,6 +181,32 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
     card.innerHTML = '<a href="/tv/2"><strong>Severance</strong></a>';
     const link = card.querySelector('a')!;
     expect(describeFocusedElement(link)).toEqual({ label: 'Severance', kind: 'Title' });
+  });
+
+  it('creates a Watch Party lobby so host can browse Afterframe normally while friends wait', async () => {
+    const room = {
+      code: 'ROOM23',
+      hostId: 'h1',
+      hostOnly: false,
+      playback: { mediaPath: '', title: 'Choosing what to watch', browsing: '', currentTime: 0, paused: true, playbackRate: 1, actorId: 'h1', updatedAt: 1000 },
+      members: [{ id: 'h1', name: 'Viewer', isHost: true }],
+      messages: [],
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ code: 'ROOM23', memberId: 'h1', room }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    render(
+      <ToastProvider>
+        <WatchPartyPage controls={makeControls()} />
+      </ToastProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Create Watch Party' }));
+    expect(await screen.findByText('Ready when you are')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Browse Afterframe' })).toBeTruthy();
+    expect(screen.getByText('Lobby chat')).toBeTruthy();
   });
 
   it('selects curated favorites and Plan to Watch titles for the Ambient Screensaver (#59)', () => {

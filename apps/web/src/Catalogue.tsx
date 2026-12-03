@@ -68,7 +68,7 @@ export function RouteTabs({ tabs, active, label }: Readonly<{ tabs: readonly (re
 
 export function CollectionTabs({ type, active }: Readonly<{ type: 'anime' | 'tv'; active: string }>) {
   return <RouteTabs label={type === 'anime' ? 'Anime collection' : 'TV collection'} active={active} tabs={[
-    ...(type === 'anime' ? [['anime', 'Seasonal'], ['anime?view=all', 'All anime'], ['anime?view=lineup', 'Seasonal lineup']] as const : [['tv', 'All TV shows']] as const),
+    ...(type === 'anime' ? [['anime', 'Seasonal'], ['anime?view=all', 'All anime']] as const : [['tv', 'All TV shows']] as const),
     [`${type}?view=schedule`, 'Weekly airing schedule'],
   ]} />;
 }

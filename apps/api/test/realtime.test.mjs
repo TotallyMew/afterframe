@@ -26,6 +26,33 @@ test('Watch Party hub creates rooms, enforces hostOnly controls, and records cha
   assert.equal(hub.getParty(created.code)?.messages.length, 1);
 });
 
+test('Watch Party hub supports creating an empty lobby room, live browsing status, and syncing when host clicks play', () => {
+  const hub = createRealtimeHub();
+  const lobby = hub.createParty({ hostName: 'Alex' });
+  assert.equal(lobby.room.playback.mediaPath, '');
+  assert.equal(lobby.room.playback.title, 'Choosing what to watch');
+
+  const browsing = hub.updatePartyState(lobby.code, {
+    memberId: lobby.memberId,
+    browsing: 'Severance',
+  });
+  assert.equal(browsing.status, 200);
+  assert.equal(browsing.room.playback.browsing, 'Severance');
+  assert.equal(browsing.room.playback.mediaPath, '');
+
+  const picked = hub.updatePartyState(lobby.code, {
+    memberId: lobby.memberId,
+    mediaPath: '/tv/95396/s1e1',
+    title: 'Severance · S1 E1',
+    currentTime: 0,
+    paused: false,
+  });
+  assert.equal(picked.status, 200);
+  assert.equal(picked.room.playback.mediaPath, '/tv/95396/s1e1');
+  assert.equal(picked.room.playback.browsing, '');
+  assert.equal(picked.room.playback.title, 'Severance · S1 E1');
+});
+
 test('TV pairing hub creates codes, tracks now-playing with tvToken guard, and relays remote commands', () => {
   const hub = createRealtimeHub();
   const pair = hub.createPairSession();

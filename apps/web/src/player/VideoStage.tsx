@@ -930,20 +930,60 @@ export function VideoStage({
     }));
   }, [displayItem.key, displayItem.title, displayEpisode, position.paused]);
 
+  const ignorePartyBroadcastUntilRef = useRef(0);
+  const lastPartyStateRef = useRef<{ paused: boolean; time: number; rate: number; initialized: boolean }>({
+    paused: true,
+    time: 0,
+    rate: 1,
+    initialized: false,
+  });
+
+  useEffect(() => {
+    const prev = lastPartyStateRef.current;
+    const nowTime = Number.isFinite(position.currentTime) ? position.currentTime : 0;
+    const nowPaused = Boolean(position.paused);
+    const nowRate = Number.isFinite(speed) && speed > 0 ? speed : 1;
+
+    if (!prev.initialized) {
+      lastPartyStateRef.current = { paused: nowPaused, time: nowTime, rate: nowRate, initialized: true };
+      return;
+    }
+
+    const pausedChanged = nowPaused !== prev.paused;
+    const rateChanged = Math.abs(nowRate - prev.rate) > 0.01;
+    const jumped = Math.abs(nowTime - prev.time) >= 2.5;
+    lastPartyStateRef.current = { paused: nowPaused, time: nowTime, rate: nowRate, initialized: true };
+
+    if (Date.now() < ignorePartyBroadcastUntilRef.current) return;
+    if (!pausedChanged && !rateChanged && !jumped) return;
+
+    window.dispatchEvent(new CustomEvent('afterframe-local-playback', {
+      detail: {
+        currentTime: nowTime,
+        paused: nowPaused,
+        playbackRate: nowRate,
+      },
+    }));
+  }, [position.paused, position.currentTime, speed]);
+
   useEffect(() => {
     const onPartySync = (event: Event) => {
       const detail = (event as CustomEvent<{ currentTime?: number; paused?: boolean; playbackRate?: number }>).detail;
       if (!detail) return;
+      ignorePartyBroadcastUntilRef.current = Date.now() + 1800;
       if (typeof detail.currentTime === 'number' && Number.isFinite(detail.currentTime)) {
         if (Math.abs(positionRef.current.currentTime - detail.currentTime) > 1.5) {
+          lastPartyStateRef.current.time = detail.currentTime;
           sendCommand('seek', detail.currentTime);
         }
       }
       if (typeof detail.playbackRate === 'number' && Number.isFinite(detail.playbackRate) && detail.playbackRate > 0) {
+        lastPartyStateRef.current.rate = detail.playbackRate;
         setSpeed(detail.playbackRate);
         sendCommand('setPlaybackRate', detail.playbackRate);
       }
       if (typeof detail.paused === 'boolean') {
+        lastPartyStateRef.current.paused = detail.paused;
         sendCommand(detail.paused ? 'pause' : 'play');
       }
     };

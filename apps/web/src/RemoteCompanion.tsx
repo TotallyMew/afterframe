@@ -4,6 +4,12 @@ import { PageHeading } from './Catalogue';
 import { Artwork, Icon } from './components';
 import { resumeEntries, type LibraryControls, type SavedTitle } from './library';
 
+interface ScreenItem {
+  label: string;
+  kind: string;
+  href: string;
+}
+
 interface NowPlayingState {
   path: string;
   title: string;
@@ -12,6 +18,7 @@ interface NowPlayingState {
   isPlaying?: boolean;
   focusedLabel?: string;
   focusedKind?: string;
+  screenItems?: ScreenItem[];
 }
 
 interface PairInfo {
@@ -165,7 +172,33 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
 
   const now = pairInfo?.nowPlaying;
   const isPlaying = Boolean(now?.isPlaying);
+  const screenItems = now?.screenItems ?? [];
   const activeNote = now?.mediaKey ? controls.library.notes?.[now.mediaKey] : undefined;
+
+  const screenPickerDeck = screenItems.length > 0 ? (
+    <section className="af-remote-panel" aria-label="On this TV screen">
+      <div className="af-remote-panel-head">
+        <span>On this TV screen</span>
+        <span className="af-meta">Tap to open</span>
+      </div>
+      <div className="af-remote-screen-items">
+        {screenItems.map(item => {
+          const isCurrent = Boolean(now?.focusedLabel && now.focusedLabel === item.label);
+          return (
+            <button
+              key={`${item.href}-${item.label}`}
+              type="button"
+              className={`af-remote-screen-item ${isCurrent ? 'is-selected' : ''}`}
+              onClick={() => void sendCmd('navigate', { href: item.href }, `Opening ${item.label}`)}
+            >
+              <span className="af-remote-screen-item-label">{item.label}</span>
+              <span className="af-meta">{item.kind}</span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  ) : null;
 
   const playbackDeck = (
     <section className="af-remote-panel" aria-label="Playback controls">
@@ -320,6 +353,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
                 </>
               ) : (
                 <>
+                  {screenPickerDeck}
                   {dpadDeck}
                   {playbackDeck}
                 </>

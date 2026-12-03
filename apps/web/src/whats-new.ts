@@ -27,8 +27,10 @@ export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
       {
         id: 'watch-party',
         tag: 'Player',
-        title: 'Watch Party synced rooms',
-        summary: 'Create a 6-character room inside the video player to watch in sync with friends on your server, with host-only controls, live chat, and quick reactions.',
+        title: 'Watch Party rooms & synced lobby',
+        summary: 'Create a 6-character Watch Party room first, invite friends to the lobby, pick any movie or episode together, and stay automatically synced with live side-panel chat and reactions.',
+        href: 'party',
+        actionLabel: 'Open Watch Party',
       },
       {
         id: 'couch-remote-screensaver',
@@ -65,10 +67,10 @@ export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
       {
         id: 'universe-handoff-lineup',
         tag: 'Discovery',
-        title: 'Collections, Anime → Manga Handoff, Episode Ratings & Seasonal Lineup',
-        summary: 'Track movie collections and franchise watch orders, jump straight from finished anime to the source manga, rate individual episodes on the heatmap, seed focused For You shelves from folders, and track your Seasonal Anime Lineup.',
-        href: 'anime?view=lineup',
-        actionLabel: 'Open Seasonal Lineup',
+        title: 'Collections, Anime → Manga Handoff, Episode Ratings & Seasonal Tracking',
+        summary: 'Track movie collections and franchise watch orders, jump straight from finished anime to the source manga, rate individual episodes on the heatmap, seed focused For You shelves from folders, and filter Seasonal Anime by what is in your library.',
+        href: 'anime',
+        actionLabel: 'Open Seasonal Anime',
       },
       {
         id: 'pick-pacing-cast-reading',

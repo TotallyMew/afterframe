@@ -6,7 +6,8 @@ import { navigate, normalizeTitles, post, readBrowseCache, request, routeWithPar
 import { currentLocationHref } from './router';
 import { CollectionTabs, InputField, PageHeading, ResultsSummary, SelectField } from './Catalogue';
 import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Shelf } from './components';
-import { guestRecommendations, type LibraryControls, type SavedTitle } from './library';
+import { effectiveWatchStatus, guestRecommendations, savedRating, type LibraryControls, type SavedTitle } from './library';
+import { computeSeasonalLineupStats } from './SeasonalLineup';
 import { AfSelect, FilterPopover, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
 
 const seasons = [['WINTER', 'Winter'], ['SPRING', 'Spring'], ['SUMMER', 'Summer'], ['FALL', 'Fall']] as const;
@@ -148,10 +149,11 @@ function loadMoreAnimeLabel(error: string, loading: boolean): string {
   return loading ? 'Loading more…' : 'Load more anime';
 }
 
-export function AnimePage({ query, controls }: Readonly<{ query: string; controls: LibraryControls }>) {
+export function AnimePage({ query, controls, initialLibraryOnly = false }: Readonly<{ query: string; controls: LibraryControls; initialLibraryOnly?: boolean }>) {
   const params = new URLSearchParams(query);
   const date = new Date();
-  if (!query) {
+  if (!query || (params.size === 1 && params.get('view') === 'lineup')) {
+    params.delete('view');
     params.set('season', seasons[Math.floor(date.getMonth() / 3)][0]);
     params.set('year', String(date.getFullYear()));
   }
@@ -167,6 +169,7 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
   const [retry, setRetry] = useState(0);
   const [rangeError, setRangeError] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
+  const [libraryOnly, setLibraryOnly] = useState(initialLibraryOnly);
   const compact = useMediaQuery(COMPACT_BROWSE_QUERY);
   const [filtersOpen, setFiltersOpen] = useState(false);
 
@@ -264,6 +267,37 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
         <button className={`af-button af-primary${compact ? ' af-sheet-submit' : ''}`} type="submit">Apply filters</button>
       </form>;
 
+  const trackedMap = useMemo(() => {
+    const matched: { title: Title; status: ReturnType<typeof effectiveWatchStatus>; score: number }[] = [];
+    const ids = new Set<number>();
+    if (!isSeasonal) return { ids, stats: computeSeasonalLineupStats([]) };
+    for (const entry of entries) {
+      const title = animeToSavedTitle(entry);
+      if (!title) continue;
+      const saved = controls.library.saved[title.key];
+      if (!saved) continue;
+      ids.add(entry.id);
+      matched.push({
+        title,
+        status: effectiveWatchStatus(saved, controls.library),
+        score: savedRating(controls.library.ratings[title.key]),
+      });
+    }
+    return { ids, stats: computeSeasonalLineupStats(matched) };
+  }, [entries, isSeasonal, controls.library]);
+
+  const visibleEntries = isSeasonal && libraryOnly
+    ? entries.filter(entry => trackedMap.ids.has(entry.id))
+    : entries;
+
+  const seasonalSummaryParts = [
+    trackedMap.stats.watching > 0 ? `${trackedMap.stats.watching} watching` : '',
+    trackedMap.stats.completed > 0 ? `${trackedMap.stats.completed} completed` : '',
+    trackedMap.stats.planned > 0 ? `${trackedMap.stats.planned} planned` : '',
+    trackedMap.stats.droppedOrHold > 0 ? `${trackedMap.stats.droppedOrHold} on hold/dropped` : '',
+    trackedMap.stats.meanScore != null ? `Avg ${trackedMap.stats.meanScore}/10` : '',
+  ].filter(Boolean);
+
   return <div className="af-wrap af-directory">
     <PageHeading title="Anime" />
     <div className="af-catalog-tools">
@@ -271,7 +305,7 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
       {compact ? <div className="af-mobile-browse-bar"><MobileFilterSheet open={filtersOpen} onOpenChange={setFiltersOpen}
         activeCount={['season', 'year', 'format', 'status', 'audio', 'genre', 'theme', 'min', 'max', 'sort'].filter(key => params.has(key)).length}>{filterForm}</MobileFilterSheet></div> : filterForm}
     </div>
-    <ResultsSummary count={!loading || entries.length ? entries.length : null} loading={loading && page === 1 && !entries.length} route="anime" filters={params} clear={webHref('anime?view=all')} labels={{
+    <ResultsSummary count={!loading || visibleEntries.length ? visibleEntries.length : null} loading={loading && page === 1 && !entries.length} route="anime" filters={params} clear={webHref('anime?view=all')} labels={{
       season: value => seasons.find(([key]) => key === value)?.[1] ?? '',
       year: value => value,
       format: value => formats.find(([key]) => key === value)?.[1] ?? '',
@@ -282,16 +316,43 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
       max: value => `At most ${value} episodes`,
       sort: value => value === 'POPULARITY_DESC' ? '' : sorts.find(([key]) => key === value)?.[1] ?? '',
     }} />
-    {entries.length > 0 && (
+    {isSeasonal && entries.length > 0 && (
+      <div className="af-anime-library-strip">
+        <button
+          type="button"
+          className={`af-pacing-pill ${libraryOnly ? 'is-active' : ''}`}
+          aria-pressed={libraryOnly}
+          onClick={() => setLibraryOnly(v => !v)}
+        >
+          {`In my library (${trackedMap.stats.totalTracked})`}
+        </button>
+        {seasonalSummaryParts.length > 0 && (
+          <span className="af-meta">{seasonalSummaryParts.join(' · ')}</span>
+        )}
+      </div>
+    )}
+    {visibleEntries.length > 0 && (
       <div className="af-poster-grid">
-        {entries.map((entry, index) => (
+        {visibleEntries.map((entry, index) => (
           <AnimeEntryCard key={entry.id} entry={entry} index={index} isSeasonal={isSeasonal} controls={controls} />
         ))}
       </div>
     )}
     {loading && page === 1 && <Loading label="Loading anime…" />}
     {error && page === 1 && <CatalogProblem error={error} retry={() => { setError(''); setLoading(true); setRetry(value => value + 1); }} />}
-    {!loading && !error && !entries.length && <EmptyState compact icon="search" title="No matching anime" description="No anime match these filters." actions={<a className="af-button af-secondary" href={webHref('anime?view=all')}>Clear filters</a>} />}
+    {!loading && !error && !visibleEntries.length && (
+      libraryOnly && entries.length > 0 ? (
+        <EmptyState
+          compact
+          icon="bookmark"
+          title="None saved from this season yet"
+          description="Save any seasonal anime to track it here."
+          actions={<button type="button" className="af-button af-secondary" onClick={() => setLibraryOnly(false)}>Show all seasonal</button>}
+        />
+      ) : (
+        <EmptyState compact icon="search" title="No matching anime" description="No anime match these filters." actions={<a className="af-button af-secondary" href={webHref('anime?view=all')}>Clear filters</a>} />
+      )
+    )}
     {page > 1 && <output className="af-meta">{loading ? 'Loading more anime…' : error || `${entries.length} anime shown`}</output>}
     {(nextPage || (page > 1 && (loading || error))) && <div className="af-pagination">
       <button type="button" className="af-button af-secondary" aria-disabled={loading} onClick={() => {

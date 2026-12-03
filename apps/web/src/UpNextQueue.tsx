@@ -128,6 +128,9 @@ export function buildUpNextQueue(library: Library): UpNextItem[] {
 
   return items.sort((a, b) => {
     if (a.freshRelease !== b.freshRelease) return a.freshRelease ? -1 : 1;
+    const aActive = Boolean(a.dismissProgress || a.dismissReadingKey);
+    const bActive = Boolean(b.dismissProgress || b.dismissReadingKey);
+    if (aActive !== bActive) return aActive ? -1 : 1;
     return b.updated - a.updated;
   });
 }
@@ -141,28 +144,34 @@ export function UpNextQueue({ controls }: Readonly<{ controls: LibraryControls }
 
   const watchCount = queue.filter(item => item.kind === 'watch').length;
   const readCount = queue.filter(item => item.kind === 'read').length;
+  const heading = watchCount > 0 && readCount > 0
+    ? 'Continue Watching & Reading'
+    : (readCount > 0 ? 'Continue Reading' : 'Continue Watching');
   const visible = (filter === 'all' ? queue : queue.filter(item => item.kind === filter)).slice(0, 12);
 
   return (
-    <section className="af-section af-up-next-section" aria-labelledby="up-next-heading">
+    <section className="af-section af-up-next-section" aria-labelledby="continue-watching-heading">
       <header className="af-section-head">
         <div>
-          <h2 id="up-next-heading">Up Next</h2>
-          <p className="af-meta">Your unified daily queue across episodes and manga chapters</p>
+          <h2 id="continue-watching-heading">{heading}</h2>
+          <p className="af-meta">Pick up where you left off</p>
         </div>
-        {watchCount > 0 && readCount > 0 && (
-          <fieldset className="af-filters" aria-label="Filter Up Next queue">
-            <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
-              All ({queue.length})
-            </button>
-            <button type="button" aria-pressed={filter === 'watch'} onClick={() => setFilter('watch')}>
-              Watch ({watchCount})
-            </button>
-            <button type="button" aria-pressed={filter === 'read'} onClick={() => setFilter('read')}>
-              Read ({readCount})
-            </button>
-          </fieldset>
-        )}
+        <div className="af-up-next-head-actions">
+          {watchCount > 0 && readCount > 0 && (
+            <fieldset className="af-filters" aria-label="Filter continue queue">
+              <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
+                All ({queue.length})
+              </button>
+              <button type="button" aria-pressed={filter === 'watch'} onClick={() => setFilter('watch')}>
+                Watch ({watchCount})
+              </button>
+              <button type="button" aria-pressed={filter === 'read'} onClick={() => setFilter('read')}>
+                Read ({readCount})
+              </button>
+            </fieldset>
+          )}
+          <a className="af-text-link" href={webHref('history')}>Watch history</a>
+        </div>
       </header>
 
       <div className="af-up-next-rail">

@@ -1,5 +1,5 @@
 const legacyHashPattern = /^#\/?(.*)$/;
-const safeBackPattern = /^\/?(?:home|movies|movie|tv|new|anime|comics|comic|manga|edition|search|watchlist|watched|insights|ratings|reading|history|notifications|recommendations|whats-new|person|studio|seasonal|couch|remote)(?:[?/=]|$)/i;
+const safeBackPattern = /^\/?(?:home|movies|movie|tv|new|anime|comics|comic|manga|edition|search|watchlist|watched|insights|ratings|reading|history|notifications|recommendations|whats-new|person|studio|seasonal|couch|remote|party)(?:[?/=]|$)/i;
 const nonSpaPrefixes = ['/api/', '/art/', '/assets/', '/icons/', '/stream/', '/comic-cover/', '/comic-page/'];
 const nonSpaExact = new Set(['/manifest.webmanifest', '/sw.js']);
 

@@ -67,7 +67,7 @@ export function createRealtimeHub() {
     };
   }
 
-  function createParty({ hostName = 'Host', mediaPath = '/', title = 'Watch Party', currentTime = 0, paused = true, playbackRate = 1, hostOnly = false }) {
+  function createParty({ hostName = 'Host', mediaPath = '', title = '', currentTime = 0, paused = true, playbackRate = 1, hostOnly = false }) {
     prune();
     if (parties.size >= MAX_ROOMS) {
       const oldest = parties.keys().next().value;
@@ -78,13 +78,15 @@ export function createRealtimeHub() {
     const hostId = generateToken();
     const now = Date.now();
     const cleanName = cleanText(hostName, 32, 'Host');
+    const cleanPath = typeof mediaPath === 'string' && mediaPath.startsWith('/') ? mediaPath.slice(0, 240) : '';
     const room = {
       code,
       hostId,
       hostOnly: Boolean(hostOnly),
       playback: {
-        mediaPath: String(mediaPath || '/').slice(0, 240),
-        title: cleanText(title, 200, 'Watch Party'),
+        mediaPath: cleanPath,
+        title: cleanText(title, 200, cleanPath ? 'Watch Party' : 'Choosing what to watch'),
+        browsing: '',
         currentTime: Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0,
         paused: Boolean(paused),
         playbackRate: Number.isFinite(playbackRate) && playbackRate > 0 && playbackRate <= 4 ? playbackRate : 1,
@@ -150,9 +152,32 @@ export function createRealtimeHub() {
     if (typeof body.hostOnly === 'boolean' && actorId === room.hostId) {
       room.hostOnly = body.hostOnly;
     }
+
+    // Lightweight host browsing status update while browsing Afterframe before picking a video
+    const isBrowsingOnly = typeof body.browsing === 'string'
+      && body.mediaPath === undefined
+      && body.currentTime === undefined
+      && body.paused === undefined
+      && body.playbackRate === undefined
+      && body.hostOnly === undefined;
+    if (isBrowsingOnly) {
+      room.playback = {
+        ...room.playback,
+        browsing: cleanText(body.browsing, 120, ''),
+        updatedAt: now,
+      };
+      room.updatedAt = now;
+      broadcast(room.clients, 'browsing', { browsing: room.playback.browsing, actorId });
+      return { status: 200, room: partySnapshot(room) };
+    }
+
+    const nextMediaPath = typeof body.mediaPath === 'string' && (body.mediaPath === '' || body.mediaPath.startsWith('/'))
+      ? body.mediaPath.slice(0, 240)
+      : room.playback.mediaPath;
     room.playback = {
-      mediaPath: typeof body.mediaPath === 'string' && body.mediaPath.startsWith('/') ? body.mediaPath.slice(0, 240) : room.playback.mediaPath,
+      mediaPath: nextMediaPath,
       title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 200) : room.playback.title,
+      browsing: nextMediaPath ? '' : (typeof body.browsing === 'string' ? cleanText(body.browsing, 120, '') : room.playback.browsing),
       currentTime: Number.isFinite(body.currentTime) && body.currentTime >= 0 ? body.currentTime : room.playback.currentTime,
       paused: typeof body.paused === 'boolean' ? body.paused : room.playback.paused,
       playbackRate: Number.isFinite(body.playbackRate) && body.playbackRate > 0 && body.playbackRate <= 4 ? body.playbackRate : room.playback.playbackRate,
@@ -234,6 +259,7 @@ export function createRealtimeHub() {
         isPlaying: false,
         focusedLabel: '',
         focusedKind: '',
+        screenItems: [],
       },
       clients: new Set(),
       updatedAt: now,
@@ -259,6 +285,17 @@ export function createRealtimeHub() {
     const session = CODE_PATTERN.test(normalized) ? pairs.get(normalized) : null;
     if (!session) return null;
     if (typeof body?.tvToken !== 'string' || body.tvToken !== session.tvToken) return { forbidden: true };
+    const rawScreenItems = Array.isArray(body.screenItems) ? body.screenItems : null;
+    const screenItems = rawScreenItems
+      ? rawScreenItems
+        .filter(item => item && typeof item.label === 'string' && typeof item.href === 'string' && item.href.startsWith('/'))
+        .slice(0, 12)
+        .map(item => ({
+          label: cleanText(item.label, 80, 'Item'),
+          kind: cleanText(item.kind, 24, 'Title'),
+          href: item.href.slice(0, 240),
+        }))
+      : session.nowPlaying.screenItems;
     session.nowPlaying = {
       path: typeof body.path === 'string' && body.path.startsWith('/') ? body.path.slice(0, 240) : session.nowPlaying.path,
       title: typeof body.title === 'string' ? cleanText(body.title, 200, session.nowPlaying.title) : session.nowPlaying.title,
@@ -267,6 +304,7 @@ export function createRealtimeHub() {
       isPlaying: typeof body.isPlaying === 'boolean' ? body.isPlaying : session.nowPlaying.isPlaying,
       focusedLabel: typeof body.focusedLabel === 'string' ? cleanText(body.focusedLabel, 140, '') : session.nowPlaying.focusedLabel,
       focusedKind: typeof body.focusedKind === 'string' ? cleanText(body.focusedKind, 40, '') : session.nowPlaying.focusedKind,
+      screenItems,
     };
     session.updatedAt = Date.now();
     broadcast(session.clients, 'state', {

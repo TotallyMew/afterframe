@@ -133,7 +133,7 @@ describe('Phase 4 features (#13, #18, #30, #53)', () => {
         <UpNextQueue controls={makeControls()} />
       </ToastProvider>,
     );
-    expect(screen.getByRole('heading', { name: 'Up Next' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Continue Watching & Reading' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Watch \(1\)/i }));
     expect(screen.getByText('Severance')).toBeTruthy();
     expect(screen.queryByText('Chainsaw Man')).toBeNull();

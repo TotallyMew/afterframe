@@ -31,9 +31,9 @@ export function Footer({
         <a className="af-text-link" href={webHref('anime')}>Anime</a>
         <a className="af-text-link" href={webHref('comics')}>Manga</a>
         <a className="af-text-link" href={webHref('new')}>New &amp; Upcoming</a>
-        <a className="af-text-link" href={webHref('anime?view=lineup')}>Seasonal lineup</a>
         <a className="af-text-link" href={webHref('watchlist')}>Library</a>
         <a className="af-text-link" href={webHref('insights')}>Insights</a>
+        <a className="af-text-link" href={webHref('party')}>Watch Party</a>
         <a className="af-text-link" href={webHref('couch')}>TV &amp; Couch Mode</a>
         <a className="af-text-link" href={webHref('remote')}>Phone Remote</a>
         {onOpenWhatsNew ? (

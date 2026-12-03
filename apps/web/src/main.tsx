@@ -22,8 +22,8 @@ const WhatsNewDialog = lazy(() => import('./WhatsNew').then(m => ({ default: m.W
 const WhatsNewPage = lazy(() => import('./WhatsNew').then(m => ({ default: m.WhatsNewPage })));
 const PersonPage = lazy(() => import('./PersonStudioPage').then(m => ({ default: m.PersonPage })));
 const StudioPage = lazy(() => import('./PersonStudioPage').then(m => ({ default: m.StudioPage })));
-const SeasonalLineupPage = lazy(() => import('./SeasonalLineup').then(m => ({ default: m.SeasonalLineupPage })));
 const RemoteCompanionPage = lazy(() => import('./RemoteCompanion').then(m => ({ default: m.RemoteCompanionPage })));
+import { WatchPartyGlobalHost, WatchPartyPage } from './WatchPartyPage';
 
 const Home = lazy(() => import('./Home').then(m => ({ default: m.Home })));
 const DetailsPage = lazy(() => import('./Details').then(m => ({ default: m.DetailsPage })));
@@ -228,7 +228,7 @@ function resolveRoutePageContent(
     return { page: <AiringSchedulePage key={path} type={path} controls={controls} />, fallbackShape: 'rows' };
   }
   if ((path === 'anime' && new URLSearchParams(query).get('view') === 'lineup') || path === 'seasonal') {
-    return { page: <SeasonalLineupPage controls={controls} />, fallbackShape: 'rows' };
+    return { page: <AnimePage key={route} query="" controls={controls} initialLibraryOnly />, fallbackShape: 'posters' };
   }
   if (matches.catalogue) return { page: <Catalogue key={route} route={route} controls={controls} />, fallbackShape: 'posters' };
   if (path === 'anime') return { page: <AnimePage key={route} query={query} controls={controls} />, fallbackShape: 'posters' };
@@ -240,6 +240,8 @@ function resolveRoutePageContent(
   if (path === 'couch') return { page: <CouchModePage controls={controls} />, fallbackShape: 'rows' };
   const remoteMatch = /^remote(?:\/([A-Za-z0-9]{6}))?$/.exec(path);
   if (remoteMatch) return { page: <RemoteCompanionPage initialCode={remoteMatch[1] || ''} controls={controls} />, fallbackShape: 'rows' };
+  const partyMatch = /^party(?:\/([A-Za-z0-9]{6}))?$/.exec(path);
+  if (partyMatch) return { page: <WatchPartyPage initialCode={partyMatch[1] || ''} controls={controls} />, fallbackShape: 'rows' };
   const personMatch = personRoutePattern.exec(path);
   if (personMatch) return { page: <PersonPage key={path} id={Number(personMatch[1])} controls={controls} />, fallbackShape: 'hero' };
   const studioMatch = studioRoutePattern.exec(path);
@@ -346,6 +348,7 @@ function AppShell() {
   >
     <a href="#main" className="af-skip" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
     {!isReader && <Header controls={controls} route={route} />}
+    {!isReader && <WatchPartyGlobalHost isPlayer={isPlayer} isPartyPage={path === 'party' || path.startsWith('party/')} />}
     {controls.error && <div className="af-notice" role="alert">{controls.error} {controls.state === 'expired' ? <AccountButton className="af-text-link">Sign in</AccountButton> : <button className="af-text-link" type="button" onClick={() => void controls.refresh()}>Retry connection</button>}</div>}
     {(controls.recoverable.length > 0 || controls.recoveryStatus || controls.recoveryError) &&
       <section className="af-wrap af-recovery" aria-label="Library changes to recover">

@@ -110,6 +110,27 @@
   padding: 1px 4px;
 }
 
+.af-watch-layout {
+  max-width: var(--watch-width);
+  margin-inline: auto;
+}
+.af-watch-layout.has-party-panel {
+  max-width: min(1680px, 100%);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--af-space-4);
+  align-items: start;
+}
+@media (min-width: 1040px) {
+  .af-watch-layout.has-party-panel {
+    grid-template-columns: minmax(0, 1fr) 21.5rem;
+  }
+}
+.af-watch-layout.has-party-panel .af-watch-stage {
+  max-width: none;
+  margin-inline: 0;
+}
+
 .af-watch-stage {
   max-width: var(--watch-width);
   margin-inline: auto;

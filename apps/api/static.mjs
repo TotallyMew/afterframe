@@ -21,7 +21,7 @@ const mime = {
 const spaTopSections = new Set([
   'home', 'main', 'movies', 'tv', 'new', 'anime', 'comics', 'manga',
   'recommendations', 'search', 'watchlist', 'watched', 'insights', 'ratings',
-  'reading', 'history', 'notifications', 'whats-new', 'seasonal', 'couch', 'remote',
+  'reading', 'history', 'notifications', 'whats-new', 'seasonal', 'couch', 'remote', 'party',
 ]);
 const spaTitleRoute = /^\/(?:movie|tv)\/[1-9]\d{0,9}(?:\/(?:watch|s\d{1,4}e[1-9]\d{0,3}))?$/i;
 const spaComicRoute = /^\/comic\/[\w-]+(?:\/read\/[\w.-]+)?$/i;
@@ -33,7 +33,8 @@ function isSpaRoute(pathname) {
   const trimmed = pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
   if (trimmed.startsWith('/') && spaTopSections.has(trimmed.slice(1).toLowerCase())) return true;
   return spaTitleRoute.test(trimmed) || spaComicRoute.test(trimmed) || spaEditionRoute.test(trimmed)
-    || /^\/(?:person|studio)\/[1-9]\d{0,9}$/i.test(trimmed) || /^\/remote\/[A-Z0-9]{6}$/i.test(trimmed);
+    || /^\/(?:person|studio)\/[1-9]\d{0,9}$/i.test(trimmed)
+    || /^\/(?:remote|party)\/[A-Z0-9]{6}$/i.test(trimmed);
 }
 
 function buildTarget(directory, path, builtFile, statusCode) {

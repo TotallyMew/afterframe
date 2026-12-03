@@ -236,12 +236,11 @@ export function Shelf({ title, children, href, hrefLabel = 'View all', actions, 
 
 const pages = [
   ['Movies', 'movies'], ['TV Shows', 'tv'], ['Anime', 'anime'],
-  ['Manga', 'comics'], ['For You', 'recommendations'],
+  ['Manga', 'comics'], ['For You', 'recommendations'], ['Watch Party', 'party'],
 ];
 
 const moreDestinations = [
   { href: 'new', title: 'New & Upcoming', subtitle: 'Recent and upcoming premieres', icon: 'clock' as IconName },
-  { href: 'anime?view=lineup', title: 'Seasonal lineup', subtitle: 'Track this season’s anime', icon: 'bookmark' as IconName },
   { href: 'insights', title: 'Library insights', subtitle: 'Charts and Year in Review', icon: 'list' as IconName },
   { href: 'couch', title: 'TV & Couch Mode', subtitle: 'Living-room controls and screensaver', icon: 'film' as IconName },
   { href: 'remote', title: 'Phone Remote', subtitle: 'Pair your phone as a TV remote', icon: 'play' as IconName },
@@ -385,9 +384,9 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
   const needle = trimmed.toLowerCase();
 
   const quickCommands: Extract<SearchEntry, { kind: 'command' }>[] = [
+    { kind: 'command', key: 'cmd-party', title: 'Watch Party', subtitle: 'Create or join a room, then pick what to watch together', icon: 'user', run: () => { navigate('party'); close(); } },
     { kind: 'command', key: 'cmd-watchlist', title: 'Library', subtitle: 'Collection, folders, smart folders, and Pick for Me', icon: 'bookmark', run: () => { navigate('watchlist'); close(); } },
     { kind: 'command', key: 'cmd-insights', title: 'Library insights', subtitle: 'Rating charts, activity, and Year in Review', icon: 'list', run: () => { navigate('insights'); close(); } },
-    { kind: 'command', key: 'cmd-lineup', title: 'Seasonal lineup', subtitle: 'Track anime you pick up, finish, or drop each season', icon: 'clock', run: () => { navigate('anime?view=lineup'); close(); } },
     { kind: 'command', key: 'cmd-releases', title: 'New & Upcoming', subtitle: 'Recent and upcoming movie, TV, and anime premieres', icon: 'clock', run: () => { navigate('new'); close(); } },
     { kind: 'command', key: 'cmd-couch', title: 'TV & Couch Mode', subtitle: '10-foot living-room navigation, gamepad, and screensaver', icon: 'film', run: () => { navigate('couch'); close(); } },
     { kind: 'command', key: 'cmd-remote', title: 'Phone Remote', subtitle: 'Pair your phone to control Afterframe on a TV', icon: 'play', run: () => { navigate('remote'); close(); } },
@@ -759,7 +758,8 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
     if (titleSection) return link === titleSection;
     return (link === 'movies' && path.startsWith('movie/'))
       || (link === 'tv' && path.startsWith('tv/'))
-      || (link === 'comics' && (path === 'manga' || path.startsWith('comic/')));
+      || (link === 'comics' && (path === 'manga' || path.startsWith('comic/')))
+      || (link === 'party' && path.startsWith('party/'));
   };
   const activeNavKey = route === 'home' ? 'home' : (pages.find(([, link]) => isNavCurrent(link))?.[1] ?? '');
 

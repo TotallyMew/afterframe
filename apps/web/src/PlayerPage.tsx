@@ -18,7 +18,7 @@ import { MOBILE_PLAYER_QUERY, PlayerPortal, PlayerPortalContext, usePlayerFullsc
 import { archiveMap, archiveToTitle } from './player/route';
 import { cineSrcOrigin, type ActiveMedia, type AnimeProvider, type PlayerRoute } from './player/types';
 import { VideoStage } from './player/VideoStage';
-import { WatchPartyButton } from './player/WatchParty';
+import { WatchPartyPanel, WatchPartyTrigger, useWatchParty } from './player/WatchParty';
 import { AfSelect, useMediaQuery } from './UiControls';
 import { useFillerGuide, withFillerEpisodes } from './filler';
 import './player.css';
@@ -1117,6 +1117,15 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
   useDrawerAccessibility(episodesOpen, drawerCloseRef, drawerReturnFocusRef, closeEpisodesDrawer);
 
   const historyDurations = useMemo(() => computeHistoryDurations(controls.library.history), [controls.library.history]);
+  const partyTitle = loaded
+    ? (loaded.episode ? `${loaded.item.title} · S${loaded.episode.season} E${loaded.episode.number}` : loaded.item.title)
+    : 'Watch Party';
+  const partyMediaPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+  const watchParty = useWatchParty({
+    title: partyTitle,
+    mediaPath: partyMediaPath,
+    defaultName: controls.account?.username || 'Viewer',
+  });
 
   if (error) {
     return <PlayerErrorView route={route} error={error} originBack={originBack} onRetry={() => setAttempt(v => v + 1)} />;
@@ -1194,47 +1203,44 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       episodesOpen={episodesOpen}
       adjacent={adjacent}
       theatreMode={theatreMode}
-      watchPartySlot={
-        <WatchPartyButton
-          title={watchTitle}
-          mediaPath={typeof window !== 'undefined' ? window.location.pathname : '/'}
-          defaultName={controls.account?.username || 'Viewer'}
-        />
-      }
+      watchPartySlot={<WatchPartyTrigger party={watchParty} />}
       onToggleEpisodes={toggleEpisodesDrawer}
       onNavigateEpisode={navigateEpisode}
       onToggleTheatre={() => setTheatreMode(v => !v)}
     />
 
-    <div className={`af-watch-stage ${windowFullscreen ? 'is-window-fullscreen' : ''}`} ref={stageRef}>
-      <VideoStage
-        key={loaded.progressKey}
-        isFullscreen={isFullscreen}
-        toggleFullscreen={toggleFullscreen}
-        media={loaded}
-        displayItem={hydratedItem}
-        displayEpisode={hydratedEpisode}
-        backHref={detailsHref}
-        adjacent={adjacent}
-        nextStillPath={nextEpisodeStill}
-        controls={controls}
-        initialProvider={activeProvider}
-        onProviderChange={setActiveProvider}
-        initialAnimeAudio={preferredAnimeAudio}
-        onAnimeAudioChange={setPreferredAnimeAudio}
-        autoPlayEpisode={autoPlayEpisode}
-        providerControls={providerControls}
-        onProviderControlsChange={setProviderControls}
-        preferredQuality={preferredQuality}
-        onPreferredQualityChange={setPreferredQuality}
-        onNavigateEpisode={navigateEpisode}
-        theatreMode={theatreMode}
-        onToggleTheatre={() => setTheatreMode(v => !v)}
-        hasEpisodesDrawer={hasSeriesEpisodes}
-        episodesOpen={episodesOpen}
-        onToggleEpisodes={toggleEpisodesDrawer}
-        episodesDrawer={episodesDrawerNode}
-      />
+    <div className={`af-watch-layout ${watchParty.room && watchParty.panelOpen ? 'has-party-panel' : ''}`}>
+      <div className={`af-watch-stage ${windowFullscreen ? 'is-window-fullscreen' : ''}`} ref={stageRef}>
+        <VideoStage
+          key={loaded.progressKey}
+          isFullscreen={isFullscreen}
+          toggleFullscreen={toggleFullscreen}
+          media={loaded}
+          displayItem={hydratedItem}
+          displayEpisode={hydratedEpisode}
+          backHref={detailsHref}
+          adjacent={adjacent}
+          nextStillPath={nextEpisodeStill}
+          controls={controls}
+          initialProvider={activeProvider}
+          onProviderChange={setActiveProvider}
+          initialAnimeAudio={preferredAnimeAudio}
+          onAnimeAudioChange={setPreferredAnimeAudio}
+          autoPlayEpisode={autoPlayEpisode}
+          providerControls={providerControls}
+          onProviderControlsChange={setProviderControls}
+          preferredQuality={preferredQuality}
+          onPreferredQualityChange={setPreferredQuality}
+          onNavigateEpisode={navigateEpisode}
+          theatreMode={theatreMode}
+          onToggleTheatre={() => setTheatreMode(v => !v)}
+          hasEpisodesDrawer={hasSeriesEpisodes}
+          episodesOpen={episodesOpen}
+          onToggleEpisodes={toggleEpisodesDrawer}
+          episodesDrawer={episodesDrawerNode}
+        />
+      </div>
+      <WatchPartyPanel party={watchParty} />
     </div>
 
     <div className="af-watch-body">

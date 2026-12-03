@@ -66,6 +66,12 @@ export interface TvFocusInfo {
   kind: string;
 }
 
+export interface TvScreenItem {
+  label: string;
+  kind: string;
+  href: string;
+}
+
 const TV_FOCUS_CLASS = 'af-tv-focused';
 
 export function describeFocusedElement(element: HTMLElement | null): TvFocusInfo {
@@ -115,35 +121,95 @@ export function applyTvFocus(element: HTMLElement | null): TvFocusInfo {
   return info;
 }
 
+const EXCLUDED_TV_SELECTORS = [
+  '.af-skip',
+  '.af-card-save',
+  '.af-card-dismiss',
+  '.af-eye',
+  '.af-shelf-arrows button',
+  '.af-overview-toggle',
+  '.af-feature-indicators *',
+  '.af-results-bar a',
+  '.af-section-head a',
+  '.af-section-head button',
+  '.af-meta a',
+  '.af-episode-watch-btn',
+].join(', ');
+
 function collectSpatialCandidates(): HTMLElement[] {
   const modal = document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
-  const root: Document | HTMLElement = modal ?? document;
+  const main = document.getElementById('main');
+  const root: Document | HTMLElement = modal ?? main ?? document;
   const selector = 'a[href], button:not(:disabled), [tabindex]:not([tabindex="-1"])';
-  return [...root.querySelectorAll<HTMLElement>(selector)].filter(el => {
+  const filtered = [...root.querySelectorAll<HTMLElement>(selector)].filter(el => {
     if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
-    if (el.matches('.af-skip, .af-card-save, .af-card-dismiss, .af-eye, .af-shelf-arrows button')) return false;
+    if (!modal && el.closest('header.af-header, footer.af-footer, .af-mobile-nav')) return false;
+    if (el.matches(EXCLUDED_TV_SELECTORS)) return false;
     if (el.closest('[aria-hidden="true"], [inert]')) return false;
     const style = getComputedStyle(el);
     if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') return false;
     const rect = el.getBoundingClientRect();
-    return rect.width >= 8 && rect.height >= 8;
+    return rect.width >= 20 && rect.height >= 20;
   });
+
+  // Deduplicate cards/episodes that contain multiple inner interactive links so each card is 1 focus stop.
+  const seenContainers = new Set<Element>();
+  return filtered.filter(el => {
+    const container = el.closest('.af-media-card, .af-up-next-card, .af-lib-card, .af-collection-part, .af-relation-card, .af-episode');
+    if (!container) return true;
+    if (seenContainers.has(container)) return false;
+    seenContainers.add(container);
+    return true;
+  });
+}
+
+export function collectTvScreenItems(): TvScreenItem[] {
+  if (typeof document === 'undefined') return [];
+  const candidates = collectSpatialCandidates();
+  const items: TvScreenItem[] = [];
+  const seenHref = new Set<string>();
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+
+  // Prefer primary content items (titles, episodes, play actions) over chrome/back links
+  const isContentEl = (el: HTMLElement) => Boolean(
+    el.closest('.af-media-card, .af-up-next-card, .af-lib-card, .af-collection-part, .af-relation-card, .af-episode, .af-hero-actions, .af-detail-actions'),
+  );
+  const contentOnly = candidates.filter(isContentEl);
+  const pool = contentOnly.length > 0 ? contentOnly : candidates;
+
+  const prioritized = [...pool].sort((a, b) => {
+    const ra = a.getBoundingClientRect();
+    const rb = b.getBoundingClientRect();
+    const aVis = ra.bottom > 0 && ra.top < vh * 1.4 ? 0 : 1;
+    const bVis = rb.bottom > 0 && rb.top < vh * 1.4 ? 0 : 1;
+    if (aVis !== bVis) return aVis - bVis;
+    return ra.top - rb.top || ra.left - rb.left;
+  });
+
+  for (const el of prioritized) {
+    if (items.length >= 12) break;
+    const anchor = el.tagName === 'A' ? (el as HTMLAnchorElement) : el.querySelector<HTMLAnchorElement>('a[href]');
+    const rawHref = anchor?.getAttribute('href') || '';
+    if (!rawHref.startsWith('/')) continue;
+    if (seenHref.has(rawHref)) continue;
+    const info = describeFocusedElement(el);
+    if (!info.label) continue;
+    seenHref.add(rawHref);
+    items.push({ label: info.label, kind: info.kind || 'Title', href: rawHref });
+  }
+  return items;
 }
 
 function pickInitialFocusTarget(candidates: readonly HTMLElement[]): HTMLElement | null {
   if (!candidates.length) return null;
-  const main = document.getElementById('main');
-  if (main) {
-    const inMain = candidates.filter(el => main.contains(el));
-    if (inMain.length) {
-      const visibleInMain = inMain.find(el => {
-        const rect = el.getBoundingClientRect();
-        return rect.bottom > 0 && rect.top < window.innerHeight;
-      });
-      return visibleInMain ?? inMain[0];
-    }
-  }
-  return candidates[0];
+  // Prioritize primary hero CTA or first visible content card/episode
+  const primaryHero = candidates.find(el => el.closest('.af-hero-actions, .af-detail-actions') && el.classList.contains('af-primary'));
+  if (primaryHero) return primaryHero;
+  const visible = candidates.find(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.bottom > 0 && rect.top < window.innerHeight;
+  });
+  return visible ?? candidates[0];
 }
 
 export function findSpatialTarget(
@@ -153,7 +219,10 @@ export function findSpatialTarget(
 ): HTMLElement | null {
   const cx = currentRect.left + currentRect.width / 2;
   const cy = currentRect.top + currentRect.height / 2;
-  let best: { el: HTMLElement; score: number } | null = null;
+  const isHorizontal = direction === 'left' || direction === 'right';
+  const rowTolerance = Math.max(64, currentRect.height * 0.72);
+  let bestStrict: { el: HTMLElement; score: number } | null = null;
+  let bestFallback: { el: HTMLElement; score: number } | null = null;
 
   for (const { element, rect } of candidates) {
     if (rect.width <= 0 || rect.height <= 0) continue;
@@ -164,15 +233,25 @@ export function findSpatialTarget(
 
     let primary = 0;
     let secondary = 0;
-    if (direction === 'right') { if (dx <= 8) continue; primary = dx; secondary = Math.abs(dy); }
-    else if (direction === 'left') { if (dx >= -8) continue; primary = -dx; secondary = Math.abs(dy); }
-    else if (direction === 'down') { if (dy <= 8) continue; primary = dy; secondary = Math.abs(dx); }
-    else { if (dy >= -8) continue; primary = -dy; secondary = Math.abs(dx); }
+    if (direction === 'right') { if (dx <= 12) continue; primary = dx; secondary = Math.abs(dy); }
+    else if (direction === 'left') { if (dx >= -12) continue; primary = -dx; secondary = Math.abs(dy); }
+    else if (direction === 'down') { if (dy <= 24) continue; primary = dy; secondary = Math.abs(dx); }
+    else { if (dy >= -24) continue; primary = -dy; secondary = Math.abs(dx); }
 
-    const score = primary + secondary * 2.4;
-    if (!best || score < best.score) best = { el: element, score };
+    if (isHorizontal) {
+      // Strictly stay in the same horizontal row so Left/Right never jumps diagonally across shelves
+      if (secondary <= rowTolerance) {
+        const score = primary + secondary * 3.5;
+        if (!bestStrict || score < bestStrict.score) bestStrict = { el: element, score };
+      }
+    } else {
+      // Strongly prefer the closest vertical band so Down/Up steps shelf by shelf instead of skipping rows
+      const score = primary * 3.2 + secondary * 0.5;
+      if (!bestStrict || score < bestStrict.score) bestStrict = { el: element, score };
+      if (!bestFallback || score < bestFallback.score) bestFallback = { el: element, score };
+    }
   }
-  return best?.el ?? null;
+  return bestStrict?.el ?? bestFallback?.el ?? null;
 }
 
 export function moveSpatialFocus(direction: SpatialDirection): boolean {
@@ -188,6 +267,24 @@ export function moveSpatialFocus(direction: SpatialDirection): boolean {
     if (!initial) return false;
     applyTvFocus(initial);
     return true;
+  }
+
+  // Inside horizontal rails/action rows, Left/Right steps cleanly through siblings in DOM order
+  if (direction === 'left' || direction === 'right') {
+    const rail = active.closest('.af-rail, .af-up-next-rail, .af-hero-actions, .af-detail-actions, .af-filters, .af-route-tabs');
+    if (rail) {
+      const inRail = all.filter(el => rail.contains(el));
+      const idx = inRail.indexOf(active);
+      if (idx >= 0) {
+        const nextIdx = direction === 'right' ? idx + 1 : idx - 1;
+        if (nextIdx >= 0 && nextIdx < inRail.length) {
+          applyTvFocus(inRail[nextIdx]);
+          return true;
+        }
+        // At rail edge, don't jump diagonally to another shelf
+        return false;
+      }
+    }
   }
 
   const currentRect = active.getBoundingClientRect();
@@ -305,6 +402,7 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
     isPlaying: isPlayer,
     focusedLabel: '',
     focusedKind: '',
+    screenItems: [] as TvScreenItem[],
   });
   stateRef.current.isPlaying = isPlayer;
 
@@ -395,14 +493,19 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
     return () => source.close();
   }, [activePair?.code, isPlayer]);
 
-  // Report live Now Playing, current route, AND selected TV focus to paired Phone Companion
+  // Report live Now Playing, current route, selected TV focus, AND visible screen items to paired Phone Companion
   useEffect(() => {
     const syncToPhone = () => {
       if (!activePair) return;
+      stateRef.current.screenItems = stateRef.current.isPlaying ? [] : collectTvScreenItems();
       void post(`/api/pair/${activePair.code}/now-playing`, {
         tvToken: activePair.tvToken,
         ...stateRef.current,
-      }).catch(() => {});
+      }).catch(error_ => {
+        if (error_ instanceof Error && /not found|404|expired/i.test(error_.message)) {
+          writeActiveTvPair(null);
+        }
+      });
     };
 
     const onNowPlaying = (event: Event) => {
@@ -436,6 +539,7 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
     };
 
     let autoFocusTimer = 0;
+    let mutateTimer = 0;
     const onNavigate = () => {
       window.clearTimeout(autoFocusTimer);
       stateRef.current = {
@@ -447,6 +551,7 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
         isPlaying: false,
         focusedLabel: '',
         focusedKind: '',
+        screenItems: [],
       };
       syncToPhone();
       autoFocusTimer = window.setTimeout(() => {
@@ -468,12 +573,35 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
       }, 360);
     };
 
+    let observer: MutationObserver | null = null;
+    const mainEl = typeof document !== 'undefined' ? document.getElementById('main') : null;
+    if (activePair && mainEl && typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(() => {
+        if (stateRef.current.isPlaying) return;
+        window.clearTimeout(mutateTimer);
+        mutateTimer = window.setTimeout(() => {
+          stateRef.current.title = currentPageTitle();
+          if (!document.querySelector(`.${TV_FOCUS_CLASS}`) && !isPlayer) {
+            const initial = pickInitialFocusTarget(collectSpatialCandidates());
+            if (initial) {
+              applyTvFocus(initial);
+              return;
+            }
+          }
+          syncToPhone();
+        }, 420);
+      });
+      observer.observe(mainEl, { childList: true, subtree: true });
+    }
+
     window.addEventListener('afterframe-now-playing', onNowPlaying);
     window.addEventListener('afterframe-tv-focus-change', onFocusChange);
     window.addEventListener('afterframe-navigate', onNavigate);
     if (activePair) onNavigate();
     return () => {
       window.clearTimeout(autoFocusTimer);
+      window.clearTimeout(mutateTimer);
+      observer?.disconnect();
       window.removeEventListener('afterframe-now-playing', onNowPlaying);
       window.removeEventListener('afterframe-tv-focus-change', onFocusChange);
       window.removeEventListener('afterframe-navigate', onNavigate);
