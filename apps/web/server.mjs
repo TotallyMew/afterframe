@@ -28,14 +28,14 @@ const assets = {
 const spaStaticSegments = new Set([
   'home', 'main', 'movies', 'tv', 'new', 'anime', 'comics', 'manga',
   'recommendations', 'search', 'watchlist', 'watched', 'insights', 'ratings',
-  'reading', 'history', 'notifications', 'whats-new', 'seasonal', 'couch', 'remote',
+  'reading', 'history', 'notifications', 'whats-new', 'seasonal', 'couch', 'remote', 'party',
 ]);
 const spaDynamicRoutes = [
   /^\/(?:movie|tv)\/[1-9]\d{0,9}(?:\/(?:watch|s\d{1,4}e[1-9]\d{0,3}))?\/?$/i,
   /^\/comic\/[\w-]+(?:\/read\/[\w.-]+)?\/?$/i,
   /^\/edition\/[\w.-]+(?:\/watch(?:\/[\w-]+)?)?\/?$/i,
   /^\/(?:person|studio)\/[1-9]\d{0,9}\/?$/i,
-  /^\/remote\/[A-Z0-9]{6}\/?$/i,
+  /^\/(?:remote|party)\/[A-Z0-9]{6}\/?$/i,
 ];
 const staticBuildPath = /^\/(?:assets\/[a-z0-9][\w.-]*|icons\/[a-z0-9][\w.-]*\.png|manifest\.webmanifest|sw\.js)$/i;
 const allowedReadMethods = new Set(['GET', 'HEAD']);
