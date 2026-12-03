@@ -87,11 +87,14 @@ export function WatchPartyPage({
   useEffect(() => {
     if (!room?.code || typeof EventSource === 'undefined') return;
     const code = room.code;
+    let seenMediaPath = '';
     const source = new EventSource(`/api/party/${code}/events`);
 
     source.addEventListener('snapshot', event => {
       try {
-        setRoom(JSON.parse((event as MessageEvent).data) as PartyRoom);
+        const next = JSON.parse((event as MessageEvent).data) as PartyRoom;
+        seenMediaPath = next.playback.mediaPath || '';
+        setRoom(next);
       } catch { /* ignore */ }
     });
     source.addEventListener('browsing', event => {
@@ -102,9 +105,16 @@ export function WatchPartyPage({
     });
     source.addEventListener('playback', event => {
       try {
-        const payload = JSON.parse((event as MessageEvent).data) as { playback: PartyPlayback; hostOnly: boolean };
+        const payload = JSON.parse((event as MessageEvent).data) as {
+          playback: PartyPlayback;
+          hostOnly: boolean;
+          heartbeat?: boolean;
+        };
+        const prevPath = seenMediaPath;
+        seenMediaPath = payload.playback.mediaPath || '';
         setRoom(curr => curr ? { ...curr, playback: payload.playback, hostOnly: payload.hostOnly } : curr);
-        if (payload.playback.actorId !== memberIdRef.current && isWatchPath(payload.playback.mediaPath)) {
+        // Never yank a user out of the lobby on periodic host heartbeats; only jump when a new video launches
+        if (!payload.heartbeat && payload.playback.actorId !== memberIdRef.current && isWatchPath(payload.playback.mediaPath) && payload.playback.mediaPath !== prevPath) {
           notify({ message: `Starting “${payload.playback.title}” with the party…`, tone: 'success' });
           navigate(`${payload.playback.mediaPath}?party=${code}`);
         }
@@ -502,11 +512,14 @@ export function WatchPartyGlobalHost({
     });
 
     if (typeof EventSource === 'undefined') return () => { active = false; };
+    let seenMediaPath = '';
     const source = new EventSource(`/api/party/${session.code}/events`);
     source.addEventListener('snapshot', event => {
       if (!active) return;
       try {
-        setRoom(JSON.parse((event as MessageEvent).data) as PartyRoom);
+        const next = JSON.parse((event as MessageEvent).data) as PartyRoom;
+        seenMediaPath = next.playback.mediaPath || '';
+        setRoom(next);
       } catch { /* ignore */ }
     });
     source.addEventListener('members', event => {
@@ -519,9 +532,15 @@ export function WatchPartyGlobalHost({
     source.addEventListener('playback', event => {
       if (!active) return;
       try {
-        const payload = JSON.parse((event as MessageEvent).data) as { playback: PartyPlayback; hostOnly: boolean };
+        const payload = JSON.parse((event as MessageEvent).data) as {
+          playback: PartyPlayback;
+          hostOnly: boolean;
+          heartbeat?: boolean;
+        };
+        const prevPath = seenMediaPath;
+        seenMediaPath = payload.playback.mediaPath || '';
         setRoom(curr => curr ? { ...curr, playback: payload.playback, hostOnly: payload.hostOnly } : curr);
-        if (payload.playback.actorId !== session.memberId && isWatchPath(payload.playback.mediaPath)) {
+        if (!payload.heartbeat && payload.playback.actorId !== session.memberId && isWatchPath(payload.playback.mediaPath) && payload.playback.mediaPath !== prevPath) {
           notify({ message: `Starting “${payload.playback.title}” with Watch Party ${session.code}…`, tone: 'success' });
           navigate(`${payload.playback.mediaPath}?party=${session.code}`);
         }

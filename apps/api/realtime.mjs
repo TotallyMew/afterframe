@@ -185,8 +185,29 @@ export function createRealtimeHub() {
       updatedAt: now,
     };
     room.updatedAt = now;
-    broadcast(room.clients, 'playback', { playback: room.playback, hostOnly: room.hostOnly });
+    broadcast(room.clients, 'playback', {
+      playback: room.playback,
+      hostOnly: room.hostOnly,
+      forceSync: Boolean(body.forceSync),
+      heartbeat: Boolean(body.heartbeat),
+    });
     return { status: 200, room: partySnapshot(room) };
+  }
+
+  function requestPartyResync(code, body) {
+    const normalized = String(code || '').trim().toUpperCase();
+    const room = CODE_PATTERN.test(normalized) ? parties.get(normalized) : null;
+    if (!room) return { status: 404, error: 'Watch party room not found.' };
+    const memberId = typeof body?.memberId === 'string' ? body.memberId : '';
+    if (!memberId || !room.members.has(memberId)) return { status: 403, error: 'Join the room to request a resync.' };
+    const now = Date.now();
+    room.updatedAt = now;
+    broadcast(room.clients, 'resync-request', {
+      requesterId: memberId,
+      hostId: room.hostId,
+      requestedAt: now,
+    });
+    return { status: 200, ok: true, room: partySnapshot(room) };
   }
 
   function postPartyChat(code, body) {
@@ -370,6 +391,7 @@ export function createRealtimeHub() {
     joinParty,
     leaveParty,
     updatePartyState,
+    requestPartyResync,
     postPartyChat,
     subscribeParty,
     createPairSession,

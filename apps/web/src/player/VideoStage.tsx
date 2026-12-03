@@ -930,7 +930,21 @@ export function VideoStage({
     }));
   }, [displayItem.key, displayItem.title, displayEpisode, position.paused]);
 
-  const ignorePartyBroadcastUntilRef = useRef(0);
+  const joinedViaPartyRef = useRef(
+    typeof window !== 'undefined' && Boolean(new URLSearchParams(window.location.search).get('party')),
+  );
+  const ignorePartyBroadcastUntilRef = useRef(joinedViaPartyRef.current ? Date.now() + 5000 : 0);
+  const pendingPartySyncRef = useRef<{
+    currentTime?: number;
+    paused?: boolean;
+    playbackRate?: number;
+    forceSync?: boolean;
+    heartbeat?: boolean;
+    receivedAt: number;
+  } | null>(null);
+  const isPlayerReadyRef = useRef(false);
+  isPlayerReadyRef.current = position.duration > 0;
+  const lastPositionUpdatedAtRef = useRef(Date.now());
   const lastPartyStateRef = useRef<{ paused: boolean; time: number; rate: number; initialized: boolean }>({
     paused: true,
     time: 0,
@@ -939,13 +953,79 @@ export function VideoStage({
   });
 
   useEffect(() => {
+    lastPositionUpdatedAtRef.current = Date.now();
+  }, [position.currentTime, position.paused]);
+
+  const applyPartySyncNow = useCallback((detail: {
+    currentTime?: number;
+    paused?: boolean;
+    playbackRate?: number;
+    forceSync?: boolean;
+    heartbeat?: boolean;
+    receivedAt?: number;
+  }) => {
+    ignorePartyBroadcastUntilRef.current = Date.now() + 2200;
+    const rate = typeof detail.playbackRate === 'number' && Number.isFinite(detail.playbackRate) && detail.playbackRate > 0
+      ? detail.playbackRate
+      : speedRef.current || 1;
+    const elapsedSec = detail.receivedAt && !detail.paused
+      ? Math.max(0, (Date.now() - detail.receivedAt) / 1000)
+      : 0;
+    const targetTime = typeof detail.currentTime === 'number' && Number.isFinite(detail.currentTime)
+      ? Math.max(0, detail.currentTime + elapsedSec * rate)
+      : undefined;
+    const driftThreshold = detail.forceSync ? 0.6 : (detail.heartbeat ? 2.2 : 1.4);
+
+    if (targetTime !== undefined) {
+      const clampedTarget = positionRef.current.duration > 0
+        ? Math.min(positionRef.current.duration - 0.5, targetTime)
+        : targetTime;
+      if (Math.abs(positionRef.current.currentTime - clampedTarget) > driftThreshold) {
+        lastPartyStateRef.current.time = clampedTarget;
+        sendCommand('seek', clampedTarget);
+      }
+    }
+    if (typeof detail.playbackRate === 'number' && Number.isFinite(detail.playbackRate) && detail.playbackRate > 0) {
+      if (Math.abs(speedRef.current - detail.playbackRate) > 0.01) {
+        lastPartyStateRef.current.rate = detail.playbackRate;
+        setSpeed(detail.playbackRate);
+        sendCommand('setPlaybackRate', detail.playbackRate);
+      }
+    }
+    if (typeof detail.paused === 'boolean') {
+      if (!detail.heartbeat || Boolean(positionRef.current.paused) !== detail.paused) {
+        lastPartyStateRef.current.paused = detail.paused;
+        sendCommand(detail.paused ? 'pause' : 'play');
+      }
+    }
+  }, [sendCommand]);
+
+  // Flush any queued initial Watch Party sync the moment the player finishes loading (including after AniFlow fallback)
+  useEffect(() => {
+    if (position.duration <= 0) return;
+    const pending = pendingPartySyncRef.current;
+    if (!pending) return;
+    pendingPartySyncRef.current = null;
+    applyPartySyncNow(pending);
+  }, [position.duration, provider, applyPartySyncNow]);
+
+  useEffect(() => {
     const prev = lastPartyStateRef.current;
     const nowTime = Number.isFinite(position.currentTime) ? position.currentTime : 0;
     const nowPaused = Boolean(position.paused);
     const nowRate = Number.isFinite(speed) && speed > 0 ? speed : 1;
+    const ready = position.duration > 0;
+
+    if (!ready) return;
 
     if (!prev.initialized) {
       lastPartyStateRef.current = { paused: nowPaused, time: nowTime, rate: nowRate, initialized: true };
+      // Guests joining via ?party= must never overwrite the host's room state when their player finishes loading
+      if (!joinedViaPartyRef.current && !pendingPartySyncRef.current && Date.now() >= ignorePartyBroadcastUntilRef.current && !nowPaused) {
+        window.dispatchEvent(new CustomEvent('afterframe-local-playback', {
+          detail: { currentTime: nowTime, paused: nowPaused, playbackRate: nowRate, ready: true },
+        }));
+      }
       return;
     }
 
@@ -954,7 +1034,7 @@ export function VideoStage({
     const jumped = Math.abs(nowTime - prev.time) >= 2.5;
     lastPartyStateRef.current = { paused: nowPaused, time: nowTime, rate: nowRate, initialized: true };
 
-    if (Date.now() < ignorePartyBroadcastUntilRef.current) return;
+    if (pendingPartySyncRef.current || Date.now() < ignorePartyBroadcastUntilRef.current) return;
     if (!pausedChanged && !rateChanged && !jumped) return;
 
     window.dispatchEvent(new CustomEvent('afterframe-local-playback', {
@@ -962,30 +1042,28 @@ export function VideoStage({
         currentTime: nowTime,
         paused: nowPaused,
         playbackRate: nowRate,
+        ready: true,
       },
     }));
-  }, [position.paused, position.currentTime, speed]);
+  }, [position.paused, position.currentTime, position.duration, speed]);
 
   useEffect(() => {
     const onPartySync = (event: Event) => {
-      const detail = (event as CustomEvent<{ currentTime?: number; paused?: boolean; playbackRate?: number }>).detail;
+      const detail = (event as CustomEvent<{
+        currentTime?: number;
+        paused?: boolean;
+        playbackRate?: number;
+        forceSync?: boolean;
+        heartbeat?: boolean;
+      }>).detail;
       if (!detail) return;
-      ignorePartyBroadcastUntilRef.current = Date.now() + 1800;
-      if (typeof detail.currentTime === 'number' && Number.isFinite(detail.currentTime)) {
-        if (Math.abs(positionRef.current.currentTime - detail.currentTime) > 1.5) {
-          lastPartyStateRef.current.time = detail.currentTime;
-          sendCommand('seek', detail.currentTime);
-        }
+      const stamped = { ...detail, receivedAt: Date.now() };
+      if (!isPlayerReadyRef.current) {
+        pendingPartySyncRef.current = stamped;
+        ignorePartyBroadcastUntilRef.current = Date.now() + 4000;
+        return;
       }
-      if (typeof detail.playbackRate === 'number' && Number.isFinite(detail.playbackRate) && detail.playbackRate > 0) {
-        lastPartyStateRef.current.rate = detail.playbackRate;
-        setSpeed(detail.playbackRate);
-        sendCommand('setPlaybackRate', detail.playbackRate);
-      }
-      if (typeof detail.paused === 'boolean') {
-        lastPartyStateRef.current.paused = detail.paused;
-        sendCommand(detail.paused ? 'pause' : 'play');
-      }
+      applyPartySyncNow(stamped);
     };
 
     const onRemotePlayback = (event: Event) => {
@@ -1023,11 +1101,24 @@ export function VideoStage({
     };
 
     const onQueryPlayback = (event: Event) => {
-      const detail = (event as CustomEvent<{ currentTime: number; paused: boolean; playbackRate: number }>).detail;
+      const detail = (event as CustomEvent<{ currentTime: number; paused: boolean; playbackRate: number; ready?: boolean }>).detail;
       if (!detail) return;
-      detail.currentTime = positionRef.current.currentTime;
-      detail.paused = Boolean(positionRef.current.paused);
-      detail.playbackRate = speedRef.current;
+      if (providerRef.current === 'aniflow') {
+        frameRef.current?.contentWindow?.postMessage({ source: 'aniembed', version: 1, type: 'command', name: 'getStatus' }, aniflowOrigin);
+      }
+      const pos = positionRef.current;
+      const rate = speedRef.current || 1;
+      const ready = pos.duration > 0;
+      const elapsedSinceSample = ready && !pos.paused
+        ? Math.min(4, Math.max(0, (Date.now() - lastPositionUpdatedAtRef.current) / 1000))
+        : 0;
+      const projected = ready
+        ? Math.min(pos.duration, pos.currentTime + elapsedSinceSample * rate)
+        : pos.currentTime;
+      detail.currentTime = projected;
+      detail.paused = Boolean(pos.paused);
+      detail.playbackRate = rate;
+      detail.ready = ready;
     };
 
     window.addEventListener('afterframe-party-sync', onPartySync);
@@ -1038,7 +1129,7 @@ export function VideoStage({
       window.removeEventListener('afterframe-remote-playback', onRemotePlayback);
       window.removeEventListener('afterframe-query-playback', onQueryPlayback);
     };
-  }, [sendCommand, jumpPlayback, updateAudio, revealControls, toggleFullscreen]);
+  }, [applyPartySyncNow, sendCommand, jumpPlayback, updateAudio, revealControls, toggleFullscreen]);
 
   const handleCoarsePictureTap = (event: React.MouseEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -1427,7 +1518,11 @@ export function VideoStage({
         episode={epNumber}
         anime={animeEligible}
         audio={animeEligible ? emnexAudio : (initialPrefsRef.current.audioLanguage || 'english').toLowerCase()}
-        startAt={restoreStateRef.current?.time ?? (pref('resume') ? initialProgressRef.current?.time ?? 0 : 0)}
+        startAt={
+          pendingPartySyncRef.current?.currentTime
+          ?? restoreStateRef.current?.time
+          ?? (joinedViaPartyRef.current ? 0 : (pref('resume') ? initialProgressRef.current?.time ?? 0 : 0))
+        }
         skipIntro={pref('intro')}
         skipOutro={pref('credits')}
         title={titleText}

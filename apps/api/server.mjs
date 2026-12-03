@@ -239,7 +239,7 @@ async function handleRealtimeRoutes(request, response, pathname, send) {
     if (parsed.invalid) return send(400, { error: 'Invalid Watch Party payload.' });
     return send(200, realtimeHub.createParty(parsed.value || {}), { 'cache-control': 'no-store' });
   }
-  const partyMatch = /^\/api\/party\/([A-Za-z0-9]{6})(?:\/(join|state|chat|leave))?$/.exec(pathname);
+  const partyMatch = /^\/api\/party\/([A-Za-z0-9]{6})(?:\/(join|state|chat|leave|resync))?$/.exec(pathname);
   if (partyMatch) {
     const [, code, action] = partyMatch;
     if (!action && request.method === 'GET') {
@@ -261,6 +261,10 @@ async function handleRealtimeRoutes(request, response, pathname, send) {
       if (action === 'state') {
         const res = realtimeHub.updatePartyState(code, parsed.value);
         return send(res.status, res.error ? { error: res.error } : { room: res.room }, { 'cache-control': 'no-store' });
+      }
+      if (action === 'resync') {
+        const res = realtimeHub.requestPartyResync(code, parsed.value);
+        return send(res.status, res.error ? { error: res.error } : { ok: true, room: res.room }, { 'cache-control': 'no-store' });
       }
       if (action === 'chat') {
         if (enforceRateLimit(request, response, 'party-chat', { limit: 60, windowMs: 60_000 })) return;

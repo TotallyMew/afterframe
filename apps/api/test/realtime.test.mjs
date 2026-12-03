@@ -51,6 +51,13 @@ test('Watch Party hub supports creating an empty lobby room, live browsing statu
   assert.equal(picked.room.playback.mediaPath, '/tv/95396/s1e1');
   assert.equal(picked.room.playback.browsing, '');
   assert.equal(picked.room.playback.title, 'Severance · S1 E1');
+
+  const guest = hub.joinParty(lobby.code, 'Maya');
+  assert.ok(guest);
+  assert.equal(hub.requestPartyResync(lobby.code, { memberId: 'invalid' }).status, 403);
+  const resync = hub.requestPartyResync(lobby.code, { memberId: guest.memberId });
+  assert.equal(resync.status, 200);
+  assert.equal(resync.ok, true);
 });
 
 test('TV pairing hub creates codes, tracks now-playing with tvToken guard, and relays remote commands', () => {
