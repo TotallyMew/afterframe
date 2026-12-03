@@ -153,7 +153,8 @@ export interface Details extends RawTitle {
     available: boolean;
     next_episode_to_air?: { season_number: number; episode_number: number; name?: string; air_date: string } | null;
   };
-  created_by?: { name: string }[];
+  created_by?: { id?: number; name: string }[];
+  production_companies?: { id: number; name: string; logo_path?: string | null; origin_country?: string }[];
   credits?: {
     cast?: { id: number; name: string; character?: string; profile_path?: string | null }[];
     crew?: { id: number; name: string; job: string }[];
@@ -176,7 +177,7 @@ export interface TitleResults { results: RawTitle[]; nextPage?: number | null; t
 
 export const catalogGenres = [
   'Action', 'Adventure', 'Animation', 'Comedy', 'Crime', 'Documentary', 'Drama', 'Family',
-  'Fantasy', 'History', 'Horror', 'Music', 'Mystery', 'Romance', 'Science Fiction', 'Thriller', 'War', 'Western', 'Anime',
+  'Fantasy', 'History', 'Horror', 'Music', 'Mystery', 'Romance', 'Science Fiction', 'Thriller', 'War', 'Western',
 ];
 
 export function routeWithParams(route: string, params: URLSearchParams) {

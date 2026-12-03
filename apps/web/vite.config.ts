@@ -26,6 +26,18 @@ const proxy = {
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'react-vendor', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 20 },
+            { name: 'ui-vendor', test: /node_modules[\\/](?:@base-ui|@floating-ui|tabbable)[\\/]/, priority: 10 },
+          ],
+        },
+      },
+    },
+  },
   server: { host: 'localhost', port: 5174, strictPort: true, proxy },
   preview: { host: 'localhost', port: 4175, strictPort: true, proxy },
 });

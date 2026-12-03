@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearBrowseCache } from '../catalog';
+import { clearCatalogFactsCache } from '../catalog-facts';
 import { Home, trimOverview } from '../Home';
 import type { LibraryControls } from '../library';
 
@@ -19,6 +20,7 @@ function makeControls(): LibraryControls {
     toggleWatched: async () => {},
     markEpisodesWatched: async () => true,
     rate: async () => true,
+    rateEpisode: async () => true,
     setStatus: async () => true,
     setComicStatus: () => undefined,
     setPreference: async () => true,
@@ -34,6 +36,13 @@ function makeControls(): LibraryControls {
     renameFolder: () => undefined,
     deleteFolder: async () => true,
     toggleFolderItem: () => undefined,
+    toggleFolderRanked: async () => true,
+    reorderFolderItems: async () => true,
+    saveNote: async () => true,
+    startRewatch: async () => true,
+    toggleRewatchEpisode: async () => true,
+    finishRewatch: async () => true,
+    saveSmartFolder: async () => true,
     importLibrary: async () => ({ totalImported: 0, skipped: 0 }),
     updateAccount: () => {},
     libraryBusy: false,
@@ -54,6 +63,7 @@ describe('Home cached IMDb rating hydration', () => {
   afterEach(() => {
     cleanup();
     clearBrowseCache();
+    clearCatalogFactsCache();
     vi.restoreAllMocks();
   });
 

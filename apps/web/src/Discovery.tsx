@@ -2,12 +2,12 @@ import { FieldError } from './Feedback';
 import { applyCatalogFact, useCatalogFacts } from './catalog-facts';
 import { EmptyState } from './EmptyState';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { navigate, normalizeTitles, readBrowseCache, request, routeWithParams, searchHref, webHref, writeBrowseCache, type MediaType, type RawTitle, type Title } from './catalog';
+import { navigate, normalizeTitles, post, readBrowseCache, request, routeWithParams, searchHref, webHref, writeBrowseCache, type MediaType, type RawTitle, type Title } from './catalog';
 import { currentLocationHref } from './router';
 import { CollectionTabs, InputField, PageHeading, ResultsSummary, SelectField } from './Catalogue';
 import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Shelf } from './components';
-import { guestRecommendations, type LibraryControls } from './library';
-import { FilterPopover, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
+import { guestRecommendations, type LibraryControls, type SavedTitle } from './library';
+import { AfSelect, FilterPopover, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
 
 const seasons = [['WINTER', 'Winter'], ['SPRING', 'Spring'], ['SUMMER', 'Summer'], ['FALL', 'Fall']] as const;
 const formats = [['TV', 'TV'], ['TV_SHORT', 'TV short'], ['MOVIE', 'Movie'], ['OVA', 'OVA'], ['ONA', 'ONA'], ['SPECIAL', 'Special']] as const;
@@ -306,6 +306,133 @@ export function AnimePage({ query, controls }: Readonly<{ query: string; control
 
 type Recommendations = { mode?: string; personalized: boolean; sections: { label: string; items: RawTitle[] }[] };
 
+function SeededRecommendationsBar({ controls }: Readonly<{ controls: LibraryControls }>) {
+  const { library } = controls;
+  const videoSaved = useMemo(
+    () => Object.values(library.saved).filter((item): item is SavedTitle & Title => item.type !== 'comic' && Number.isSafeInteger(item.id) && item.id > 0),
+    [library.saved],
+  );
+  const folders = useMemo(
+    () => Object.values(library.folders ?? {}).filter(folder => folder.items.some(key => Boolean(library.saved[key] && library.saved[key].type !== 'comic'))),
+    [library.folders, library.saved],
+  );
+  const [selectedFolder, setSelectedFolder] = useState('');
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [seeded, setSeeded] = useState<{ label: string; items: RawTitle[] } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [seedError, setSeedError] = useState('');
+
+  if (!videoSaved.length) return null;
+
+  const folderOptions = [
+    { value: '', label: 'Pick individual titles' },
+    ...folders.map(f => ({ value: f.id, label: `Folder: ${f.name}` })),
+  ];
+
+  const topSaved = [...videoSaved]
+    .sort((a, b) => (library.ratings[b.key]?.score ?? 0) - (library.ratings[a.key]?.score ?? 0) || b.added - a.added)
+    .slice(0, 14);
+
+  function toggleSeedKey(key: string) {
+    setSelectedKeys(current => {
+      if (current.includes(key)) return current.filter(k => k !== key);
+      if (current.length >= 5) return [...current.slice(1), key];
+      return [...current, key];
+    });
+  }
+
+  async function runSeeded() {
+    const folder = selectedFolder ? library.folders?.[selectedFolder] : undefined;
+    const seeds = folder
+      ? folder.items.map(key => library.saved[key]).filter((item): item is SavedTitle & Title => Boolean(item && item.type !== 'comic')).slice(0, 8)
+      : selectedKeys.map(key => library.saved[key]).filter((item): item is SavedTitle & Title => Boolean(item && item.type !== 'comic'));
+    if (!seeds.length) return;
+    setLoading(true);
+    setSeedError('');
+    try {
+      const label = folder
+        ? `Similar to folder “${folder.name}”`
+        : `Similar to ${seeds.map(s => s.title).slice(0, 3).join(', ')}`;
+      const excluded = Object.keys(library.saved);
+      const res = await post<{ label: string; items: RawTitle[] }>('/api/recommendations/seed', {
+        seeds: seeds.map(s => ({ key: s.key, type: s.type, id: s.id, title: s.title })),
+        excluded,
+        label,
+      });
+      setSeeded(res);
+    } catch (error_) {
+      setSeedError(error_ instanceof Error ? error_.message : 'Could not build focused recommendations.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const canRun = Boolean(selectedFolder) || selectedKeys.length > 0;
+
+  return (
+    <section className="af-seed-rec-panel" aria-labelledby="seed-recs-heading">
+      <div className="af-seed-rec-head">
+        <div>
+          <h2 id="seed-recs-heading">Focus recommendations from your Library</h2>
+          <p className="af-meta">Seed a custom shelf from a folder or up to 5 favorite titles.</p>
+        </div>
+        <div className="af-seed-rec-actions">
+          {folders.length > 0 && (
+            <AfSelect
+              ariaLabel="Seed from folder"
+              size="compact"
+              value={selectedFolder}
+              options={folderOptions}
+              onChange={val => { setSelectedFolder(val); if (val) setSelectedKeys([]); }}
+            />
+          )}
+          <button
+            type="button"
+            className="af-button af-primary af-control-compact"
+            disabled={!canRun || loading}
+            onClick={() => void runSeeded()}
+          >
+            <span>{loading ? 'Finding matches…' : 'Generate shelf'}</span>
+          </button>
+        </div>
+      </div>
+
+      {!selectedFolder && (
+        <div className="af-seed-chips" role="group" aria-label="Choose titles to seed recommendations">
+          {topSaved.map(item => {
+            const active = selectedKeys.includes(item.key);
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className={`af-pacing-pill ${active ? 'is-active' : ''}`}
+                aria-pressed={active}
+                onClick={() => toggleSeedKey(item.key)}
+              >
+                {item.title}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {seedError && <p className="af-meta" role="alert">{seedError}</p>}
+      {seeded && seeded.items.length > 0 && (
+        <div className="af-seed-results">
+          <Shelf title={seeded.label}>
+            {normalizeTitles(seeded.items).map(item => (
+              <MediaCard item={item} controls={controls} key={item.key} />
+            ))}
+          </Shelf>
+        </div>
+      )}
+      {seeded && seeded.items.length === 0 && (
+        <p className="af-meta">No new matches found outside your Library for those seeds.</p>
+      )}
+    </section>
+  );
+}
+
 export function RecommendationsPage({ controls }: Readonly<{ controls: LibraryControls }>) {
   const [data, setData] = useState<Recommendations>();
   const [error, setError] = useState('');
@@ -332,17 +459,27 @@ export function RecommendationsPage({ controls }: Readonly<{ controls: LibraryCo
   }, [ready, account, history, saved, userRatings, watched, retry]);
 
   const visible = useMemo(() => (data?.sections ?? []).filter(section => section.items.length > 0), [data]);
-  const ratingKeys = useMemo(() => [...new Set(visible.flatMap(section =>
-    normalizeTitles(section.items).map(item => `${item.type}:${item.id}`),
-  ))].slice(0, 100).join(','), [visible]);
+  const { ratingKeys, ratingItems } = useMemo(() => {
+    const byKey = new Map<string, Title>();
+    for (const section of visible) {
+      for (const item of normalizeTitles(section.items)) {
+        const apiKey = `${item.type}:${item.id}`;
+        if (!byKey.has(apiKey)) byKey.set(apiKey, item);
+        if (byKey.size >= 100) break;
+      }
+      if (byKey.size >= 100) break;
+    }
+    return { ratingKeys: [...byKey.keys()].join(','), ratingItems: [...byKey.values()] };
+  }, [visible]);
 
-  const catalogFacts = useCatalogFacts(ratingKeys);
+  const catalogFacts = useCatalogFacts(ratingKeys, ratingItems);
 
   const retryRecommendations = () => { setError(''); setRetry(value => value + 1); };
   return <div className="af-wrap af-directory">
     <PageHeading title="For You">{data && data.mode !== 'unavailable' && (data.personalized
       ? 'Picked from your viewing activity and library.'
       : 'Finish two series or watch a substantial part of three films or episodes to personalize your picks.')}</PageHeading>
+    {ready && <SeededRecommendationsBar controls={controls} />}
     {error && <CatalogProblem error={error} retry={retryRecommendations} />}
     {!ready && controls.error && <p className="af-state">Reconnect your library to refresh recommendations.</p>}
     {!data && !error && !controls.error && <Loading label="Loading recommendations…" />}

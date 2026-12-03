@@ -100,6 +100,47 @@ export async function recommendations(library, tmdb, tmdbEnabled) {
   return { personalized: personalized && sections.some(section => section.label !== 'Trending discovery picks'), sections };
 }
 
+export async function seededRecommendations(seeds, excludedKeys, label, tmdb, tmdbEnabled) {
+  if (!tmdbEnabled) return { mode: 'unavailable', label: label || 'Custom picks', items: [] };
+  const validSeeds = (Array.isArray(seeds) ? seeds : [])
+    .filter(item => item && (item.type === 'movie' || item.type === 'tv') && Number.isSafeInteger(item.id) && item.id > 0)
+    .slice(0, 8);
+  if (!validSeeds.length) return { label: label || 'Custom picks', items: [] };
+  const excluded = new Set(Array.isArray(excludedKeys) ? excludedKeys : []);
+  for (const seed of validSeeds) excluded.add(`${seed.type}-${seed.id}`);
+
+  const responses = await Promise.allSettled(
+    validSeeds.map(seed => cacheMetadata(`related:${seed.type}:${seed.id}`, 12 * 3600000, () =>
+      tmdb(`/${seed.type}/${seed.id}/recommendations`, { language: 'en-US', page: 1 }),
+    ).then(data => ({ seed, results: (data?.results || []).map(item => ({ ...item, media_type: seed.type })) }))),
+  );
+
+  const scored = new Map();
+  for (const res of responses) {
+    if (res.status !== 'fulfilled') continue;
+    res.value.results.forEach((item, idx) => {
+      if (item.adult || !['movie', 'tv'].includes(item.media_type)) return;
+      const key = `${item.media_type}-${item.id}`;
+      if (excluded.has(key)) return;
+      const rankWeight = Math.max(1, 20 - idx);
+      const existing = scored.get(key);
+      if (existing) {
+        existing.score += rankWeight + 15;
+        existing.hits += 1;
+      } else {
+        scored.set(key, { item, score: rankWeight, hits: 1 });
+      }
+    });
+  }
+
+  const items = [...scored.values()]
+    .sort((a, b) => (b.hits - a.hits) || (b.score - a.score) || ((b.item.popularity || 0) - (a.item.popularity || 0)))
+    .slice(0, 20)
+    .map(entry => entry.item);
+
+  return { label: label || 'Focused picks', items };
+}
+
 const animeVariables = {
   year: 'Int', yearPattern: 'String', season: 'MediaSeason', format: 'MediaFormat', status: 'MediaStatus', genre: 'String', theme: 'String',
   min: 'Int', max: 'Int', sort: '[MediaSort]', page: 'Int',

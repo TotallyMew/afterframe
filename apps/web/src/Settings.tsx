@@ -5,9 +5,10 @@ import { Dialog } from '@base-ui/react/dialog';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { preferenceDefaults } from '@afterframe/shared/playback';
 import { AccountButton } from './Account';
-import { post, request } from './catalog';
+import { post, request, webHref } from './catalog';
 import { Icon, MutationStatus } from './components';
 import type { BooleanPreference, LibraryControls } from './library';
+import { readAutoCacheConfig, writeAutoCacheConfig, type AutoCacheConfig } from './offline-manga';
 import { SettingsContext, type OpenSettings, type SettingsTab } from './settings-context';
 import { AfSelect, ModalPortalContext, SwitchField, type SelectOption } from './UiControls';
 
@@ -95,6 +96,12 @@ function PlaybackSettings({ controls }: Readonly<{ controls: LibraryControls }>)
   const preferences = controls.library.preferences;
   const subtitle = preferences.subtitleLanguage ?? (preferences.captions ? 'English' : '');
   const audio = preferences.audioLanguage ?? '';
+  const [autoCache, setAutoCache] = useState<AutoCacheConfig>(readAutoCacheConfig);
+  const updateAutoCache = (patch: Partial<AutoCacheConfig>) => {
+    const next = { ...autoCache, ...patch };
+    setAutoCache(next);
+    writeAutoCacheConfig(next);
+  };
   const langChoices = (language: string): SelectOption[] => (language && !languages.includes(language) ? [...languages, language] : languages)
     .map(value => ({ value, label: value }));
   return <>
@@ -106,6 +113,27 @@ function PlaybackSettings({ controls }: Readonly<{ controls: LibraryControls }>)
     <Toggle controls={controls} name="skipFiller" label="Automatically skip filler episodes" description="Skip confirmed anime filler when advancing to the next episode. Unclassified episodes stay in the queue." />
     <Toggle controls={controls} name="resume" label="Resume where I left off" />
     <Toggle controls={controls} name="autoAddWatching" label="Auto-add to Library as Watching" description="Automatically add series and movies to your Library as Watching after an episode or meaningful playback progress." />
+    <Toggle controls={controls} name="autoAddReading" label="Auto-add manga to Library as Reading" description="Automatically add manga to your Library as Reading when you open a chapter, and mark Completed at the final chapter." />
+    <SwitchField
+      label="Smart Auto-Cache for offline manga"
+      description="Automatically cache upcoming chapters in this browser as you read and clean up chapters you have finished."
+      checked={autoCache.enabled}
+      onChange={checked => updateAutoCache({ enabled: checked })}
+    />
+    {autoCache.enabled && (
+      <div className="af-settings-row">
+        <SettingSelect
+          label="Chapters to keep cached ahead"
+          value={String(autoCache.count)}
+          options={[
+            { value: '3', label: 'Next 3 chapters' },
+            { value: '5', label: 'Next 5 chapters' },
+            { value: '10', label: 'Next 10 chapters' },
+          ]}
+          onChange={value => updateAutoCache({ count: (Number(value) === 3 || Number(value) === 10 ? Number(value) : 5) as 3 | 5 | 10 })}
+        />
+      </div>
+    )}
     <Toggle controls={controls} name="volume" label="Remember volume" />
     <Toggle controls={controls} name="subtitles" label="Remember subtitles" description="For captions controlled by Afterframe." />
     <div className="af-settings-row">
@@ -190,6 +218,12 @@ function GeneralSettings({ controls, onSectionChange }: Readonly<{ controls: Lib
         <Toggle controls={controls} name="compact" label="Compact episode list" />
         <Toggle controls={controls} name="confirmRemoval" label="Confirm removals and resets in Library" />
         <Toggle controls={controls} name="singleKeyShortcuts" label="Single-key keyboard shortcuts" description="Allow single-letter shortcuts (/, ?, S, F, M). Modifier shortcuts like Ctrl/Cmd+K and Escape always work." />
+        <div className="af-settings-row">
+          <div className="af-settings-field">
+            <span>TV &amp; Couch Mode<small>10-foot living-room navigation, gamepad support, Phone Remote pairing, and idle screensaver.</small></span>
+            <a className="af-button af-secondary af-control-compact" href={webHref('couch')}>Open Couch Mode</a>
+          </div>
+        </div>
       </>}
       {section === 'Notifications' && <>
         {!controls.account && (
@@ -201,6 +235,7 @@ function GeneralSettings({ controls, onSectionChange }: Readonly<{ controls: Lib
         <Toggle controls={controls} name="notifyEpisodes" label="New episodes" />
         <Toggle controls={controls} name="notifySeasonStarts" label="Season premieres" />
         <Toggle controls={controls} name="notifySeasonSchedules" label="Verified season announcements" />
+        <Toggle controls={controls} name="notifyMangaChapters" label="New manga chapters" description="Alerts when followed manga release new chapters in your preferred language." />
       </>}
     </section>
     <Credits />

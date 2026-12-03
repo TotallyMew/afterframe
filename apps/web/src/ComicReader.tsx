@@ -7,6 +7,11 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { navigate, request, routeWithParams, webHref, type Comic } from './catalog';
 import { ActionLink, Icon, Loading } from './components';
 import type { LibraryControls } from './library';
+import {
+  cacheChapterOffline, clearOfflineChapters, formatBytesCompact, getOfflineChapter,
+  listOfflineChapters, readAutoCacheConfig, runSmartAutoCache, writeAutoCacheConfig,
+  type AutoCacheConfig,
+} from './offline-manga';
 import './comic-reader.css';
 
 type ReaderComic = Comic & { longStrip?: boolean };
@@ -73,6 +78,7 @@ export function ComicReader({ id, chapterId, query, controls }: Readonly<{ id: s
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
+    let revokeOffline: (() => void) | undefined;
     Promise.all([request<ReaderComic>(`/api/comics/${id}`, options), request<ChapterContent>(`/api/comics/${id}/chapters/${chapterId}`, options)])
       .then(([item, chapter]) => {
         if (options.signal.aborted) return;
@@ -83,8 +89,23 @@ export function ComicReader({ id, chapterId, query, controls }: Readonly<{ id: s
         document.title = `${chapter.chapter.label} · ${item.title} · Afterframe`;
         setData({ item, ...chapter });
       })
-      .catch(error_ => { if (!options.signal.aborted) setError(error_.message); });
-    return () => controller.abort();
+      .catch(async error_ => {
+        if (options.signal.aborted) return;
+        const cached = await getOfflineChapter(id, chapterId).catch(() => null);
+        if (cached && !options.signal.aborted) {
+          revokeOffline = cached.revoke;
+          const offlineItem: ReaderComic = { key: `comic-${id}`, id, type: 'comic', title: cached.record.comicTitle };
+          const offlineChapter: Chapter = { id: chapterId, label: cached.record.chapterLabel, language: cached.record.language };
+          document.title = `${offlineChapter.label} · ${offlineItem.title} · Afterframe`;
+          setData({ item: offlineItem, chapter: offlineChapter, pages: cached.objectUrls });
+          return;
+        }
+        setError(error_.message);
+      });
+    return () => {
+      controller.abort();
+      revokeOffline?.();
+    };
   }, [id, chapterId, attempt]);
 
   const backHref = chaptersHref(id, data?.chapter.language || params.get('lang') || '', listPage, chapterId, back);
@@ -377,10 +398,43 @@ function useReaderChapters(
   }, [itemId, chapterId, chapterLanguage, navigationAttempt, setNeighbors, setChapterList, setNavError]);
 }
 
+function parseChapterNumber(chapter: Chapter): number | undefined {
+  if (typeof chapter.number === 'number' && Number.isFinite(chapter.number) && chapter.number >= 0) return chapter.number;
+  if (typeof chapter.number === 'string') {
+    const parsed = Number.parseFloat(chapter.number);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  const match = /(?:ch(?:apter)?\.?\s*|#)(\d+(?:\.\d+)?)/i.exec(chapter.label);
+  if (match) {
+    const parsed = Number.parseFloat(match[1]);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return undefined;
+}
+
+function isFinalChapterFinished(options: {
+  page: number;
+  totalPages: number;
+  neighbors: ChapterNavigation | null | undefined;
+  item: ReaderComic;
+  chapterNumber: number | undefined;
+}): boolean {
+  const { page, totalPages, neighbors, item, chapterNumber } = options;
+  if (totalPages <= 0 || page < totalPages) return false;
+  if (neighbors && neighbors.next === null && item.status?.toLowerCase() === 'completed') return true;
+  if (item.lastChapter && chapterNumber !== undefined) {
+    const lastNum = Number.parseFloat(item.lastChapter);
+    if (Number.isFinite(lastNum) && lastNum > 0 && chapterNumber >= lastNum) return true;
+  }
+  return false;
+}
+
 function useSaveReadingPosition(options: {
   controls: LibraryControls;
   loaded: Set<number>;
   page: number;
+  totalPages: number;
+  neighbors: ChapterNavigation | null | undefined;
   recent: LibraryControls['library']['reading'][string] | undefined;
   chapter: Chapter;
   item: ReaderComic;
@@ -388,22 +442,65 @@ function useSaveReadingPosition(options: {
   resumeAttempt: number;
   resumeResolved: RefObject<boolean>;
 }) {
-  const { controls, loaded, page, recent, chapter, item, listPage, resumeAttempt, resumeResolved } = options;
-  const lastAttempt = useRef<{ accountId: number | null; page: number; retry: number } | undefined>(undefined);
+  const { controls, loaded, page, totalPages, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved } = options;
+  const lastAttempt = useRef<{ accountId: number | null; page: number; retry: number; completed: boolean } | undefined>(undefined);
+  const lastTickRef = useRef<number>(Date.now());
+  const countedChapterRef = useRef<string>(recent?.chapter ?? '');
+  const countedPagesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    const alreadySaved = recent?.chapter === chapter.id && recent.page === page;
+    lastTickRef.current = Date.now();
+  }, [chapter.id]);
+
+  useEffect(() => {
+    const chapterNumber = parseChapterNumber(chapter);
+    const completedFinalChapter = isFinalChapterFinished({ page, totalPages, neighbors, item, chapterNumber });
+    const alreadySaved = recent?.chapter === chapter.id && recent.page === page && !completedFinalChapter;
     if (!controls.ready || controls.replaying || !resumeResolved.current || !loaded.has(page) || alreadySaved) return;
     const accountId = controls.account?.id ?? null;
     const previous = lastAttempt.current;
-    if (previous?.accountId === accountId && previous.page === page && previous.retry === resumeAttempt) return;
-    lastAttempt.current = { accountId, page, retry: resumeAttempt };
+    if (
+      previous?.accountId === accountId
+      && previous.page === page
+      && previous.retry === resumeAttempt
+      && previous.completed === completedFinalChapter
+    ) return;
+    lastAttempt.current = { accountId, page, retry: resumeAttempt, completed: completedFinalChapter };
+
+    const now = Date.now();
+    const rawElapsedSec = document.hidden ? 0 : Math.round((now - lastTickRef.current) / 1000);
+    const deltaSeconds = Math.max(0, Math.min(90, rawElapsedSec));
+    lastTickRef.current = now;
+
+    const pageToken = `${chapter.id}:${page}`;
+    const isNewPage = !countedPagesRef.current.has(pageToken);
+    if (isNewPage) countedPagesRef.current.add(pageToken);
+
+    const switchedChapter = Boolean(recent?.chapter && recent.chapter !== chapter.id);
+    let chapterIncrement = 0;
+    if (countedChapterRef.current !== chapter.id && (switchedChapter || !recent?.chaptersRead)) {
+      countedChapterRef.current = chapter.id;
+      chapterIncrement = 1;
+    }
+
+    const baseSeconds = recent?.readSeconds ?? 0;
+    const basePages = recent?.pagesRead ?? 0;
+    const baseChapters = recent?.chaptersRead ?? 0;
     const { key, id, title, year, type, format, poster } = item;
     void controls.recordReading({
-      item: { key, id, title, year, type, format, poster }, chapter: chapter.id, label: chapter.label, language: chapter.language,
-      page, listPage, updated: Date.now(),
-    });
-  }, [controls, loaded, page, recent, chapter, item, listPage, resumeAttempt, resumeResolved]);
+      item: { key, id, title, year, type, format, poster },
+      chapter: chapter.id,
+      label: chapter.label,
+      language: chapter.language,
+      page,
+      listPage,
+      updated: now,
+      readSeconds: baseSeconds + deltaSeconds,
+      pagesRead: basePages + (isNewPage ? 1 : 0),
+      chaptersRead: Math.max(1, baseChapters + chapterIncrement),
+      ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+    }, { completedFinalChapter });
+  }, [controls, loaded, page, totalPages, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved]);
 }
 
 function ReaderTapZones({
@@ -821,6 +918,7 @@ function ReaderSettingsPanel({
   onOledModeChange,
   zoom,
   onAdjustZoom,
+  offlineProps,
 }: Readonly<{
   layout: Layout;
   onLayoutChange: (val: Layout) => void;
@@ -844,6 +942,16 @@ function ReaderSettingsPanel({
   onOledModeChange: (checked: boolean) => void;
   zoom: number;
   onAdjustZoom: (next: number) => void;
+  offlineProps: {
+    cachedCurrent: boolean;
+    caching: boolean;
+    cachedCount: number;
+    cachedBytes: number;
+    autoCache: AutoCacheConfig;
+    onCacheCurrent: () => void;
+    onClearComicCache: () => void;
+    onAutoCacheChange: (next: AutoCacheConfig) => void;
+  };
 }>) {
   return <>
     <div className="af-reader-control-group">
@@ -923,6 +1031,55 @@ function ReaderSettingsPanel({
         <button type="button" aria-pressed={zoom === 1} onClick={() => onAdjustZoom(1)}>100%</button>
         <button type="button" aria-label="Zoom in" disabled={zoom >= 3} onClick={() => onAdjustZoom(zoom + 0.25)}>+</button>
       </fieldset>
+    </div>
+
+    <div className="af-reader-control-group">
+      <span className="af-reader-control-label">
+        Offline reading ({offlineProps.cachedCount} cached · {formatBytesCompact(offlineProps.cachedBytes)})
+      </span>
+      <div className="af-reader-toggles-box">
+        <SwitchField
+          label={`Smart Auto-Cache (next ${offlineProps.autoCache.count} chapters)`}
+          checked={offlineProps.autoCache.enabled}
+          onChange={enabled => offlineProps.onAutoCacheChange({ ...offlineProps.autoCache, enabled })}
+        />
+        {offlineProps.autoCache.enabled && (
+          <>
+            <fieldset className="af-reader-segmented" aria-label="Auto-cache chapter count">
+              {([3, 5, 10] as const).map(count => (
+                <button
+                  key={count}
+                  type="button"
+                  aria-pressed={offlineProps.autoCache.count === count}
+                  onClick={() => offlineProps.onAutoCacheChange({ ...offlineProps.autoCache, count })}
+                >
+                  Next {count}
+                </button>
+              ))}
+            </fieldset>
+            <SwitchField
+              label="Auto-remove read chapters"
+              checked={offlineProps.autoCache.evictRead}
+              onChange={evictRead => offlineProps.onAutoCacheChange({ ...offlineProps.autoCache, evictRead })}
+            />
+          </>
+        )}
+      </div>
+      <div className="af-actions">
+        <button
+          type="button"
+          className="af-button af-secondary af-control-compact"
+          disabled={offlineProps.caching || offlineProps.cachedCurrent}
+          onClick={offlineProps.onCacheCurrent}
+        >
+          {offlineProps.cachedCurrent ? 'Chapter cached offline' : (offlineProps.caching ? 'Caching…' : 'Cache this chapter')}
+        </button>
+        {offlineProps.cachedCount > 0 && (
+          <button type="button" className="af-text-link" onClick={offlineProps.onClearComicCache}>
+            Clear cache
+          </button>
+        )}
+      </div>
     </div>
 
     <div className="af-reader-shortcuts">
@@ -1273,6 +1430,43 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
   const [navError, setNavError] = useState('');
   const [navigationAttempt, setNavigationAttempt] = useState(0);
   const [resumeAttempt, setResumeAttempt] = useState(0);
+  const [autoCache, setAutoCache] = useState<AutoCacheConfig>(readAutoCacheConfig);
+  const [cachedMeta, setCachedMeta] = useState<{ count: number; bytes: number; hasCurrent: boolean }>({ count: 0, bytes: 0, hasCurrent: false });
+  const [cachingChapter, setCachingChapter] = useState(false);
+
+  const refreshOfflineMeta = useCallback(() => {
+    void listOfflineChapters(item.id).then(list => {
+      setCachedMeta({
+        count: list.length,
+        bytes: list.reduce((sum, entry) => sum + entry.totalBytes, 0),
+        hasCurrent: list.some(entry => entry.chapterId === chapter.id),
+      });
+    });
+  }, [item.id, chapter.id]);
+
+  useEffect(() => { refreshOfflineMeta(); }, [refreshOfflineMeta]);
+
+  useEffect(() => {
+    if (!autoCache.enabled || !chapterList.length) return;
+    const currentIndex = chapterList.findIndex(entry => entry.id === chapter.id);
+    if (currentIndex < 0) return;
+    const controller = new AbortController();
+    void runSmartAutoCache({
+      comicId: item.id,
+      comicTitle: item.title,
+      chapters: chapterList,
+      currentIndex,
+      config: autoCache,
+      fetchChapterPages: async nextId => {
+        const res = await request<ChapterContent>(`/api/comics/${item.id}/chapters/${nextId}`, { signal: controller.signal });
+        return Array.isArray(res.pages) ? res.pages : [];
+      },
+      signal: controller.signal,
+    }).then(() => {
+      if (!controller.signal.aborted) refreshOfflineMeta();
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [autoCache, chapterList, chapter.id, item.id, item.title, refreshOfflineMeta]);
 
   const resumeResolved = useRef(Boolean(requestedPage || controls.state !== 'loading'));
   const pendingAlign = useRef(start > 1 ? start : 0);
@@ -1286,7 +1480,7 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
 
   useReaderThemeColor(oledMode);
   useReaderChapters(item.id, chapter.id, chapter.language, navigationAttempt, { setNeighbors, setChapterList, setNavError });
-  useSaveReadingPosition({ controls, loaded, page, recent, chapter, item, listPage, resumeAttempt, resumeResolved });
+  useSaveReadingPosition({ controls, loaded, page, totalPages: pages.length, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved });
   usePreloadPages(item.id, pages, page, layout, neighbors?.next?.entry.id);
   useScrollPageTracking({ layout, pinHud, drawerTab, stageRef, pendingAlign, resumeResolved, setHudVisible, setPage });
 
@@ -1572,6 +1766,32 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
           onOledModeChange: checked => { setOledMode(checked); writeOption('comicOled', checked); },
           zoom,
           onAdjustZoom: adjustZoom,
+          offlineProps: {
+            cachedCurrent: cachedMeta.hasCurrent,
+            caching: cachingChapter,
+            cachedCount: cachedMeta.count,
+            cachedBytes: cachedMeta.bytes,
+            autoCache,
+            onCacheCurrent: () => {
+              if (cachingChapter) return;
+              setCachingChapter(true);
+              void cacheChapterOffline({
+                comicId: item.id,
+                comicTitle: item.title,
+                chapterId: chapter.id,
+                chapterLabel: chapter.label,
+                language: chapter.language,
+                pages,
+              }).then(() => refreshOfflineMeta()).catch(() => {}).finally(() => setCachingChapter(false));
+            },
+            onClearComicCache: () => {
+              void clearOfflineChapters(item.id).then(() => refreshOfflineMeta());
+            },
+            onAutoCacheChange: next => {
+              setAutoCache(next);
+              writeAutoCacheConfig(next);
+            },
+          },
         }}
         chaptersProps={{
           item,

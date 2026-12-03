@@ -18,6 +18,7 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
     toggleWatched: vi.fn(async () => {}),
     markEpisodesWatched: vi.fn(async () => true),
     rate: async () => true,
+    rateEpisode: async () => true,
     setStatus: async () => true,
     setComicStatus: () => undefined,
     setPreference: vi.fn(async () => true),
@@ -33,6 +34,13 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
     renameFolder: () => undefined,
     deleteFolder: async () => true,
     toggleFolderItem: () => undefined,
+    toggleFolderRanked: async () => true,
+    reorderFolderItems: async () => true,
+    saveNote: async () => true,
+    startRewatch: async () => true,
+    toggleRewatchEpisode: async () => true,
+    finishRewatch: async () => true,
+    saveSmartFolder: async () => true,
     importLibrary: async () => ({ totalImported: 0, skipped: 0 }),
     updateAccount: () => {},
     libraryBusy: false,
@@ -436,7 +444,7 @@ describe('PlayerPage regressions', () => {
   });
 
   it('initializes fullscreen as false, supports EmnexAnime video, and supports Theatre mode & Episodes drawer', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return new Response(JSON.stringify({
@@ -473,7 +481,9 @@ describe('PlayerPage regressions', () => {
 
     await waitFor(() => {
       expect(container.querySelector('video')).not.toBeNull();
+      expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/anime/stream/113415/1'))).toBe(true);
     });
+    await act(async () => {});
 
     // Theatre mode toggle in persistent topbar
     const theatreBtn = screen.getAllByRole('button', { name: /Theatre/i })[0];
@@ -724,5 +734,75 @@ describe('PlayerPage regressions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Forced (1)' }));
     expect(screen.queryByRole('button', { name: 'English · Track 1' })).toBeNull();
     expect(screen.getByRole('button', { name: 'English · Track 3 Forced' })).toBeTruthy();
+  });
+
+  it('waits a short buffer after the intro starts before auto-skipping while keeping manual Skip available', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
+        return Response.json({
+          id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 2 }],
+        });
+      }
+      if (url.startsWith('/api/anime/tv/95479')) {
+        return Response.json({ source: { id: 113415, episode: 1 }, emnex: true });
+      }
+      if (url.startsWith('/api/anime/stream/113415/1')) {
+        return Response.json({
+          provider: 'HD-1',
+          type: 'sub',
+          hls: 'https://api.emnexanime.site/hls?u=test',
+          subtitles: [],
+          intro: { start: 85, end: 175 },
+          outro: null,
+        });
+      }
+      if (url === '/api/tv/95479/season/1') {
+        return Response.json({
+          episodes: [
+            { season_number: 1, episode_number: 1, name: 'Ryomen Sukuna', air_date: '2020-10-03' },
+            { season_number: 1, episode_number: 2, name: 'For Myself', air_date: '2020-10-10' },
+          ],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const route = parsePlayerRoute('tv/95479/s1e1')!;
+    const { container } = render(<PlayerPage route={route} controls={makeControls()} />);
+    const video = await waitFor(() => {
+      const node = container.querySelector('video');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+
+    let currentTime = 84;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 1440 });
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => currentTime,
+      set: (value: number) => { currentTime = value; },
+    });
+
+    fireEvent.loadedMetadata(video);
+    await act(async () => {});
+
+    // Entering intro at 85s and 86.9s shows Skip intro without auto-skipping yet
+    currentTime = 85;
+    fireEvent.timeUpdate(video);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Skip intro/i })).toBeTruthy());
+    expect(currentTime).toBe(85);
+
+    currentTime = 86.9;
+    fireEvent.timeUpdate(video);
+    expect(currentTime).toBe(86.9);
+
+    // Reaching the 2-second buffer triggers auto-skip to segment end with Undo
+    currentTime = 87;
+    fireEvent.timeUpdate(video);
+    await waitFor(() => expect(currentTime).toBe(175));
+    expect(screen.getByText(/Skipped intro/i)).toBeTruthy();
   });
 });

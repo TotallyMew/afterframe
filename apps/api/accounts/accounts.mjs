@@ -129,6 +129,8 @@ const setEpisodeVersions = db.prepare(
    ON CONFLICT (account_id, kind, key) DO UPDATE SET updated = greatest(playback_versions.updated, excluded.updated)`);
 const followedSeries = db.prepare(`SELECT account_id, value FROM library WHERE kind = 'saved' AND json_extract(value, '$.type') = 'tv'`,
   `SELECT account_id, value FROM library WHERE kind = 'saved' AND value::jsonb->>'type' = 'tv'`);
+const followedComics = db.prepare(`SELECT account_id, value FROM library WHERE kind = 'saved' AND json_extract(value, '$.type') = 'comic'`,
+  `SELECT account_id, value FROM library WHERE kind = 'saved' AND value::jsonb->>'type' = 'comic'`);
 const getReleaseSnapshot = db.prepare('SELECT value FROM release_snapshots WHERE series_id = ?');
 const setReleaseSnapshot = db.prepare('INSERT INTO release_snapshots VALUES (?, ?) ON CONFLICT(series_id) DO UPDATE SET value = excluded.value');
 const addNotification = db.prepare(`INSERT INTO library (account_id, kind, key, value)
@@ -162,7 +164,7 @@ export async function currentAccount(request) {
 }
 
 export async function readLibrary(id) {
-  const result = Object.fromEntries(['saved', 'progress', 'reading', 'ratings', 'skips', 'watched', 'preferences', 'history', 'notifications', 'folders'].map(kind => [kind, Object.create(null)]));
+  const result = Object.fromEntries(['saved', 'progress', 'reading', 'ratings', 'skips', 'watched', 'preferences', 'history', 'notifications', 'folders', 'notes', 'rewatches', 'smartFolders'].map(kind => [kind, Object.create(null)]));
   for (const row of await listLibrary.all(id)) {
     if (Object.hasOwn(result, row.kind)) result[row.kind][row.key] = JSON.parse(row.value);
   }
@@ -236,6 +238,61 @@ export function storeReleaseEvents(seriesId, followers, makeEvents, lastEpisode 
       await notifyFollowersSequentially(seriesId, sortedFollowers, events, lastEpisode);
     }
     if (snapshot) await setReleaseSnapshot.run(seriesId, JSON.stringify(snapshot));
+  });
+}
+
+export async function comicReleaseTargets() {
+  const targets = new Map();
+  const perAccount = new Map();
+  for (const row of await followedComics.all()) {
+    const count = perAccount.get(row.account_id) || 0;
+    if (count >= maxFollowedSeriesPerAccount) continue;
+    const item = JSON.parse(row.value);
+    if (typeof item?.id !== 'string' || !item.id || watchStatus(item) === 'dropped') continue;
+    perAccount.set(row.account_id, count + 1);
+    const readingRow = await getEntry.get(row.account_id, 'reading', item.key);
+    const language = JSON.parse(readingRow?.value || 'null')?.language || 'en';
+    const targetKey = `${item.id}:${language}`;
+    if (!targets.has(targetKey)) targets.set(targetKey, { comicId: item.id, language, followers: [] });
+    targets.get(targetKey).followers.push({ accountId: row.account_id, title: item.title, watchKey: item.key });
+  }
+  return targets;
+}
+
+function comicSnapshotKey(comicId, language) {
+  const hex = createHash('sha256').update(`comic:${comicId}:${language}`).digest('hex').slice(0, 12);
+  return -Math.max(1, Number.parseInt(hex, 16));
+}
+
+export function storeComicReleaseEvents(comicId, language, followers, makeEvents) {
+  const snapId = comicSnapshotKey(comicId, language);
+  return db.transaction(async () => {
+    await db.lockRelease(snapId);
+    const previous = await releaseSnapshot(snapId);
+    const { snapshot, events } = makeEvents(previous);
+    if (events.length) {
+      const sortedFollowers = [...followers].sort((a, b) => a.accountId - b.accountId);
+      for (const follower of sortedFollowers) {
+        await db.lockAccount(follower.accountId);
+        const followed = await getEntry.get(follower.accountId, 'saved', follower.watchKey);
+        if (!followed || watchStatus(JSON.parse(followed.value)) === 'dropped') continue;
+        const pref = await getEntry.get(follower.accountId, 'preferences', 'notifyMangaChapters');
+        if (pref?.value === 'false') continue;
+        for (const ev of events) {
+          const payload = JSON.stringify({
+            kind: 'comic',
+            comicId,
+            seriesId: 0,
+            title: follower.title,
+            message: ev.message,
+            created: Date.now(),
+            read: false,
+          });
+          await addNotification.run(follower.accountId, ev.key, payload);
+        }
+      }
+    }
+    if (snapshot) await setReleaseSnapshot.run(snapId, JSON.stringify(snapshot));
   });
 }
 
@@ -385,6 +442,18 @@ function sanitizeReadingValue(value, key) {
   if (!isValidReadingPayload(value, key)) return undefined;
   const cleanItem = sanitizeItem(value.item);
   if (!cleanItem) return undefined;
+  const readSeconds = Number.isFinite(value.readSeconds) && value.readSeconds >= 0 && value.readSeconds <= 10_000_000
+    ? Math.round(value.readSeconds)
+    : undefined;
+  const pagesRead = Number.isInteger(value.pagesRead) && value.pagesRead >= 0 && value.pagesRead <= 1_000_000
+    ? value.pagesRead
+    : undefined;
+  const chaptersRead = Number.isInteger(value.chaptersRead) && value.chaptersRead >= 0 && value.chaptersRead <= 100_000
+    ? value.chaptersRead
+    : undefined;
+  const chapterNumber = Number.isFinite(value.chapterNumber) && value.chapterNumber >= 0 && value.chapterNumber <= 100_000
+    ? Math.round(value.chapterNumber * 100) / 100
+    : undefined;
   return {
     item: cleanItem,
     chapter: value.chapter,
@@ -394,13 +463,21 @@ function sanitizeReadingValue(value, key) {
     listPage: value.listPage,
     updated: value.updated,
     ...(value.source ? { source: value.source } : {}),
+    ...(readSeconds !== undefined ? { readSeconds } : {}),
+    ...(pagesRead !== undefined ? { pagesRead } : {}),
+    ...(chaptersRead !== undefined ? { chaptersRead } : {}),
+    ...(chapterNumber !== undefined ? { chapterNumber } : {}),
   };
 }
+
+const episodeRatingKeyPattern = /^tv-[1-9]\d{0,9}\/[a-z0-9._-]{1,48}$/i;
 
 function sanitizeRatingValue(value, key) {
   const maxScore = value?.scale === 10 ? 10 : 5;
   if (!Number.isInteger(value?.score) || value.score < 1 || value.score > maxScore) return undefined;
-  if (value.item?.key !== key || typeof value.item.title !== 'string' || !['movie', 'tv', 'comic'].includes(value.item.type)) return undefined;
+  const isEpisodeKey = typeof key === 'string' && episodeRatingKeyPattern.test(key) && value?.item?.type === 'tv' && key.startsWith(`${value.item.key}/`);
+  if (!isEpisodeKey && value.item?.key !== key) return undefined;
+  if (typeof value.item?.title !== 'string' || !['movie', 'tv', 'comic'].includes(value.item.type)) return undefined;
   const cleanItem = sanitizeItem(value.item);
   if (!cleanItem) return undefined;
   return ratingOnTen({
@@ -496,7 +573,68 @@ function sanitizeFolderValue(value, key) {
   if (!ALLOWED_FOLDER_COLORS.has(color) || !Number.isFinite(value?.created) || !Number.isFinite(value?.updated)) return undefined;
   const items = sanitizeFolderItems(value.items);
   if (!items) return undefined;
-  return { id: key, name, color, items, created: value.created, updated: value.updated };
+  return {
+    id: key, name, color, items, created: value.created, updated: value.updated,
+    ...(value.ranked === true ? { ranked: true } : {}),
+  };
+}
+
+function sanitizeNoteValue(value, key) {
+  const text = typeof value?.text === 'string' ? value.text.trim() : '';
+  const title = typeof value?.title === 'string' ? value.title.trim() : '';
+  if (!text || text.length > 2000 || !title || title.length > 300 || !Number.isFinite(value?.updated)) return undefined;
+  return {
+    key,
+    title,
+    text,
+    ...(value.spoiler === true ? { spoiler: true } : {}),
+    updated: value.updated,
+  };
+}
+
+function sanitizeRewatchValue(value, key) {
+  const title = typeof value?.title === 'string' ? value.title.trim() : '';
+  if (value?.itemKey !== key || !title || title.length > 300 || !Number.isInteger(value?.count) || value.count < 0 || value.count > 1000) return undefined;
+  if (!Number.isFinite(value?.updated)) return undefined;
+  const rawHistory = Array.isArray(value.history) ? value.history.slice(0, 100) : [];
+  const history = rawHistory
+    .filter(run => run && Number.isInteger(run.runNumber) && run.runNumber >= 1 && Number.isFinite(run.startedAt) && Number.isFinite(run.completedAt))
+    .map(run => ({ runNumber: run.runNumber, startedAt: run.startedAt, completedAt: run.completedAt }));
+  let activeRun;
+  if (value.activeRun && typeof value.activeRun === 'object') {
+    const ar = value.activeRun;
+    if (Number.isInteger(ar.runNumber) && ar.runNumber >= 1 && Number.isFinite(ar.startedAt) && Array.isArray(ar.episodes)) {
+      const eps = ar.episodes.slice(0, 5000).filter(ep => typeof ep === 'string' && ep.length <= 145);
+      activeRun = { runNumber: ar.runNumber, startedAt: ar.startedAt, episodes: [...new Set(eps)] };
+    }
+  }
+  return {
+    itemKey: key,
+    title,
+    count: value.count,
+    ...(activeRun ? { activeRun } : {}),
+    history,
+    updated: value.updated,
+  };
+}
+
+function sanitizeSmartFolderValue(value, key) {
+  const name = typeof value?.name === 'string' ? value.name.trim() : '';
+  const color = value?.color === undefined ? 'steel' : value.color;
+  if (value?.id !== key || !name || name.length > 50 || /[\x00-\x1f\x7f]/.test(name)) return undefined;
+  if (!ALLOWED_FOLDER_COLORS.has(color) || !Number.isFinite(value?.created) || !Number.isFinite(value?.updated)) return undefined;
+  const r = value?.rules;
+  if (!r || typeof r !== 'object' || !['video', 'reading'].includes(r.mode)) return undefined;
+  const rules = {
+    mode: r.mode,
+    ...(typeof r.mediaType === 'string' && ['', 'movie', 'tv', 'anime'].includes(r.mediaType) ? { mediaType: r.mediaType } : {}),
+    ...(typeof r.status === 'string' && ['', 'active', 'watching', 'completed', 'hold', 'dropped', 'planned'].includes(r.status) ? { status: r.status } : {}),
+    ...(Number.isFinite(r.minRating) && r.minRating >= 0 && r.minRating <= 10 ? { minRating: r.minRating } : {}),
+    ...(Number.isFinite(r.maxRuntime) && r.maxRuntime >= 0 && r.maxRuntime <= 600 ? { maxRuntime: r.maxRuntime } : {}),
+    ...(typeof r.genre === 'string' && r.genre.length <= 60 ? { genre: r.genre } : {}),
+    ...(typeof r.format === 'string' && r.format.length <= 30 ? { format: r.format } : {}),
+  };
+  return { id: key, name, color, rules, created: value.created, updated: value.updated };
 }
 
 function isValidSkipSegment(segment, seenKinds) {
@@ -526,6 +664,9 @@ const LIBRARY_VALUE_SANITIZERS = {
   watched: sanitizeWatchedValue,
   progress: sanitizeProgressValue,
   folders: sanitizeFolderValue,
+  notes: sanitizeNoteValue,
+  rewatches: sanitizeRewatchValue,
+  smartFolders: sanitizeSmartFolderValue,
   skips: sanitizeSkipValue,
 };
 
@@ -664,7 +805,7 @@ function applyLibraryEntryChange({ accountId, kind, key, entry, timestamp, expec
   });
 }
 
-const VALID_LIBRARY_KINDS = new Set(['saved', 'ratings', 'progress', 'reading', 'skips', 'watched', 'preferences', 'history', 'folders']);
+const VALID_LIBRARY_KINDS = new Set(['saved', 'ratings', 'progress', 'reading', 'skips', 'watched', 'preferences', 'history', 'folders', 'notes', 'rewatches', 'smartFolders']);
 
 async function handleLibraryUpdate(account, body) {
   if (!account) return status(401, 'Sign in to update this library.');
@@ -681,7 +822,7 @@ async function handleLibraryUpdate(account, body) {
   return applyLibraryEntryChange({ accountId: account.id, kind, key, entry, timestamp, expectedAt });
 }
 
-const IMPORT_ALLOWED_KINDS = ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'preferences', 'folders'];
+const IMPORT_ALLOWED_KINDS = ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'preferences', 'folders', 'notes', 'rewatches', 'smartFolders'];
 const LIBRARY_KEY_PATTERN = /^[a-z0-9][\w.-]*(?:\/[\w-]+)?$/i;
 
 function collectImportBucketOps(kind, bucket, validOps, state) {

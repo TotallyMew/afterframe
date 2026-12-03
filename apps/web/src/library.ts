@@ -1,4 +1,4 @@
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnime, matchesVideoCategory } from '@afterframe/shared/discover';
 import { hasUnwatchedRelease, isSpecialEpisodeKey, regularSeriesCounts } from '@afterframe/shared/library';
 import { withGuestLibraryLock, writeGuestRecords } from '@afterframe/shared/guest-storage';
 import { watchedSeconds, type preferenceDefaults } from '@afterframe/shared/playback';
@@ -30,6 +30,49 @@ export type Folder = {
   name: string;
   color: FolderColor;
   items: string[];
+  ranked?: boolean;
+  created: number;
+  updated: number;
+};
+
+export type PersonalNote = {
+  key: string;
+  title: string;
+  text: string;
+  spoiler?: boolean;
+  updated: number;
+};
+
+export type RewatchRun = {
+  runNumber: number;
+  startedAt: number;
+  episodes: string[];
+};
+
+export type RewatchRecord = {
+  itemKey: string;
+  title: string;
+  count: number;
+  activeRun?: RewatchRun;
+  history: { runNumber: number; startedAt: number; completedAt: number }[];
+  updated: number;
+};
+
+export type SmartFolderRules = {
+  mode: 'video' | 'reading';
+  mediaType?: '' | 'movie' | 'tv' | 'anime';
+  status?: '' | 'active' | WatchStatus;
+  minRating?: number;
+  maxRuntime?: number;
+  genre?: string;
+  format?: string;
+};
+
+export type SmartFolder = {
+  id: string;
+  name: string;
+  color: FolderColor;
+  rules: SmartFolderRules;
   created: number;
   updated: number;
 };
@@ -61,7 +104,19 @@ export type Preferences = Partial<
     level: number;
   }
 >;
-export type Reading = { item: Comic; chapter: string; label: string; page: number; language: string; listPage: number; updated: number };
+export type Reading = {
+  item: Comic;
+  chapter: string;
+  label: string;
+  page: number;
+  language: string;
+  listPage: number;
+  updated: number;
+  readSeconds?: number;
+  pagesRead?: number;
+  chaptersRead?: number;
+  chapterNumber?: number;
+};
 export type History = {
   item: Title;
   episode?: EpisodePosition;
@@ -73,7 +128,7 @@ export type History = {
   coverage: number;
   completed: boolean;
 };
-type Notification = { seriesId: number; title: string; message: string; source?: string; read: boolean; created: number };
+type Notification = { kind?: 'tv' | 'comic'; seriesId: number; comicId?: string; title: string; message: string; source?: string; read: boolean; created: number };
 export type Library = {
   saved: Record<string, SavedTitle>;
   watched: Record<string, WatchedEntry>;
@@ -84,6 +139,9 @@ export type Library = {
   history: Record<string, History>;
   notifications: Record<string, Notification>;
   folders?: Record<string, Folder>;
+  notes?: Record<string, PersonalNote>;
+  rewatches?: Record<string, RewatchRecord>;
+  smartFolders?: Record<string, SmartFolder>;
 };
 type Account = { id: number; username: string };
 type Session = { account: Account | null; library: Library };
@@ -106,6 +164,9 @@ export function guestLibrary(): Library {
     preferences: readGuest('preferences', {}),
     reading: readGuest('reading', {}), history: readGuest('history', {}),
     notifications: {}, folders: readGuest('folders', {}),
+    notes: readGuest('notes', {}),
+    rewatches: readGuest('rewatches', {}),
+    smartFolders: readGuest('smartFolders', {}),
   };
 }
 
@@ -146,6 +207,9 @@ export function clearGuestLibrary() {
       ['reading', {}],
       ['history', {}],
       ['folders', {}],
+      ['notes', {}],
+      ['rewatches', {}],
+      ['smartFolders', {}],
     ]);
   });
 }
@@ -171,6 +235,9 @@ export function buildLibraryExport(library: Library): LibraryExportBundle {
       reading: library.reading,
       history: library.history,
       folders: library.folders ?? {},
+      notes: library.notes ?? {},
+      rewatches: library.rewatches ?? {},
+      smartFolders: library.smartFolders ?? {},
     },
   };
 }
@@ -180,7 +247,7 @@ export function parseLibraryImport(raw: unknown): Partial<Library> | null {
   const candidate = (raw as { library?: unknown }).library && typeof (raw as { library?: unknown }).library === 'object'
     ? (raw as { library: Record<string, unknown> }).library
     : (raw as Record<string, unknown>);
-  const kinds = ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'preferences', 'folders'] as const;
+  const kinds = ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'preferences', 'folders', 'notes', 'rewatches', 'smartFolders'] as const;
   const out: Partial<Library> = {};
   let hasBucket = false;
   for (const kind of kinds) {
@@ -284,13 +351,15 @@ export interface LibraryStatsData {
   rewatched: number;
   episodes: number;
   activeReads: number;
+  readingSeconds: number;
+  readingHours: number;
+  chaptersRead: number;
+  pagesRead: number;
+  avgMinutesPerChapter: number | null;
 }
 
 function matchesVideoType(item: Title | undefined, mediaType: LibraryMediaFilter): boolean {
-  if (!item || item.type === ('comic' as string)) return false;
-  if (!mediaType) return true;
-  if (mediaType === 'anime') return isAnime(item.originalLanguage, item.genreIds);
-  return item.type === mediaType;
+  return matchesVideoCategory(item, mediaType);
 }
 
 function matchesStatsFilter(item: Title | Comic, mode: 'video' | 'reading', mediaType: LibraryMediaFilter): boolean {
@@ -360,26 +429,54 @@ export function computeLibraryStats(
   }
   const totalEntries = entries.length;
 
-  const ratedScores = Object.values(library.ratings)
-    .filter(entry => matchesStatsFilter(entry.item, mode, mediaType))
-    .map(entry => savedRating(entry))
+  const ratedScores = Object.entries(library.ratings)
+    .filter(([key, entry]) => !key.includes('/') && matchesStatsFilter(entry.item, mode, mediaType))
+    .map(([, entry]) => savedRating(entry))
     .filter(score => score > 0);
   const meanScore = ratedScores.length
     ? ratedScores.reduce((sum, score) => sum + score, 0) / ratedScores.length
     : null;
 
   if (mode === 'reading') {
+    const readingEntries = Object.values(library.reading);
+    let readingSeconds = 0;
+    let chaptersRead = 0;
+    let pagesRead = 0;
+    let timedChapters = 0;
+    let timedSeconds = 0;
+    for (const entry of readingEntries) {
+      const secs = Number.isFinite(entry.readSeconds) && (entry.readSeconds ?? 0) > 0 ? (entry.readSeconds ?? 0) : 0;
+      const chs = Number.isFinite(entry.chaptersRead) && (entry.chaptersRead ?? 0) > 0
+        ? (entry.chaptersRead ?? 0)
+        : (Number.isFinite(entry.chapterNumber) && (entry.chapterNumber ?? 0) > 0 ? Math.floor(entry.chapterNumber ?? 0) : 0);
+      const pgs = Number.isFinite(entry.pagesRead) && (entry.pagesRead ?? 0) > 0 ? (entry.pagesRead ?? 0) : Math.max(0, entry.page || 0);
+      readingSeconds += secs;
+      chaptersRead += chs;
+      pagesRead += pgs;
+      if (secs > 0 && chs > 0) {
+        timedSeconds += secs;
+        timedChapters += chs;
+      }
+    }
+    const avgMinutesPerChapter = timedChapters > 0 && timedSeconds >= 30
+      ? Math.round((timedSeconds / 60 / timedChapters) * 10) / 10
+      : null;
     return {
       mode,
       mediaType: '',
-      days: 0,
+      days: readingSeconds / 86400,
       meanScore,
       ratedCount: ratedScores.length,
       counts,
       totalEntries,
       rewatched: 0,
       episodes: 0,
-      activeReads: Object.keys(library.reading).length,
+      activeReads: readingEntries.length,
+      readingSeconds,
+      readingHours: readingSeconds / 3600,
+      chaptersRead,
+      pagesRead,
+      avgMinutesPerChapter,
     };
   }
 
@@ -387,6 +484,12 @@ export function computeLibraryStats(
   const watchedTotals = computeWatchedTotals(library.watched, mediaType, historyTotals.coveredMediaKeys);
   const movieSeconds = computeUnrecordedCompletedMovieSeconds(entries, library, historyTotals.coveredMediaKeys);
   const totalSeconds = historyTotals.totalSeconds + watchedTotals.extraSeconds + movieSeconds;
+
+  const explicitRewatches = Object.values(library.rewatches ?? {}).reduce((sum, entry) => {
+    const saved = library.saved[entry.itemKey];
+    if (saved && saved.type !== 'comic' && !matchesVideoType(saved, mediaType)) return sum;
+    return sum + Math.max(0, entry.count || 0);
+  }, 0);
 
   return {
     mode,
@@ -396,9 +499,14 @@ export function computeLibraryStats(
     ratedCount: ratedScores.length,
     counts,
     totalEntries,
-    rewatched: historyTotals.rewatched,
+    rewatched: historyTotals.rewatched + explicitRewatches,
     episodes: watchedTotals.episodes,
     activeReads: 0,
+    readingSeconds: 0,
+    readingHours: 0,
+    chaptersRead: 0,
+    pagesRead: 0,
+    avgMinutesPerChapter: null,
   };
 }
 
@@ -454,7 +562,7 @@ function replaceEntry<T>(records: Record<string, T>, key: string, value: T | nul
   return next;
 }
 
-type MutationKind = 'saved' | 'watched' | 'ratings' | 'preferences' | 'reading' | 'progress' | 'history' | 'folders' | 'complete-series' | 'notification';
+type MutationKind = 'saved' | 'watched' | 'ratings' | 'preferences' | 'reading' | 'progress' | 'history' | 'folders' | 'notes' | 'rewatches' | 'smartFolders' | 'complete-series' | 'notification';
 type DeferredEdit = {
   accountId: number;
   key: string;
@@ -577,7 +685,7 @@ function applyCompletedSeries(library: Library, item: Title, completed: SavedTit
 }
 
 const forbiddenImportKeys = new Set(['__proto__', 'constructor', 'prototype']);
-const importBucketKinds = ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'folders'] as const;
+const importBucketKinds = ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'folders', 'notes', 'rewatches', 'smartFolders'] as const;
 
 function mergeImportBucket(
   target: Record<string, { updated?: number; added?: number }>,
@@ -625,6 +733,9 @@ function mergeGuestLibraryImport(current: Library, incoming: Partial<Library>) {
     reading: { ...current.reading },
     history: { ...current.history },
     folders: { ...current.folders },
+    notes: { ...current.notes },
+    rewatches: { ...current.rewatches },
+    smartFolders: { ...current.smartFolders },
     preferences: { ...current.preferences },
   };
   let totalImported = 0;
@@ -710,7 +821,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     identity.current = account?.id ?? null;
     expiredIdentity.current = null;
     const fullLibrary: Library = account
-      ? { saved: {}, watched: {}, ratings: {}, progress: {}, preferences: {}, reading: {}, history: {}, notifications: {}, folders: {}, ...library }
+      ? { saved: {}, watched: {}, ratings: {}, progress: {}, preferences: {}, reading: {}, history: {}, notifications: {}, folders: {}, notes: {}, rewatches: {}, smartFolders: {}, ...library }
       : guestLibrary();
     setSession({ account, library: fullLibrary });
     setState(account ? 'account' : 'guest');
@@ -998,12 +1109,35 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     return drainQueuedReading(account, send, key, accountId);
   }
 
-  function recordReading(entry: Reading) {
+  function maybeAutoAddReading(item: Comic, at = Date.now(), completedFinalChapter = false) {
+    if (sessionRef.current.library.preferences.autoAddReading === false) return;
+    if (item.type !== 'comic') return;
+    const currentSaved = sessionRef.current.library.saved[item.key];
+    if (!currentSaved) {
+      const watchStatus: WatchStatus = completedFinalChapter ? 'completed' : 'watching';
+      recordPlaybackEntry('saved', item.key, {
+        ...item,
+        added: at,
+        watchStatus,
+        ...(completedFinalChapter ? { completedAt: at } : {}),
+      }, at);
+    } else if (currentSaved.type === 'comic') {
+      const status = currentSaved.watchStatus;
+      if (completedFinalChapter && (!status || status === 'planned' || status === 'watching')) {
+        recordPlaybackEntry('saved', item.key, { ...currentSaved, watchStatus: 'completed' as const, completedAt: at }, at);
+      } else if (!completedFinalChapter && (!status || status === 'planned')) {
+        recordPlaybackEntry('saved', item.key, { ...currentSaved, watchStatus: 'watching' as const }, at);
+      }
+    }
+  }
+
+  function recordReading(entry: Reading, options?: { completedFinalChapter?: boolean }) {
     if (!readyRef.current || replayingRef.current) return;
     const key = entry.item.key;
     const mutationKey = `reading/${key}`;
     const accountId = sessionRef.current.account?.id ?? null;
     queuedReading.current.set(key, { accountId, entry });
+    maybeAutoAddReading(entry.item, entry.updated, options?.completedFinalChapter === true);
     if (running.current.has(mutationKey)) return;
     return change(mutationKey, async (account, send) => {
       try {
@@ -1069,6 +1203,120 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
         return guestLibrary;
       }
       await send({ accountId: account.id, kind: 'folders', key: id, value: folder, label, at: Date.now() });
+      return update;
+    });
+  }
+
+  function toggleFolderRanked(id: string) {
+    const existing = sessionRef.current.library.folders?.[id];
+    if (!existing) return Promise.resolve(false);
+    const nextRanked = !existing.ranked;
+    const updated: Folder = { ...existing, ranked: nextRanked || undefined, updated: Date.now() };
+    return saveFolder(updated, id, nextRanked ? `Enabled ranking on “${existing.name}”` : `Disabled ranking on “${existing.name}”`);
+  }
+
+  function reorderFolderItems(id: string, nextItems: string[]) {
+    const existing = sessionRef.current.library.folders?.[id];
+    if (!existing) return Promise.resolve(false);
+    const updated: Folder = { ...existing, items: nextItems, updated: Date.now() };
+    return saveFolder(updated, id, `Reordered “${existing.name}”`);
+  }
+
+  function saveNote(key: string, title: string, rawText: string, spoiler = false) {
+    const text = rawText.trim().slice(0, 2000);
+    const note: PersonalNote | null = text
+      ? { key, title: title.slice(0, 300), text, ...(spoiler ? { spoiler: true } : {}), updated: Date.now() }
+      : null;
+    return change(`note/${key}`, async (account, send) => {
+      const update = (library: Library) => ({
+        ...library,
+        notes: replaceEntry(library.notes ?? {}, key, note),
+      });
+      if (!account) {
+        await guestChange(update, ['notes']);
+        return guestLibrary;
+      }
+      await send({ accountId: account.id, kind: 'notes', key, value: note, label: note ? `Saved note for “${title}”` : `Removed note for “${title}”`, at: Date.now() });
+      return update;
+    });
+  }
+
+  function saveRewatch(itemKey: string, record: RewatchRecord | null, label: string) {
+    return change(`rewatch/${itemKey}`, async (account, send) => {
+      const update = (library: Library) => ({
+        ...library,
+        rewatches: replaceEntry(library.rewatches ?? {}, itemKey, record),
+      });
+      if (!account) {
+        await guestChange(update, ['rewatches']);
+        return guestLibrary;
+      }
+      await send({ accountId: account.id, kind: 'rewatches', key: itemKey, value: record, label, at: Date.now() });
+      return update;
+    });
+  }
+
+  function startRewatch(item: Title) {
+    const existing = sessionRef.current.library.rewatches?.[item.key];
+    const now = Date.now();
+    const nextRunNumber = (existing?.count ?? 0) + 2;
+    const next: RewatchRecord = {
+      itemKey: item.key,
+      title: item.title,
+      count: existing?.count ?? 0,
+      history: existing?.history ?? [],
+      activeRun: { runNumber: nextRunNumber, startedAt: now, episodes: [] },
+      updated: now,
+    };
+    return saveRewatch(item.key, next, `Started rewatch #${nextRunNumber} of “${item.title}”`);
+  }
+
+  function toggleRewatchEpisode(item: Title, epKey: string) {
+    const existing = sessionRef.current.library.rewatches?.[item.key];
+    if (!existing?.activeRun) return Promise.resolve(false);
+    const has = existing.activeRun.episodes.includes(epKey);
+    const episodes = has
+      ? existing.activeRun.episodes.filter(k => k !== epKey)
+      : [...existing.activeRun.episodes, epKey];
+    const next: RewatchRecord = {
+      ...existing,
+      activeRun: { ...existing.activeRun, episodes },
+      updated: Date.now(),
+    };
+    return saveRewatch(item.key, next, `Updated rewatch progress for “${item.title}”`);
+  }
+
+  function finishRewatch(item: Title, cancel = false) {
+    const existing = sessionRef.current.library.rewatches?.[item.key];
+    if (!existing?.activeRun) return Promise.resolve(false);
+    const now = Date.now();
+    const next: RewatchRecord = cancel
+      ? { itemKey: existing.itemKey, title: existing.title, count: existing.count, history: existing.history, updated: now }
+      : {
+        itemKey: existing.itemKey,
+        title: existing.title,
+        count: existing.count + 1,
+        history: [...existing.history, { runNumber: existing.activeRun.runNumber, startedAt: existing.activeRun.startedAt, completedAt: now }],
+        updated: now,
+      };
+    return saveRewatch(
+      item.key,
+      next,
+      cancel ? `Canceled rewatch of “${item.title}”` : `Completed rewatch #${existing.activeRun.runNumber} of “${item.title}”`,
+    );
+  }
+
+  function saveSmartFolder(folder: SmartFolder | null, id: string, label: string) {
+    return change(`smartFolder/${id}`, async (account, send) => {
+      const update = (library: Library) => ({
+        ...library,
+        smartFolders: replaceEntry(library.smartFolders ?? {}, id, folder),
+      });
+      if (!account) {
+        await guestChange(update, ['smartFolders']);
+        return guestLibrary;
+      }
+      await send({ accountId: account.id, kind: 'smartFolders', key: id, value: folder, label, at: Date.now() });
       return update;
     });
   }
@@ -1196,6 +1444,15 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       item.key,
       score ? { item, score, scale: 10, updated: Date.now() } : null,
       score ? `Rated “${item.title}” ${score}/10` : `Cleared rating for “${item.title}”`,
+    );
+  }
+
+  function rateEpisode(item: Title, epKey: string, episodeTitle: string, score: number) {
+    return edit(
+      'ratings',
+      epKey,
+      score ? { item, score, scale: 10, updated: Date.now() } : null,
+      score ? `Rated ${episodeTitle} ${score}/10` : `Cleared rating for ${episodeTitle}`,
     );
   }
 
@@ -1372,7 +1629,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       totalImported = merged.totalImported;
       skipped = merged.skipped;
       return merged.next;
-    }, ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'folders', 'preferences']);
+    }, ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'folders', 'notes', 'rewatches', 'smartFolders', 'preferences']);
     if (identity.current === null) {
       setSession(current => ({ ...current, library: guestLibrary() }));
     }
@@ -1381,10 +1638,11 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
 
   const isPending = (key: string) => pending.includes(key);
   return {
-    ...session, ready, state, isPending, completing, problems, error, refresh, toggleSaved, toggleWatched, markEpisodesWatched, rate, setStatus, setComicStatus, setPreference,
+    ...session, ready, state, isPending, completing, problems, error, refresh, toggleSaved, toggleWatched, markEpisodesWatched, rate, rateEpisode, setStatus, setComicStatus, setPreference,
     recordReading, removeReading, recordProgress, recordHistory, removeHistory, clearHistory,
     markNotification, markAllNotificationsRead,
-    createFolder, renameFolder, deleteFolder, toggleFolderItem,
+    createFolder, renameFolder, deleteFolder, toggleFolderItem, toggleFolderRanked, reorderFolderItems,
+    saveNote, startRewatch, toggleRewatchEpisode, finishRewatch, saveSmartFolder,
     importLibrary,
     updateAccount, libraryBusy: pending.length > 0 || replaying,
     recoverable: session.account ? deferred.filter(entry => session.account?.id === entry.accountId) : [],

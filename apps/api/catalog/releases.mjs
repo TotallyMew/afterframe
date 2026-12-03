@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { releaseSnapshot, releaseTargets, storeReleaseEvents } from '../accounts/accounts.mjs';
+import { comicReleaseTargets, releaseSnapshot, releaseTargets, storeComicReleaseEvents, storeReleaseEvents } from '../accounts/accounts.mjs';
 
 const checkInterval = 15 * 60000;
 
@@ -75,9 +75,46 @@ async function checkSeriesBatch(batch, targets, loadDetails, loadSeason, index =
   await checkSeriesBatch(batch, targets, loadDetails, loadSeason, index + 1);
 }
 
-export function monitorReleases(loadDetails, canLoad, loadSeason) {
+export function comicReleaseEvents(comicId, latest, previous) {
+  if (!latest?.id || !latest?.label) return { snapshot: previous, events: [] };
+  const snapshot = { id: latest.id, label: latest.label, at: latest.at || '' };
+  if (!previous) return { snapshot, events: [] };
+  if (previous.id === snapshot.id || (previous.at && snapshot.at && snapshot.at < previous.at)) {
+    return { snapshot: previous, events: [] };
+  }
+  const safeId = String(latest.id).replace(/[^a-z0-9_-]/gi, '').slice(0, 48);
+  const safeComic = String(comicId).replace(/[^a-z0-9_-]/gi, '').slice(0, 32);
+  return {
+    snapshot,
+    events: [{
+      key: `comic-${safeComic}-${safeId}`,
+      message: `${latest.label} is now available.`,
+    }],
+  };
+}
+
+export function monitorReleases(loadDetails, canLoad, loadSeason, loadComicLatest = null) {
   let cursor = 0;
+  let comicCursor = 0;
   let running = false;
+  async function checkComics() {
+    if (typeof loadComicLatest !== 'function') return;
+    const targets = await comicReleaseTargets();
+    const keys = [...targets.keys()].sort();
+    if (!keys.length) return;
+    if (comicCursor >= keys.length) comicCursor = 0;
+    for (const key of keys.slice(comicCursor, comicCursor + 12)) {
+      const target = targets.get(key);
+      if (!target) continue;
+      try {
+        const latest = await loadComicLatest(target.comicId, target.language);
+        if (latest) {
+          await storeComicReleaseEvents(target.comicId, target.language, target.followers, previous => comicReleaseEvents(target.comicId, latest, previous));
+        }
+      } catch { /* Preserve baseline on transient comic provider failure. */ }
+    }
+    comicCursor += 12;
+  }
   async function check() {
     if (running) return;
     running = true;
@@ -89,10 +126,12 @@ export function monitorReleases(loadDetails, canLoad, loadSeason) {
         return [];
       });
       await processAnnouncements(announcements, targets);
-      if (!canLoad() || !series.length) return;
-      if (cursor >= series.length) cursor = 0;
-      await checkSeriesBatch(series.slice(cursor, cursor + 20), targets, loadDetails, loadSeason);
-      cursor += 20;
+      if (canLoad() && series.length) {
+        if (cursor >= series.length) cursor = 0;
+        await checkSeriesBatch(series.slice(cursor, cursor + 20), targets, loadDetails, loadSeason);
+        cursor += 20;
+      }
+      await checkComics();
     } finally { running = false; }
   }
   const run = () => {

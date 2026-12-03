@@ -1,0 +1,158 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AmbientScreensaver, describeFocusedElement, findSpatialTarget, pickScreensaverSlides, readCouchMode, writeCouchMode } from '../CouchMode';
+import type { Library, LibraryControls } from '../library';
+import { WatchPartyButton } from '../player/WatchParty';
+import { RemoteCompanionPage } from '../RemoteCompanion';
+import { ToastProvider } from '../Toast';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  delete document.documentElement.dataset.couch;
+  vi.restoreAllMocks();
+});
+
+const couchLibrary: Library = {
+  saved: {
+    'movie-1': { key: 'movie-1', id: 1, type: 'movie', title: 'Blade Runner 2049', year: '2017', backdrop: '/b1.jpg', poster: '/p1.jpg', added: 1000, watchStatus: 'completed' },
+    'movie-2': { key: 'movie-2', id: 2, type: 'movie', title: 'Dune', year: '2021', backdrop: '/b2.jpg', poster: '/p2.jpg', added: 2000, watchStatus: 'planned' },
+  },
+  watched: {},
+  ratings: {
+    'movie-1': { item: { key: 'movie-1', id: 1, type: 'movie', title: 'Blade Runner 2049' }, score: 10, scale: 10, updated: 1000 },
+  },
+  progress: {},
+  preferences: {},
+  reading: {},
+  history: {},
+  notifications: {},
+  folders: {},
+};
+
+function makeControls(): LibraryControls {
+  return {
+    account: null,
+    library: couchLibrary,
+    ready: true,
+    state: 'guest',
+    isPending: () => false,
+    completing: [],
+    problems: {},
+    error: '',
+    refresh: async () => {},
+    toggleSaved: async () => true,
+    toggleWatched: async () => {},
+    markEpisodesWatched: async () => true,
+    rate: async () => true,
+    rateEpisode: async () => true,
+    setStatus: async () => true,
+    setComicStatus: () => undefined,
+    setPreference: async () => true,
+    recordReading: () => undefined,
+    removeReading: async () => true,
+    recordProgress: () => {},
+    recordHistory: () => {},
+    removeHistory: () => undefined,
+    clearHistory: async () => true,
+    markNotification: async () => true,
+    markAllNotificationsRead: async () => true,
+    createFolder: async () => undefined,
+    renameFolder: async () => true,
+    deleteFolder: async () => true,
+    toggleFolderItem: async () => true,
+    toggleFolderRanked: async () => true,
+    reorderFolderItems: async () => true,
+    saveNote: async () => true,
+    startRewatch: async () => true,
+    toggleRewatchEpisode: async () => true,
+    finishRewatch: async () => true,
+    saveSmartFolder: async () => true,
+    importLibrary: async () => ({ totalImported: 0, skipped: 0 }),
+    updateAccount: () => {},
+    libraryBusy: false,
+    recoverable: [],
+    hasDeferredForOtherAccount: false,
+    recover: async () => {},
+    removeDeferred: () => {},
+    replaying: false,
+    recoveryStatus: '',
+    recoveryError: '',
+    undoable: undefined,
+    undo: async () => {},
+    mutationMessage: '',
+  };
+}
+
+describe('Phase 5 features (#23, #39, #58, #59)', () => {
+  it('opens Watch Party setup dialog with create and join controls (#23)', () => {
+    render(
+      <ToastProvider>
+        <WatchPartyButton title="Dune" mediaPath="/movie/2/watch" defaultName="Alex" />
+      </ToastProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Watch Party/i }));
+    expect(screen.getByText('Start a new Watch Party')).toBeTruthy();
+    expect(screen.getByPlaceholderText('ABCDEF')).toBeTruthy();
+  });
+
+  it('finds the closest spatial navigation target in Couch Mode (#39)', () => {
+    const a = document.createElement('button');
+    const b = document.createElement('button');
+    const c = document.createElement('button');
+    const target = findSpatialTarget(
+      { left: 0, top: 0, width: 100, height: 50 },
+      [
+        { element: a, rect: { left: 140, top: 0, width: 100, height: 50 } },
+        { element: b, rect: { left: 300, top: 0, width: 100, height: 50 } },
+        { element: c, rect: { left: 140, top: 200, width: 100, height: 50 } },
+      ],
+      'right',
+    );
+    expect(target).toBe(a);
+
+    writeCouchMode(true);
+    expect(readCouchMode()).toBe(true);
+    expect(document.documentElement.dataset.couch).toBe('true');
+  });
+
+  it('renders Phone Remote D-pad, live selected TV item, and tabs when paired (#58)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({
+        code: 'ABC234',
+        paired: true,
+        nowPlaying: {
+          path: '/tv',
+          title: 'TV Shows',
+          mediaKey: '',
+          paused: true,
+          isPlaying: false,
+          focusedLabel: 'Severance',
+          focusedKind: 'Title',
+        },
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    render(<RemoteCompanionPage initialCode="ABC234" controls={makeControls()} />);
+    expect(await screen.findByText('ABC234')).toBeTruthy();
+    expect(await screen.findByText('Severance')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'OK' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Send to TV' })).toBeTruthy();
+
+    const card = document.createElement('article');
+    card.className = 'af-media-card';
+    card.innerHTML = '<a href="/tv/2"><strong>Severance</strong></a>';
+    const link = card.querySelector('a')!;
+    expect(describeFocusedElement(link)).toEqual({ label: 'Severance', kind: 'Title' });
+  });
+
+  it('selects curated favorites and Plan to Watch titles for the Ambient Screensaver (#59)', () => {
+    const slides = pickScreensaverSlides(couchLibrary);
+    expect(slides.length).toBe(2);
+    render(<AmbientScreensaver slides={slides} onDismiss={() => {}} />);
+    expect(screen.getByText('Afterframe Cinema Ambient')).toBeTruthy();
+    expect(screen.getByText('Blade Runner 2049')).toBeTruthy();
+  });
+});

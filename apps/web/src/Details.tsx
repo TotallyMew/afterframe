@@ -1,21 +1,26 @@
 import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnime, videoKindLabel } from '@afterframe/shared/discover';
 import { isSpecialEpisodeKey, regularSeriesCounts } from '@afterframe/shared/library';
 import { samePlaybackLanguage } from '@afterframe/shared/subtitles';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   episodeKey, episodeLabel, episodePosition, formatDate, imagePath, isAired, normalizeTitle,
-  normalizeTitles, playHref, previousBrowse, request, timeCode, today,
+  normalizeTitles, playHref, previousBrowse, request, timeCode, today, webHref,
   type CatalogRating, type Details as TitleDetails, type DetailsImage, type DetailsVideo,
   type Episode, type MediaType, type Season, type Title, type TitleResults,
 } from './catalog';
 import { Artwork, HeroBackdrop, Icon, Loading, MediaCard, MutationStatus, RatingProblem, ReleaseStatus, SaveButton, Score, Shelf, useOptionalRating } from './components';
 import { effectiveWatchStatus, getSeason, progressPercent, resumeFor, savedRating, watchStatuses, type Library, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
+import { buildRatingComparisonCandidates, HeadToHeadModal } from './library/HeadToHeadModal';
+import { PersonalNoteCard } from './library/PersonalNoteCard';
+import { RewatchCard } from './library/RewatchCard';
+import { SeriesPacingEstimator } from './PacingEstimator';
 import { readAnimeAudioPreference, writeAnimeAudioPreference } from './player/types';
 import { currentSearchParams } from './router';
 import { AfSelect, SwitchField } from './UiControls';
+import { UniverseSection } from './UniverseSection';
 import { useFillerGuide, withFillerEpisodes, type FillerGuide } from './filler';
 
 function personInitials(name: string): string {
@@ -138,11 +143,17 @@ function ratingTier(score: number): 'great' | 'good' | 'mixed' | 'low' {
   return 'low';
 }
 
-function EpisodeRatingsHeatmap({ item }: Readonly<{ item: Title }>) {
+const episodeRatingOptions = [
+  { value: '0', label: 'Rate ep' },
+  ...Array.from({ length: 10 }, (_, index) => ({ value: String(10 - index), label: `★ ${10 - index}/10` })),
+];
+
+function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title; controls: LibraryControls }>) {
   const hostRef = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
   const [seasons, setSeasons] = useState<RatingsMapSeason[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [sourceMode, setSourceMode] = useState<'catalog' | 'personal'>('catalog');
 
   useEffect(() => {
     const node = hostRef.current;
@@ -171,6 +182,11 @@ function EpisodeRatingsHeatmap({ item }: Readonly<{ item: Title }>) {
     return () => task.abort();
   }, [visible, item.id]);
 
+  const personalRatingsCount = useMemo(
+    () => Object.keys(controls.library.ratings).filter(key => key.startsWith(`${item.key}/`)).length,
+    [controls.library.ratings, item.key],
+  );
+
   const populated = useMemo(
     () => (seasons ?? []).filter(s => s.episodes.some(ep => ep.vote_average != null && ep.vote_average > 0)),
     [seasons],
@@ -189,11 +205,33 @@ function EpisodeRatingsHeatmap({ item }: Readonly<{ item: Title }>) {
         <h2 id="ratings-map-heading">Ratings by episode</h2>
         <p className="af-meta">Select any episode score to start watching</p>
       </div>
-      <div className="af-heatmap-legend" aria-hidden="true">
-        <span data-tier="great">9.0+</span>
-        <span data-tier="good">8.0+</span>
-        <span data-tier="mixed">7.0+</span>
-        <span data-tier="low">&lt;7.0</span>
+      <div className="af-heatmap-controls">
+        {personalRatingsCount > 0 && (
+          <fieldset className="af-pacing-pills" aria-label="Episode ratings source">
+            <button
+              type="button"
+              className={`af-pacing-pill ${sourceMode === 'catalog' ? 'is-active' : ''}`}
+              aria-pressed={sourceMode === 'catalog'}
+              onClick={() => setSourceMode('catalog')}
+            >
+              Catalog
+            </button>
+            <button
+              type="button"
+              className={`af-pacing-pill ${sourceMode === 'personal' ? 'is-active' : ''}`}
+              aria-pressed={sourceMode === 'personal'}
+              onClick={() => setSourceMode('personal')}
+            >
+              My ratings ({personalRatingsCount})
+            </button>
+          </fieldset>
+        )}
+        <div className="af-heatmap-legend" aria-hidden="true">
+          <span data-tier="great">9.0+</span>
+          <span data-tier="good">8.0+</span>
+          <span data-tier="mixed">7.0+</span>
+          <span data-tier="low">&lt;7.0</span>
+        </div>
       </div>
     </header>
     {!seasons ? <Loading label="Loading episode ratings…" shape="rows" /> : (
@@ -214,7 +252,9 @@ function EpisodeRatingsHeatmap({ item }: Readonly<{ item: Title }>) {
                 {populated.map(s => {
                   const ep = s.episodes.find(e => e.episode_number === epNum);
                   if (!ep) return <td key={s.season_number} className="af-heatmap-empty"><span className="sr-only">No episode</span></td>;
-                  const score = ep.vote_average;
+                  const epKey = episodeKey(item, { season_number: s.season_number, episode_number: ep.episode_number, name: ep.name });
+                  const myScore = savedRating(controls.library.ratings[epKey]);
+                  const score = sourceMode === 'personal' ? (myScore > 0 ? myScore : null) : ep.vote_average;
                   const playable = isAired(ep);
                   if (score == null) {
                     return <td key={s.season_number} className="af-heatmap-empty">
@@ -225,17 +265,18 @@ function EpisodeRatingsHeatmap({ item }: Readonly<{ item: Title }>) {
                     </td>;
                   }
                   const tier = ratingTier(score);
-                  const label = `Play S${s.season_number} E${ep.episode_number}: ${ep.name}, rated ${score.toFixed(1)}`;
+                  const mySuffix = myScore > 0 && sourceMode === 'catalog' ? ` · Your rating ${myScore}/10` : '';
+                  const label = `Play S${s.season_number} E${ep.episode_number}: ${ep.name}, rated ${score.toFixed(1)}${mySuffix}`;
                   return <td key={s.season_number}>
                     {playable ? (
                       <a
-                        className="af-heatmap-cell"
+                        className={`af-heatmap-cell ${myScore > 0 ? 'has-personal-rating' : ''}`}
                         data-tier={tier}
                         href={playHref(item, { season: s.season_number, number: ep.episode_number, title: ep.name })}
                         aria-label={label}
-                        title={`S${s.season_number} E${ep.episode_number} · ${ep.name} (${score.toFixed(1)})`}
+                        title={`S${s.season_number} E${ep.episode_number} · ${ep.name} (${score.toFixed(1)}${mySuffix})`}
                       >
-                        {score.toFixed(1)}
+                        {sourceMode === 'personal' ? `${score}` : score.toFixed(1)}
                       </a>
                     ) : (
                       <span className="af-heatmap-cell is-upcoming" data-tier={tier} title={`S${s.season_number} E${ep.episode_number} · ${ep.name}`}>
@@ -361,21 +402,50 @@ function EpisodeRow({
           {episode.filler === true && <span className="af-ep-state-tag">Filler</span>}
           <span className="af-meta af-tabular">{status}</span>
         </div>
-        <button
-          type="button"
-          className="af-icon-button af-watched af-watched-inline"
-          aria-label={`Mark ${episode.name} as watched`}
-          aria-pressed={marked}
-          disabled={!controls.ready || controls.isPending(key)}
-          onClick={() => {
-            if (marked) {
-              setRevealed(false);
-            }
-            void controls.toggleWatched(item, key);
-          }}
-        >
-          <span>{marked && <Icon name="check" />}</span>
-        </button>
+        <div className="af-episode-actions">
+          {controls.library.rewatches?.[item.key]?.activeRun && available && (() => {
+            const run = controls.library.rewatches![item.key].activeRun!;
+            const inRewatch = run.episodes.includes(key);
+            return (
+              <button
+                type="button"
+                className={`af-pacing-pill ${inRewatch ? 'is-active' : ''}`}
+                aria-pressed={inRewatch}
+                aria-label={`Mark ${episode.name} as watched in rewatch #${run.runNumber}`}
+                disabled={!controls.ready || controls.isPending(`rewatch/${item.key}`)}
+                onClick={() => void controls.toggleRewatchEpisode(item, key)}
+              >
+                {inRewatch ? `✓ R#${run.runNumber}` : `R#${run.runNumber}`}
+              </button>
+            );
+          })()}
+          {available && (
+            <AfSelect
+              className="af-ep-rating-select"
+              size="compact"
+              ariaLabel={`Personal rating for ${episode.name}`}
+              value={String(savedRating(controls.library.ratings[key]))}
+              disabled={!controls.ready || controls.isPending(`ratings/${key}`)}
+              options={episodeRatingOptions}
+              onChange={value => void controls.rateEpisode(item, key, `S${episode.season_number} E${episode.episode_number}`, Number(value))}
+            />
+          )}
+          <button
+            type="button"
+            className="af-icon-button af-watched af-watched-inline"
+            aria-label={`Mark ${episode.name} as watched`}
+            aria-pressed={marked}
+            disabled={!controls.ready || controls.isPending(key)}
+            onClick={() => {
+              if (marked) {
+                setRevealed(false);
+              }
+              void controls.toggleWatched(item, key);
+            }}
+          >
+            <span>{marked && <Icon name="check" />}</span>
+          </button>
+        </div>
       </div>
       {available ? <a className="af-episode-title" href={href} onClick={onSelectPlay}>{episode.name}</a>
         : <span className="af-episode-title af-upcoming">{episode.name}</span>}
@@ -789,7 +859,7 @@ function DetailsHeroSection({
     <section className={`af-hero af-details-hero af-cinema-hero ${item.backdrop ? '' : 'af-no-backdrop'}`}>
       {item.backdrop && <HeroBackdrop src={item.backdrop} sizes="100vw" />}
       <div className="af-wrap af-hero-inner">
-        <a className="af-text-link af-back" href={previousBrowse(type === 'movie' ? 'movies' : 'tv')}><Icon name="left" /> Back to browse</a>
+        <a className="af-text-link af-back" href={previousBrowse(isAnime(item.originalLanguage, item.genreIds) ? 'anime' : (type === 'movie' ? 'movies' : 'tv'))}><Icon name="left" /> Back to browse</a>
         <div className="af-details-main af-hero-split">
           {!item.backdrop && item.poster && <Artwork className="af-fallback-poster" src={item.poster} fallback={<span className="af-fallback-poster af-art-fallback"><Icon name="film" /></span>} />}
           <div className="af-copy">
@@ -798,7 +868,7 @@ function DetailsHeroSection({
               <img className="af-title-logo" src={logo.url} width={logo.width} height={logo.height} alt="" decoding="async" fetchPriority="high" onError={onLogoError} />
             </> : <h1>{item.title}</h1>}
             <div className="af-meta af-details-meta af-title-facts af-tabular">
-              <span>{type === 'tv' ? 'TV series' : 'Movie'}</span>
+              <span>{videoKindLabel(item)}</span>
               {facts.map(fact => <span key={fact}>{fact}</span>)}
               <Score rating={imdb.value ?? item.rating} mal={mal.value} />
             </div>
@@ -932,22 +1002,54 @@ function useInitialEpisodeSelection(options: {
 function DetailsCastSection({
   cast,
   crew,
+  studios,
 }: Readonly<{
   cast: NonNullable<NonNullable<TitleDetails['credits']>['cast']>;
   crew: NonNullable<NonNullable<TitleDetails['credits']>['crew']>;
+  studios?: NonNullable<TitleDetails['production_companies']>;
 }>) {
-  if (!cast.length && !crew.length) return null;
+  const seenStudioNames = new Set<string>();
+  const validStudios = (studios ?? []).filter(company => {
+    if (!Number.isSafeInteger(company.id) || company.id <= 0 || !company.name) return false;
+    const norm = company.name.trim().toLowerCase();
+    if (!norm || seenStudioNames.has(norm)) return false;
+    seenStudioNames.add(norm);
+    return true;
+  });
+  if (!cast.length && !crew.length && !validStudios.length) return null;
   return (
     <section className="af-section" id="cast" tabIndex={-1}>
       <header className="af-section-head"><h2>Cast &amp; crew</h2></header>
-      <div className="af-cast">{cast.map(person => {
+      {cast.length > 0 && <div className="af-cast">{cast.map(person => {
         const art = imagePath(person.profile_path, 'w185');
-        return <div className="af-person" key={person.id}>
+        return <a className="af-person af-person-link" key={person.id} href={webHref(`person/${person.id}`)}>
           <Artwork src={art} loading="lazy" fallback={<span className="af-person-initials" aria-hidden="true">{personInitials(person.name)}</span>} />
           <p><strong>{person.name}</strong>{person.character && <small>{person.character}</small>}</p>
-        </div>;
-      })}</div>
-      {crew.length > 0 && <dl className="af-crew">{crew.map((person, index) => <div key={`${person.id}-${index}`}><dt>{person.job}</dt><dd>{person.name}</dd></div>)}</dl>}
+        </a>;
+      })}</div>}
+      {crew.length > 0 && <dl className="af-crew">{crew.map((person, index) => (
+        <div key={`${person.id}-${index}`}>
+          <dt>{person.job}</dt>
+          <dd>
+            {Number.isSafeInteger(person.id) && person.id > 0
+              ? <a className="af-credit-link" href={webHref(`person/${person.id}`)}>{person.name}</a>
+              : person.name}
+          </dd>
+        </div>
+      ))}</dl>}
+      {validStudios.length > 0 && (
+        <div className="af-studios-row" aria-label="Studios">
+          <span className="af-studios-label">Studios</span>
+          <div className="af-studio-chips">
+            {validStudios.map(company => (
+              <a key={company.id} className="af-studio-chip" href={webHref(`studio/${company.id}`)}>
+                <Icon name="building" size="sm" />
+                <span>{company.name}</span>
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -1058,6 +1160,7 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
   const filler = useFillerGuide(id, animeTitle);
   const [logoFailed, setLogoFailed] = useState(false);
   const [trailerOpen, setTrailerOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const seasonCache = useRef(new Map<number, Promise<Episode[]>>());
 
   useEffect(() => {
@@ -1137,6 +1240,37 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
     {view.trailer && <TrailerModal video={view.trailer} title={item.title} open={trailerOpen} onOpenChange={setTrailerOpen} />}
 
     <div className="af-wrap af-content">
+      <div className={`af-personal-tools-stack ${controls.library.notes?.[item.key] || controls.library.rewatches?.[item.key] ? 'has-expanded' : 'is-compact-bar'}`}>
+        <PersonalNoteCard itemKey={item.key} title={item.title} controls={controls} />
+        <RewatchCard item={item} totalEpisodes={item.totalEpisodes} controls={controls} />
+        {buildRatingComparisonCandidates(controls.library, type).some(c => c.key !== item.key) && (
+          <div className="af-h2h-launch">
+            <button type="button" className="af-button af-secondary af-control-compact" onClick={() => setCompareOpen(true)}>
+              <Icon name="shuffle" size="sm" />
+              <span>Calibrate rating</span>
+            </button>
+          </div>
+        )}
+      </div>
+      {compareOpen && (
+        <HeadToHeadModal
+          open={compareOpen}
+          onOpenChange={setCompareOpen}
+          subject={{ key: item.key, title: item.title, poster: item.poster }}
+          candidates={buildRatingComparisonCandidates(controls.library, type)}
+          mode="rate"
+          onConfirmScore={score => void controls.rate(item, score)}
+        />
+      )}
+      {type === 'tv' && item.totalEpisodes && item.totalEpisodes > 0 && (
+        <SeriesPacingEstimator
+          item={item}
+          details={details}
+          watchedCount={view.count}
+          totalEpisodes={item.totalEpisodes}
+          library={controls.library}
+        />
+      )}
       {type === 'tv' && <Episodes
         item={item}
         seasons={orderedSeasons}
@@ -1151,9 +1285,11 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
         onRetryFiller={filler.retry}
       />}
 
-      {showHeatmap && <EpisodeRatingsHeatmap item={item} />}
+      {showHeatmap && <EpisodeRatingsHeatmap item={item} controls={controls} />}
 
-      <DetailsCastSection cast={view.cast} crew={view.crew} />
+      <UniverseSection type={type} id={id} currentTitle={item} controls={controls} />
+
+      <DetailsCastSection cast={view.cast} crew={view.crew} studios={details.production_companies} />
 
       {relatedError && <output className="af-state">Related titles could not load. <button className="af-text-link" type="button" onClick={retryRelated}>Retry related titles</button></output>}
       {related.length > 0 && <div id="related" tabIndex={-1}><Shelf title={type === 'tv' ? 'Related series' : 'Related films'}>

@@ -68,7 +68,7 @@ export function RouteTabs({ tabs, active, label }: Readonly<{ tabs: readonly (re
 
 export function CollectionTabs({ type, active }: Readonly<{ type: 'anime' | 'tv'; active: string }>) {
   return <RouteTabs label={type === 'anime' ? 'Anime collection' : 'TV collection'} active={active} tabs={[
-    ...(type === 'anime' ? [['anime', 'Seasonal'], ['anime?view=all', 'All anime']] as const : [['tv', 'All TV shows']] as const),
+    ...(type === 'anime' ? [['anime', 'Seasonal'], ['anime?view=all', 'All anime'], ['anime?view=lineup', 'Seasonal lineup']] as const : [['tv', 'All TV shows']] as const),
     [`${type}?view=schedule`, 'Weekly airing schedule'],
   ]} />;
 }
@@ -201,12 +201,14 @@ function parseCatalogueRoute(route: string) {
   const releases = path === 'new';
   let selected: string;
   if (search) selected = params.get('type') ?? '';
+  else if (releases) selected = ['tv', 'anime'].includes(params.get('type') || '') ? params.get('type')! : 'movie';
   else selected = path === 'tv' || params.get('type') === 'tv' ? 'tv' : 'movie';
   const comicSearch = search && selected === 'comic';
   const animeSearch = search && selected === 'anime';
-  const type: MediaType = selected === 'tv' ? 'tv' : 'movie';
+  const animeReleases = releases && selected === 'anime';
+  const type: MediaType = selected === 'tv' || selected === 'anime' ? 'tv' : 'movie';
   const heading = resolveCatalogueHeading(search, text, releases, params.get('collection'), type);
-  return { path, params, search, releases, selected, comicSearch, animeSearch, type, text, heading };
+  return { path, params, search, releases, selected, comicSearch, animeSearch, animeReleases, type, text, heading };
 }
 
 function mergeMangaMalRatings(current: Comic[], ratings: Record<string, number>): Comic[] {
@@ -231,7 +233,7 @@ async function fetchMangaMalRatings(list: Comic[], signal: AbortSignal): Promise
 
 function buildCatalogueQueryParams(
   route: string,
-  opts: { search: boolean; animeSearch: boolean; releases: boolean; type: MediaType; text: string; page: number },
+  opts: { search: boolean; animeSearch: boolean; animeReleases: boolean; releases: boolean; type: MediaType; text: string; page: number },
 ): URLSearchParams {
   const [, inputQuery = ''] = route.split('?', 2);
   const queryParams = new URLSearchParams(inputQuery);
@@ -239,10 +241,10 @@ function buildCatalogueQueryParams(
     queryParams.set('category', queryParams.get('genre')!);
     queryParams.delete('genre');
   }
-  if (!opts.search) queryParams.set('type', opts.type);
+  if (!opts.search) queryParams.set('type', opts.animeReleases ? 'anime' : opts.type);
   if (opts.animeSearch) {
-    queryParams.delete('type');
-    queryParams.set('category', 'Anime');
+    queryParams.set('type', 'anime');
+    queryParams.delete('category');
   }
   if (opts.releases) {
     queryParams.set('collection', queryParams.get('period') === 'upcoming' ? 'upcoming' : 'new');
@@ -399,7 +401,7 @@ function CatalogueResultsGrid({
 }
 
 export function Catalogue({ route, controls }: Readonly<{ route: string; controls: LibraryControls }>) {
-  const { path, params, search, releases, selected, comicSearch, animeSearch, type, text, heading } = parseCatalogueRoute(route);
+  const { path, params, search, releases, selected, comicSearch, animeSearch, animeReleases, type, text, heading } = parseCatalogueRoute(route);
   const cacheKey = `catalogue:${route}`;
   const [cached] = useState(() => readBrowseCache<CachedCatalogue>(cacheKey));
   const [items, setItems] = useState<Title[]>(cached?.items ?? []);
@@ -445,7 +447,7 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
     async function enrichTitles(titles: Title[]) {
       await loadCatalogFacts(titles.map(item => `${item.type}:${item.id}`), signal, facts => {
         setItems(current => mergeCatalogFacts(current, facts));
-      });
+      }, titles);
     }
 
     async function loadComicPage() {
@@ -461,7 +463,7 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
     }
 
     async function loadVideoPage() {
-      const queryParams = buildCatalogueQueryParams(route, { search, animeSearch, releases, type, text, page });
+      const queryParams = buildCatalogueQueryParams(route, { search, animeSearch, animeReleases, releases, type, text, page });
       const endpoint = search ? 'search' : 'browse';
       const result = await request<TitleResults>(`/api/${endpoint}?${queryParams}`, { signal });
       if (signal.aborted) return;
@@ -483,7 +485,7 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
       .catch((error_: Error) => { if (!signal.aborted) setError(error_.message); })
       .finally(() => { if (!signal.aborted) setLoading(false); });
     return () => task.abort();
-  }, [route, search, releases, type, page, attempt, cached, comicSearch, animeSearch, text]);
+  }, [route, search, releases, type, page, attempt, cached, comicSearch, animeSearch, animeReleases, text]);
 
   function setType(value: string) {
     const nextParams = new URLSearchParams(params);
@@ -531,7 +533,8 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
         ...(search ? [[setType(''), 'All']] as const : []),
         [setType('movie'), 'Movies'],
         [setType('tv'), 'TV Shows'],
-        ...(search ? [[setType('anime'), 'Anime'], [setType('comic'), 'Manga']] as const : []),
+        ...(search || releases ? [[setType('anime'), 'Anime']] as const : []),
+        ...(search ? [[setType('comic'), 'Manga']] as const : []),
       ]} />;
   const filterControls = !comicSearch && (
       <CatalogueFilterControls
@@ -564,8 +567,9 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
     <ResultsSummary count={summaryCount} loading={loading && page === 1 && !activeCount} route={path} filters={params} clear={clear} labels={{ sort: sortLabel }} />
     {releases && <p className="af-meta af-premiere-context">
       {upcoming ? 'Popular titles with announced premieres in the next 30 days. Dates may change.' : 'Premieres from the last 60 days.'}{' '}
-      {type === 'tv' ? <>First series premieres; returning seasons and episodes are in the <a className="af-text-link" href={webHref('tv?view=schedule')}>weekly TV schedule</a>.</>
-        : 'Original movie release dates; cinema and streaming dates may differ.'}
+      {animeReleases ? <>First anime premieres; weekly airing episodes are in the <a className="af-text-link" href={webHref('anime?view=schedule')}>weekly anime schedule</a>.</>
+        : type === 'tv' ? <>First series premieres; returning seasons and episodes are in the <a className="af-text-link" href={webHref('tv?view=schedule')}>weekly TV schedule</a>.</>
+          : 'Original movie release dates; cinema and streaming dates may differ.'}
     </p>}
     <CatalogueResultsGrid comicSearch={comicSearch} releases={releases} upcoming={upcoming} comicItems={comicItems} items={items} controls={controls} />
     {search && selected === '' && inlineComics.length > 0 && <div className="af-discovery-shelves"><Shelf title="Matching manga" href={webHref(setType('comic'))}>

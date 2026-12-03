@@ -1,0 +1,517 @@
+import {
+  preferenceDefaults, viewingSession,
+  type PlaybackPosition, type SkipSegment, type ViewingSession,
+} from '@afterframe/shared/playback';
+import {
+  isForcedSubtitle, isHearingImpairedSubtitle, loadSubtitle, playbackLanguage, samePlaybackLanguage,
+  type SubtitleCue, type SubtitleTrack,
+} from '@afterframe/shared/subtitles';
+import type Hls from 'hls.js';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { request } from '../catalog';
+import type { LibraryControls } from '../library';
+import { readCaptionTiming, type CaptionStyle } from './SubtitleMenu';
+import {
+  readAnimeAudioPreference, writeAnimeAudioPreference,
+  type ActiveMedia, type AnimeProvider, type EmnexAvailableTypes,
+  type EmnexServerOption, type EmnexStreamData, type VideoWithAudioTracks,
+} from './types';
+
+export function clampEmnexSegments(
+  intro: { start: number; end: number } | null,
+  outro: { start: number; end: number } | null,
+  duration: number,
+): SkipSegment[] {
+  const out: SkipSegment[] = [];
+  const push = (kind: 'intro' | 'credits', range: { start: number; end: number } | null) => {
+    if (!range) return;
+    if (duration > 0) {
+      if (range.start >= duration - 2 || range.end > duration + 20) return;
+      const clampedEnd = Math.min(range.end, duration);
+      if (clampedEnd <= range.start + 3) return;
+      out.push({ kind, start: range.start, end: clampedEnd, autoSkip: true });
+    } else if (range.end > range.start + 3) {
+      out.push({ kind, start: range.start, end: range.end, autoSkip: true });
+    }
+  };
+  push('intro', intro);
+  push('credits', outro);
+  return out;
+}
+
+function collapseDashParen(raw: string): string {
+  const parts = raw.split('(');
+  let out = parts[0];
+  for (let i = 1; i < parts.length; i++) {
+    const part = parts[i];
+    const stripped = part.trimStart();
+    if (stripped.startsWith('-')) {
+      out = `${out.trimEnd()} (${stripped.slice(1).trimStart()}`;
+    } else {
+      out += `(${part}`;
+    }
+  }
+  return out;
+}
+
+function cleanEmnexSubtitleLang(raw: string): string {
+  let cleaned = collapseDashParen(raw);
+  while (cleaned.endsWith('))')) cleaned = cleaned.slice(0, -1);
+  return cleaned.trim();
+}
+
+function formatEmnexSubtitleTrack(entry: { lang: string; url: string }): SubtitleTrack {
+  const cleaned = cleanEmnexSubtitleLang(entry.lang);
+  const parenIdx = cleaned.indexOf('(');
+  const base = (parenIdx > 0 ? cleaned.slice(0, parenIdx) : cleaned).trim();
+  const language = playbackLanguage(base) || cleaned;
+  const forced = isForcedSubtitle(cleaned);
+  const hearingImpaired = isHearingImpairedSubtitle(cleaned);
+  return {
+    url: entry.url,
+    language,
+    release: cleaned !== language ? cleaned : '',
+    ...(forced ? { forced: true } : {}),
+    ...(hearingImpaired ? { hearingImpaired: true } : {}),
+  };
+}
+
+function resolveEmnexFallbackNotice(fallbackFrom?: string): string {
+  if (fallbackFrom === 'dub') return 'Dub unavailable for this episode · Playing Sub.';
+  if (fallbackFrom === 'sub') return 'Sub unavailable for this episode · Playing Dub.';
+  return '';
+}
+
+function resolveWantedEmnexSubtitleLang(
+  dataType: 'sub' | 'dub',
+  defaultLang: string,
+  curPrefs: LibraryControls['library']['preferences'],
+): string {
+  const allowSubs = curPrefs.subtitles ?? preferenceDefaults.subtitles;
+  if (!allowSubs) return '';
+  if (curPrefs.subtitleLanguage !== undefined) return curPrefs.subtitleLanguage;
+  if (dataType === 'sub') return defaultLang || 'English';
+  return curPrefs.captions ? 'English' : '';
+}
+
+export function pickInitialSubLang(tracks: SubtitleTrack[], wantedLang: string): string {
+  const langs = [...new Set(tracks.map(t => t.language))];
+  const matched = langs.find(l => samePlaybackLanguage(l, wantedLang));
+  if (matched) return matched;
+  if (langs.includes('English')) return 'English';
+  return langs[0] || '';
+}
+
+function pickInitialEmnexSubTrack(
+  tracks: SubtitleTrack[],
+  wantedLang: string,
+  dataType: 'sub' | 'dub',
+  defaultEntryUrl?: string,
+): SubtitleTrack | undefined {
+  if (!wantedLang || !tracks.length) return undefined;
+  const langTracks = tracks.filter(t => samePlaybackLanguage(t.language, wantedLang));
+  const preferred = langTracks.find(t => !t.forced) ?? langTracks[0];
+  if (preferred) return preferred;
+  if (dataType === 'sub' && defaultEntryUrl) {
+    return tracks.find(t => t.url === defaultEntryUrl);
+  }
+  return undefined;
+}
+
+export interface EmnexControllerOptions {
+  isEmnex: boolean;
+  animeEligible: boolean;
+  media: ActiveMedia;
+  epSeason?: number;
+  epNumber?: number;
+  reloadNonce: number;
+  initialAnimeAudio?: 'sub' | 'dub' | null;
+  onAnimeAudioChange?: (audio: 'sub' | 'dub') => void;
+  initialPrefsRef: RefObject<LibraryControls['library']['preferences']>;
+  initialProgressRef: RefObject<LibraryControls['library']['progress'][string] | undefined>;
+  controlsRef: RefObject<LibraryControls>;
+  providerRef: RefObject<AnimeProvider>;
+  positionRef: RefObject<PlaybackPosition>;
+  videoRef: RefObject<VideoWithAudioTracks | null>;
+  trackingRef: RefObject<ViewingSession>;
+  sourceRevisionRef: RefObject<number>;
+  segmentDurationRef: RefObject<number | null>;
+  autoSkippedRef: RefObject<Set<SkipSegment>>;
+  subDownloadRef: RefObject<AbortController | null>;
+  subTracksRef: RefObject<SubtitleTrack[] | null>;
+  emnexResumeTimeRef: RefObject<number | null>;
+  emnexTimingsRef: RefObject<{ intro: { start: number; end: number } | null; outro: { start: number; end: number } | null }>;
+  selectProvider: (next: AnimeProvider) => void;
+  setSegments: (segments: SkipSegment[]) => void;
+  setActiveCues: (cues: { url: string; cues: SubtitleCue[] } | null) => void;
+  setSubTracks: (tracks: SubtitleTrack[] | null) => void;
+  setSubLang: (lang: string) => void;
+  setSubStatus: (status: string) => void;
+  setCaptionStyle: (updater: (prev: CaptionStyle) => CaptionStyle) => void;
+  setBufferedCss: (css: string) => void;
+  setAutoplayBlocked: (blocked: boolean) => void;
+  setPictureVisible: (visible: boolean) => void;
+  setEmbedStatus: (status: { message: string; canRetry: boolean }) => void;
+}
+
+export function useEmnexController(opts: EmnexControllerOptions) {
+  const {
+    isEmnex, animeEligible, media, epSeason, epNumber, reloadNonce,
+    initialAnimeAudio, onAnimeAudioChange,
+    initialPrefsRef, initialProgressRef, controlsRef, providerRef, positionRef, videoRef,
+    trackingRef, sourceRevisionRef, segmentDurationRef, autoSkippedRef, subDownloadRef, subTracksRef,
+    emnexResumeTimeRef, emnexTimingsRef, selectProvider,
+    setSegments, setActiveCues, setSubTracks, setSubLang, setSubStatus, setCaptionStyle,
+    setBufferedCss, setAutoplayBlocked, setPictureVisible, setEmbedStatus,
+  } = opts;
+
+  const hlsRef = useRef<Hls | null>(null);
+  const emnexServersLoadingRef = useRef(false);
+  const emnexServersRef = useRef<EmnexServerOption[] | null>(null);
+  const failedEmnexServersRef = useRef(new Set<string>());
+
+  const [dubFallback, setDubFallback] = useState(false);
+  const [animeSourceData, setAnimeSourceData] = useState<{ id: number; episode: number; idType?: 'anilist' | 'mal' } | null>(null);
+  const [emnexAudio, setEmnexAudio] = useState<'sub' | 'dub'>(() => (
+    initialAnimeAudio
+    ?? readAnimeAudioPreference(media.item.key)
+    ?? (samePlaybackLanguage(initialPrefsRef.current.audioLanguage, 'English') ? 'dub' : 'sub')
+  ));
+  const activeEmnexAudioRef = useRef<'sub' | 'dub'>(emnexAudio);
+  const [emnexServer, setEmnexServer] = useState('');
+  const [emnexStream, setEmnexStream] = useState<EmnexStreamData | null>(null);
+  const [emnexServers, setEmnexServers] = useState<EmnexServerOption[] | null>(null);
+  const [emnexAvailableTypes, setEmnexAvailableTypes] = useState<EmnexAvailableTypes | null>(null);
+  const [emnexFallbackNotice, setEmnexFallbackNotice] = useState('');
+  const [hlsLevels, setHlsLevels] = useState<{ index: number; label: string }[]>([]);
+  const [hlsLevel, setHlsLevel] = useState(-1);
+
+  // Resolve anime AniList source once per episode (does NOT re-run when title/details hydrate)
+  useEffect(() => {
+    if (!isEmnex || !animeEligible) {
+      setAnimeSourceData(null);
+      setEmnexStream(null);
+      setEmnexServers(null);
+      emnexServersLoadingRef.current = false;
+      return;
+    }
+    const controller = new AbortController();
+    const query = epSeason !== undefined && epNumber !== undefined ? `?s=${epSeason}&e=${epNumber}` : '';
+    setEmbedStatus({ message: 'Loading stream…', canRetry: false });
+    setPictureVisible(false);
+    request<{ source: { id: number; episode: number; idType?: 'anilist' | 'mal' } | null; emnex?: boolean }>(`/api/anime/${media.item.type}/${media.item.id}${query}`, { signal: controller.signal })
+      .then(({ source, emnex }) => {
+        if (controller.signal.aborted) return;
+        if (source && emnex !== false) setAnimeSourceData(source);
+        else selectProvider('cinesrc');
+      }).catch(() => {
+        if (!controller.signal.aborted) selectProvider('cinesrc');
+      });
+    return () => controller.abort();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEmnex, animeEligible, media.item.type, media.item.id, epSeason, epNumber, selectProvider]);
+
+  // Resolve EmnexAnime HLS stream when AniList coordinates, audio type, or server change
+  useEffect(() => {
+    if (!isEmnex || !animeSourceData) {
+      setEmnexStream(null);
+      return;
+    }
+    const controller = new AbortController();
+    sourceRevisionRef.current += 1;
+    segmentDurationRef.current = null;
+    autoSkippedRef.current.clear();
+    subDownloadRef.current?.abort();
+    emnexTimingsRef.current = { intro: null, outro: null };
+    setSegments([]);
+    setActiveCues(null);
+    setSubTracks(null);
+    subTracksRef.current = null;
+    setEmnexStream(null);
+    setEmnexFallbackNotice('');
+    setHlsLevels([]);
+    setHlsLevel(-1);
+    setBufferedCss('');
+    setAutoplayBlocked(false);
+    setPictureVisible(false);
+    setEmbedStatus({ message: 'Loading stream…', canRetry: false });
+    trackingRef.current = viewingSession(
+      initialProgressRef.current?.provider === 'emnex' ? initialProgressRef.current : null,
+    );
+
+    const requestType = emnexServer ? activeEmnexAudioRef.current : emnexAudio;
+    const params = new URLSearchParams({ type: requestType });
+    if (animeSourceData.idType === 'mal') params.set('idType', 'mal');
+    if (emnexServer) params.set('provider', emnexServer);
+    if (reloadNonce > 0) params.set('refresh', '1');
+
+    const loadInitialEmnexSubtitle = async (match: SubtitleTrack, source: string) => {
+      subDownloadRef.current?.abort();
+      const subCtrl = new AbortController();
+      subDownloadRef.current = subCtrl;
+      try {
+        const cues = await loadSubtitle(match, AbortSignal.any([subCtrl.signal, AbortSignal.timeout(10_000)]));
+        if (!subCtrl.signal.aborted && subDownloadRef.current === subCtrl) {
+          setActiveCues({ url: match.url, cues });
+          const timing = readCaptionTiming(JSON.stringify([media.progressKey, 'emnex', source, match.url]));
+          setCaptionStyle(prev => ({ ...prev, ...timing }));
+          setSubStatus('');
+        }
+      } catch {
+        // Subtitle download failed; stream remains playable without subtitles.
+      }
+    };
+
+    const applyEmnexStream = (data: EmnexStreamData) => {
+      activeEmnexAudioRef.current = data.type;
+      setEmnexStream(data);
+      if (Array.isArray(data.servers)) {
+        emnexServersRef.current = data.servers;
+        setEmnexServers(data.servers);
+      }
+      if (data.availableTypes) setEmnexAvailableTypes(data.availableTypes);
+      setEmnexFallbackNotice(resolveEmnexFallbackNotice(data.fallbackFrom));
+      emnexTimingsRef.current = { intro: data.intro, outro: data.outro };
+      const initialSegments = clampEmnexSegments(data.intro, data.outro, positionRef.current.duration);
+      if (initialSegments.length) setSegments(initialSegments);
+
+      const tracks = data.subtitles.map(formatEmnexSubtitleTrack);
+      if (tracks.length) {
+        setSubTracks(tracks);
+        subTracksRef.current = tracks;
+      }
+      const defaultEntry = data.subtitles.find(entry => entry.default);
+      const defaultLang = defaultEntry ? formatEmnexSubtitleTrack(defaultEntry).language : '';
+      const wantedLang = resolveWantedEmnexSubtitleLang(data.type, defaultLang, controlsRef.current.library.preferences);
+      setSubLang(pickInitialSubLang(tracks, wantedLang));
+      setSubStatus('');
+
+      const match = pickInitialEmnexSubTrack(tracks, wantedLang, data.type, defaultEntry?.url);
+      if (match) void loadInitialEmnexSubtitle(match, data.provider);
+    };
+
+    const handleEmnexStreamError = () => {
+      if (emnexAudio === 'dub' && !dubFallback) {
+        setDubFallback(true);
+        setEmnexAvailableTypes(prev => ({ sub: prev?.sub ?? true, dub: false }));
+        setEmnexFallbackNotice('Dub unavailable for this episode · Playing Sub.');
+        failedEmnexServersRef.current.clear();
+        setEmnexServer('');
+        setEmnexAudio('sub');
+      } else if (emnexServer) {
+        failedEmnexServersRef.current.add(emnexServer);
+        setEmnexServer('');
+      } else {
+        selectProvider('cinesrc');
+      }
+    };
+
+    const fetchStream = async () => {
+      try {
+        const data = await request<EmnexStreamData>(
+          `/api/anime/stream/${animeSourceData.id}/${animeSourceData.episode}?${params}`,
+          { signal: controller.signal },
+        );
+        if (!controller.signal.aborted) applyEmnexStream(data);
+      } catch {
+        if (!controller.signal.aborted) handleEmnexStreamError();
+      }
+    };
+
+    void fetchStream();
+    return () => controller.abort();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEmnex, animeSourceData, emnexAudio, emnexServer, reloadNonce, dubFallback, selectProvider, media.progressKey]);
+
+  const tryNextEmnexServerOrFail = useCallback(async (failedProvider: string) => {
+    if (providerRef.current !== 'emnex' || failedEmnexServersRef.current.has(failedProvider)) return;
+    failedEmnexServersRef.current.add(failedProvider);
+    if (animeSourceData) {
+      let list = emnexServersRef.current;
+      if (!list) {
+        try {
+          const srvQuery = animeSourceData.idType === 'mal' ? '?idType=mal' : '';
+          const fetched = await request<{ servers: EmnexServerOption[] }>(`/api/anime/servers/${animeSourceData.id}/${animeSourceData.episode}${srvQuery}`);
+          list = fetched.servers;
+          emnexServersRef.current = list;
+          setEmnexServers(list);
+        } catch {
+          list = [];
+        }
+      }
+      if (providerRef.current !== 'emnex') return;
+      const next = list.find(entry => entry.type === activeEmnexAudioRef.current && !failedEmnexServersRef.current.has(entry.provider));
+      if (next) {
+        const pos = positionRef.current;
+        if (pos.duration > 0 && pos.currentTime > 2) emnexResumeTimeRef.current = pos.currentTime;
+        setEmnexServer(next.provider);
+        return;
+      }
+    }
+    selectProvider('cinesrc');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [animeSourceData, selectProvider]);
+
+  // Attach EmnexAnime HLS stream to the native <video> element via hls.js (or native HLS on Safari)
+  useEffect(() => {
+    if (!isEmnex || !emnexStream?.hls) return;
+    const video = videoRef.current;
+    if (!video) return;
+    let cancelled = false;
+    let networkRecovered = false;
+    let mediaRecovered = false;
+
+    const startPlayback = () => {
+      void video.play().catch(err => {
+        if (!cancelled && err?.name === 'NotAllowedError') setAutoplayBlocked(true);
+      });
+    };
+
+    const attach = async () => {
+      try {
+        const { default: Hls } = await import('hls.js');
+        if (cancelled || videoRef.current !== video) return;
+        if (Hls.isSupported()) {
+          const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
+          hlsRef.current = hls;
+          hls.loadSource(emnexStream.hls);
+          hls.attachMedia(video);
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (cancelled) return;
+            const seenHeights = new Set<number>();
+            const levels = hls.levels
+              .map((lvl, index) => ({ index, height: lvl.height || 0 }))
+              .filter(lvl => lvl.height > 0)
+              .sort((a, b) => b.height - a.height)
+              .filter(lvl => {
+                if (seenHeights.has(lvl.height)) return false;
+                seenHeights.add(lvl.height);
+                return true;
+              })
+              .map(lvl => ({ index: lvl.index, label: `${lvl.height}p` }));
+            setHlsLevels(levels);
+            setHlsLevel(-1);
+            startPlayback();
+          });
+          hls.on(Hls.Events.ERROR, (_event, data) => {
+            if (cancelled || !data.fatal) return;
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !networkRecovered) {
+              networkRecovered = true;
+              hls.startLoad();
+              return;
+            }
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRecovered) {
+              mediaRecovered = true;
+              hls.recoverMediaError();
+              return;
+            }
+            hls.destroy();
+            if (hlsRef.current === hls) hlsRef.current = null;
+            void tryNextEmnexServerOrFail(emnexStream.provider);
+          });
+          return;
+        }
+      } catch {
+        // Fall through to native HLS if supported
+      }
+      if (cancelled || videoRef.current !== video) return;
+      if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = emnexStream.hls;
+        startPlayback();
+      } else {
+        setPictureVisible(false);
+        setEmbedStatus({ message: 'HLS playback is unsupported in this browser. Switch to CineSrc.', canRetry: true });
+      }
+    };
+
+    void attach();
+    return () => {
+      cancelled = true;
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      setHlsLevels([]);
+      setHlsLevel(-1);
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEmnex, emnexStream?.hls, emnexStream?.provider, tryNextEmnexServerOrFail]);
+
+  const loadEmnexServers = useCallback(() => {
+    if (!isEmnex || !animeSourceData || emnexServersRef.current !== null || emnexServersLoadingRef.current) return;
+    emnexServersLoadingRef.current = true;
+    const srvQuery = animeSourceData.idType === 'mal' ? '?idType=mal' : '';
+    request<{ servers: EmnexServerOption[] }>(`/api/anime/servers/${animeSourceData.id}/${animeSourceData.episode}${srvQuery}`)
+      .then(({ servers }) => {
+        emnexServersRef.current = servers;
+        setEmnexServers(servers);
+      })
+      .catch(() => {})
+      .finally(() => { emnexServersLoadingRef.current = false; });
+  }, [isEmnex, animeSourceData]);
+
+  const handleEmnexAudioChange = useCallback((nextAudio: 'sub' | 'dub') => {
+    const activeAudio = emnexStream?.type ?? emnexAudio;
+    if (nextAudio === activeAudio && nextAudio === emnexAudio) return;
+    if (emnexAvailableTypes && !emnexAvailableTypes[nextAudio]) return;
+    const pos = positionRef.current;
+    if (pos.duration > 0 && pos.currentTime > 2) emnexResumeTimeRef.current = pos.currentTime;
+    failedEmnexServersRef.current.clear();
+    setDubFallback(false);
+    setEmnexFallbackNotice('');
+    setEmnexServer('');
+    activeEmnexAudioRef.current = nextAudio;
+    setEmnexAudio(nextAudio);
+    onAnimeAudioChange?.(nextAudio);
+    writeAnimeAudioPreference(media.item.key, nextAudio);
+    void controlsRef.current.setPreference('audioLanguage', nextAudio === 'dub' ? 'English' : 'Japanese', 'Preferred audio');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [emnexAudio, emnexStream?.type, emnexAvailableTypes, onAnimeAudioChange, media.item.key]);
+
+  const handleEmnexServerChange = useCallback((nextServer: string) => {
+    if (nextServer === (emnexServer || emnexStream?.provider)) return;
+    const pos = positionRef.current;
+    if (pos.duration > 0 && pos.currentTime > 2) emnexResumeTimeRef.current = pos.currentTime;
+    failedEmnexServersRef.current.delete(nextServer);
+    setEmnexServer(nextServer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [emnexServer, emnexStream?.provider]);
+
+  const handleHlsLevelChange = useCallback((level: number) => {
+    setHlsLevel(level);
+    if (hlsRef.current) hlsRef.current.currentLevel = level;
+  }, []);
+
+  const resetEmnexForSwitch = useCallback(() => {
+    failedEmnexServersRef.current.clear();
+    emnexServersRef.current = null;
+    setDubFallback(false);
+  }, []);
+
+  const resetEmnexForReload = useCallback(() => {
+    failedEmnexServersRef.current.clear();
+  }, []);
+
+  return {
+    hlsRef,
+    dubFallback,
+    emnexAudio,
+    emnexServer,
+    emnexStream,
+    emnexServers,
+    emnexAvailableTypes,
+    emnexFallbackNotice,
+    hlsLevels,
+    hlsLevel,
+    tryNextEmnexServerOrFail,
+    loadEmnexServers,
+    handleEmnexAudioChange,
+    handleEmnexServerChange,
+    handleHlsLevelChange,
+    resetEmnexForSwitch,
+    resetEmnexForReload,
+  };
+}

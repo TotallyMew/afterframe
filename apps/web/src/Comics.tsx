@@ -7,6 +7,9 @@ import { ComicCard, comicFacts, comicFormatOptions as formats, comicStatusOption
 import { ActionLink, Icon, Loading, RatingProblem, SaveButton, Score, Shelf, useOptionalRating } from './components';
 import { readingStatuses, savedRating, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
+import { PersonalNoteCard } from './library/PersonalNoteCard';
+import { cacheChapterOffline, clearOfflineChapters, formatBytesCompact, listOfflineChapters } from './offline-manga';
+import { MangaPacingEstimator } from './PacingEstimator';
 import { AfSelect, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
 
 export { ComicCard, comicHref, readerHref, releasedAgo } from './ComicCard';
@@ -680,6 +683,82 @@ function ComicChaptersSection({
   );
 }
 
+function ComicOfflineBar({
+  item,
+  chapters,
+  recentChapterId,
+}: Readonly<{
+  item: ComicRecord;
+  chapters?: Chapters;
+  recentChapterId?: string;
+}>) {
+  const [cachedCount, setCachedCount] = useState(0);
+  const [cachedBytes, setCachedBytes] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  const reload = () => {
+    void listOfflineChapters(item.id).then(list => {
+      setCachedCount(list.length);
+      setCachedBytes(list.reduce((sum, entry) => sum + entry.totalBytes, 0));
+    });
+  };
+
+  useEffect(() => {
+    void listOfflineChapters(item.id).then(list => {
+      setCachedCount(list.length);
+      setCachedBytes(list.reduce((sum, entry) => sum + entry.totalBytes, 0));
+    });
+  }, [item.id]);
+
+  const list = chapters?.results ?? [];
+  if (!list.length && cachedCount === 0) return null;
+
+  async function cacheNextFive() {
+    if (busy || !list.length) return;
+    setBusy(true);
+    try {
+      const startIndex = recentChapterId ? Math.max(0, list.findIndex(c => c.id === recentChapterId)) : 0;
+      const targets = list.slice(startIndex, startIndex + 5);
+      for (const ch of targets) {
+        const res = await request<{ pages: string[] }>(`/api/comics/${item.id}/chapters/${ch.id}`);
+        if (Array.isArray(res.pages) && res.pages.length) {
+          await cacheChapterOffline({
+            comicId: item.id,
+            comicTitle: item.title,
+            chapterId: ch.id,
+            chapterLabel: ch.label,
+            language: ch.language,
+            pages: res.pages,
+          });
+        }
+      }
+      reload();
+    } catch { /* Keep already-cached chapters if network fails partway. */ }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section className="af-offline-bar" aria-label="Offline chapter cache">
+      <div className="af-offline-bar-copy">
+        <strong>Offline chapters</strong>
+        <span className="af-meta">
+          {cachedCount > 0 ? `${cachedCount} cached (${formatBytesCompact(cachedBytes)})` : 'Save upcoming chapters to read without internet'}
+        </span>
+      </div>
+      <div className="af-actions">
+        <button type="button" className="af-button af-secondary af-control-compact" disabled={busy || !list.length} onClick={() => void cacheNextFive()}>
+          {busy ? 'Caching…' : 'Cache next 5 chapters'}
+        </button>
+        {cachedCount > 0 && (
+          <button type="button" className="af-text-link" disabled={busy} onClick={() => void clearOfflineChapters(item.id).then(reload)}>
+            Clear cache
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string; query: string; controls: LibraryControls }>) {
   const [item, setItem] = useState<ComicRecord>();
   const [chapterResult, setChapterResult] = useState<{ key: string; data: Chapters }>();
@@ -782,6 +861,9 @@ export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string;
       controls={controls}
     />
     <div className="af-wrap af-content">
+      <PersonalNoteCard itemKey={item.key} title={item.title} controls={controls} />
+      <MangaPacingEstimator item={item} totalChapters={chapterTotal} library={controls.library} />
+      <ComicOfflineBar item={item} chapters={chapters} recentChapterId={recent?.chapter} />
       <ComicChaptersSection
         item={item}
         language={language}

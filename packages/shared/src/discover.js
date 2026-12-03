@@ -20,6 +20,40 @@ export const browseGenres = { ...categories, Anime: [16] };
 export function isAnime(originalLanguage, genreIds) {
   return ['ja', 'ko', 'zh'].includes(originalLanguage) && Boolean(genreIds?.includes(16));
 }
+
+function resolveGenreIds(item) {
+  if (!item) return undefined;
+  if (Array.isArray(item.genreIds)) return item.genreIds;
+  if (Array.isArray(item.genre_ids)) return item.genre_ids;
+  if (Array.isArray(item.genres)) return item.genres.map(g => g?.id).filter(id => Number.isFinite(id));
+  return undefined;
+}
+
+export function isAnimeTitle(item) {
+  if (!item || item.type === 'comic') return false;
+  const lang = item.originalLanguage ?? item.original_language;
+  return isAnime(lang, resolveGenreIds(item));
+}
+
+export function videoCategory(item) {
+  if (!item || item.type === 'comic') return 'comic';
+  if (isAnimeTitle(item)) return 'anime';
+  return (item.type ?? item.media_type) === 'tv' ? 'tv' : 'movie';
+}
+
+export function matchesVideoCategory(item, filter) {
+  if (!item || item.type === 'comic') return false;
+  if (!filter || filter === 'all') return true;
+  return videoCategory(item) === filter;
+}
+
+export function videoKindLabel(item) {
+  if (!item) return 'Movie';
+  if (item.type === 'comic') return 'Manga';
+  const rawType = item.type ?? item.media_type;
+  if (isAnimeTitle(item)) return rawType === 'movie' ? 'Anime movie' : 'Anime';
+  return rawType === 'tv' ? 'TV series' : 'Movie';
+}
 export const runtimeRanges = {
   short: { max: 89, label: 'Under 90 min' },
   standard: { min: 90, max: 119, label: '90–119 min' },
@@ -85,6 +119,7 @@ export function discoverParams(type, { category, decade, sort, from = 0, to = 0,
   };
   if (sort === 'top') results['vote_count.gte'] = type === 'tv' ? '150' : '300';
   if (category) results.with_genres = browseGenres[category].join('|');
+  else if (type === 'tv') results.without_genres = '10763,10767';
   if (category === 'Anime') results.with_original_language = 'ja';
   applyDateBounds(results, date, { decade, sort, from, to });
   applyCollectionParams(results, type, date, collection);
@@ -96,7 +131,7 @@ export function matchesCatalog(item, { category, decade, from, to }) {
   if (decade && (!item.year || Math.floor(Number(item.year) / 10) * 10 !== Number(decade))) return false;
   if ((from || to) && (!item.year || (from && Number(item.year) < Number(from)) || (to && Number(item.year) > Number(to)))) return false;
   if (!category) return true;
-  if (category === 'Anime') return item.originalLanguage === 'ja' && item.genreIds?.includes(16);
+  if (category === 'Anime') return isAnime(item.originalLanguage, item.genreIds);
   if (item.genreIds?.some(id => browseGenres[category]?.includes(id))) return true;
   return item.categories?.includes(category) || item.genre === category || (item.genre === 'Film Noir' && ['Crime', 'Mystery'].includes(category));
 }

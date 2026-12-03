@@ -3,6 +3,7 @@ import { PageHeading, RouteTabs } from './Catalogue';
 import type { LibraryControls } from './library';
 import { LibraryCollection } from './library/LibraryCollection';
 import { LibraryHistory } from './library/LibraryHistory';
+import { LibraryInsights } from './library/LibraryInsights';
 import { LibraryNotifications } from './library/LibraryNotifications';
 import { LibraryRatings } from './library/LibraryRatings';
 import { MalImport } from './library/MalImport';
@@ -15,6 +16,7 @@ function renderLibrarySection(path: string, query: string, controls: LibraryCont
     );
   }
   if (path === 'notifications') return <LibraryNotifications controls={controls} />;
+  if (path === 'insights') return <LibraryInsights library={controls.library} mode="video" standalone />;
   if (path === 'watchlist' || path === 'watched') {
     return (
       <LibraryCollection
@@ -35,7 +37,7 @@ export function LibraryPage({ path, query, controls }: Readonly<{ path: string; 
   const savedAll = Object.values(library.saved);
   const videoCount = savedAll.filter(item => item.type !== 'comic').length;
   const readingCount = savedAll.filter(item => item.type === 'comic').length;
-  const ratingCount = Object.keys(library.ratings).length;
+  const ratingCount = Object.keys(library.ratings).filter(key => !key.includes('/')).length;
   const historyCount = Object.keys(library.history).length;
 
   const isNotifications = path === 'notifications';
@@ -44,6 +46,7 @@ export function LibraryPage({ path, query, controls }: Readonly<{ path: string; 
   const tabs: readonly (readonly [string, string])[] = [
     ['watchlist', videoCount ? `Library (${videoCount})` : 'Library'],
     ['reading', readingCount ? `Reading (${readingCount})` : 'Reading'],
+    ['insights', 'Insights'],
     ['ratings', ratingCount ? `Ratings (${ratingCount})` : 'Ratings'],
     ['history', historyCount ? `History (${historyCount})` : 'History'],
   ];

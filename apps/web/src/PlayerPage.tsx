@@ -18,6 +18,7 @@ import { MOBILE_PLAYER_QUERY, PlayerPortal, PlayerPortalContext, usePlayerFullsc
 import { archiveMap, archiveToTitle } from './player/route';
 import { cineSrcOrigin, type ActiveMedia, type AnimeProvider, type PlayerRoute } from './player/types';
 import { VideoStage } from './player/VideoStage';
+import { WatchPartyButton } from './player/WatchParty';
 import { AfSelect, useMediaQuery } from './UiControls';
 import { useFillerGuide, withFillerEpisodes } from './filler';
 import './player.css';
@@ -217,6 +218,7 @@ function PlayerTopbar({
   episodesOpen,
   adjacent,
   theatreMode,
+  watchPartySlot,
   onToggleEpisodes,
   onNavigateEpisode,
   onToggleTheatre,
@@ -228,6 +230,7 @@ function PlayerTopbar({
   episodesOpen: boolean;
   adjacent: { previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string }; ready: boolean };
   theatreMode: boolean;
+  watchPartySlot?: ReactNode;
   onToggleEpisodes: () => void;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
   onToggleTheatre: () => void;
@@ -264,6 +267,7 @@ function PlayerTopbar({
           <PlayerGlyph name="next" />
         </button>
       )}
+      {watchPartySlot}
       <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn af-topbar-theatre" aria-pressed={theatreMode} onClick={onToggleTheatre}>
         <PlayerGlyph name="theatre" />
         <span>{theatreMode ? 'Default' : 'Theatre'}</span>
@@ -1190,6 +1194,13 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       episodesOpen={episodesOpen}
       adjacent={adjacent}
       theatreMode={theatreMode}
+      watchPartySlot={
+        <WatchPartyButton
+          title={watchTitle}
+          mediaPath={typeof window !== 'undefined' ? window.location.pathname : '/'}
+          defaultName={controls.account?.username || 'Viewer'}
+        />
+      }
       onToggleEpisodes={toggleEpisodesDrawer}
       onNavigateEpisode={navigateEpisode}
       onToggleTheatre={() => setTheatreMode(v => !v)}

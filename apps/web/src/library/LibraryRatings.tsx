@@ -1,10 +1,11 @@
-import { isAnime } from '@afterframe/shared/discover';
+import { matchesVideoCategory, videoKindLabel } from '@afterframe/shared/discover';
 import { useState } from 'react';
 import { comicCover, libraryItemHref, webHref, type Comic, type Title } from '../catalog';
 import { ActionLink, Artwork, Icon, ReleaseStatus, tmdbImageSet } from '../components';
 import { EmptyState } from '../EmptyState';
 import { savedRating, type LibraryControls } from '../library';
 import { AfSelect } from '../UiControls';
+import { PersonalNoteCard } from './PersonalNoteCard';
 
 const ratingOptions = [
   { value: '0', label: 'Clear rating' },
@@ -29,11 +30,13 @@ export function LibraryRatings({ controls }: Readonly<{ controls: LibraryControl
   const [selectedScore, setSelectedScore] = useState<number | null>(null);
   const [sort, setSort] = useState<'highest' | 'lowest' | 'recent' | 'title'>('highest');
 
-  const allEntries = Object.values(controls.library.ratings).map(entry => ({
-    item: entry.item,
-    score: savedRating(entry),
-    updated: entry.updated,
-  }));
+  const allEntries = Object.entries(controls.library.ratings)
+    .filter(([key]) => !key.includes('/'))
+    .map(([, entry]) => ({
+      item: entry.item,
+      score: savedRating(entry),
+      updated: entry.updated,
+    }));
 
   if (!allEntries.length) {
     return (
@@ -49,9 +52,7 @@ export function LibraryRatings({ controls }: Readonly<{ controls: LibraryControl
   const matchesMedia = (item: Title | Comic) => {
     if (mediaFilter === 'all') return true;
     if (mediaFilter === 'comic') return item.type === 'comic';
-    if (item.type === 'comic') return false;
-    if (mediaFilter === 'anime') return isAnime(item.originalLanguage, item.genreIds);
-    return item.type === mediaFilter;
+    return matchesVideoCategory(item, mediaFilter);
   };
 
   const mediaEntries = allEntries.filter(entry => matchesMedia(entry.item));
@@ -138,7 +139,7 @@ export function LibraryRatings({ controls }: Readonly<{ controls: LibraryControl
             const poster = item.type === 'comic' ? comicCover(item.poster) : item.poster;
             const subtitle = item.type === 'comic'
               ? [item.year, 'Manga'].filter(Boolean).join(' · ')
-              : [item.year, item.genre || (item.type === 'tv' ? 'TV series' : 'Movie')].filter(Boolean).join(' · ');
+              : [item.year, item.genre || videoKindLabel(item)].filter(Boolean).join(' · ');
             return (
               <article className="af-lib-card af-lib-rating-card" key={item.key}>
                 <a className="af-lib-card-link" href={libraryItemHref(item)}>
@@ -170,6 +171,9 @@ export function LibraryRatings({ controls }: Readonly<{ controls: LibraryControl
                     onChange={value => void controls.rate(item, Number(value))}
                   />
                 </div>
+                {controls.library.notes?.[item.key] && (
+                  <PersonalNoteCard itemKey={item.key} title={item.title} controls={controls} compact />
+                )}
               </article>
             );
           })}

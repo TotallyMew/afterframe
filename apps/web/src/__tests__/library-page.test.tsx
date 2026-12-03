@@ -58,6 +58,7 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
     toggleWatched: async () => {},
     markEpisodesWatched: async () => true,
     rate: async () => true,
+    rateEpisode: async () => true,
     setStatus: async () => true,
     setComicStatus: () => undefined,
     setPreference: async () => true,
@@ -73,6 +74,13 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
     renameFolder: vi.fn(async () => true),
     deleteFolder: vi.fn(async () => true),
     toggleFolderItem: vi.fn(async () => true),
+    toggleFolderRanked: vi.fn(async () => true),
+    reorderFolderItems: vi.fn(async () => true),
+    saveNote: vi.fn(async () => true),
+    startRewatch: vi.fn(async () => true),
+    toggleRewatchEpisode: vi.fn(async () => true),
+    finishRewatch: vi.fn(async () => true),
+    saveSmartFolder: vi.fn(async () => true),
     importLibrary: async () => ({ totalImported: 0, skipped: 0 }),
     updateAccount: () => {},
     libraryBusy: false,
@@ -118,10 +126,18 @@ describe('Reworked Library stats, folders, views, ratings, and history', () => {
     expect(movies.counts.completed).toBe(1);
     expect(movies.meanScore).toBe(9);
 
+    const tv = computeLibraryStats(sampleLibrary, 'video', 'tv');
+    expect(tv.totalEntries).toBe(1);
+    expect(tv.counts.watching).toBe(1);
+    expect(tv.counts.completed).toBe(0);
+    expect(tv.episodes).toBe(1);
+    expect(tv.meanScore).toBeNull();
+
     const anime = computeLibraryStats(sampleLibrary, 'video', 'anime');
     expect(anime.totalEntries).toBe(1);
     expect(anime.episodes).toBe(2);
     expect(anime.meanScore).toBe(10);
+    expect(movies.totalEntries + tv.totalEntries + anime.totalEntries).toBe(all.totalEntries);
 
     const reading = computeLibraryStats(sampleLibrary, 'reading');
     expect(reading.totalEntries).toBe(1);
@@ -197,5 +213,43 @@ describe('Reworked Library stats, folders, views, ratings, and history', () => {
     const [restoredId, restoredEntry, restoredAt] = recordHistory.mock.calls[0];
     expect(restoredId).toBe('h-1');
     expect(restoredAt).toBeGreaterThan(restoredEntry.updated);
+  });
+
+  it('strictly separates Anime from TV Shows across Library collection and Ratings filters', () => {
+    const controls = makeControls();
+    const { unmount } = render(
+      <ConfirmProvider>
+        <ToastProvider>
+          <LibraryPage path="watchlist" query="type=tv" controls={controls} />
+        </ToastProvider>
+      </ConfirmProvider>,
+    );
+    expect(screen.getByText('Severance')).toBeTruthy();
+    expect(screen.queryByText('Frieren')).toBeNull();
+    expect(screen.queryByText('Dune')).toBeNull();
+    unmount();
+
+    const { unmount: unmountAnime } = render(
+      <ConfirmProvider>
+        <ToastProvider>
+          <LibraryPage path="watchlist" query="type=anime" controls={controls} />
+        </ToastProvider>
+      </ConfirmProvider>,
+    );
+    expect(screen.getByText('Frieren')).toBeTruthy();
+    expect(screen.queryByText('Severance')).toBeNull();
+    unmountAnime();
+
+    render(
+      <ConfirmProvider>
+        <ToastProvider>
+          <LibraryPage path="ratings" query="" controls={controls} />
+        </ToastProvider>
+      </ConfirmProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'TV Shows' }));
+    expect(screen.queryByText('Frieren')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Anime' }));
+    expect(screen.getByText('Frieren')).toBeTruthy();
   });
 });

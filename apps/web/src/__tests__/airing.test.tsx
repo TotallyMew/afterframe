@@ -31,7 +31,7 @@ describe('Weekly airing schedule', () => {
 
   it('exposes schedule navigation beside Seasonal and All anime and on TV', () => {
     const { rerender } = render(<CollectionTabs type="anime" active="anime?view=schedule" />);
-    expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual(['Seasonal', 'All anime', 'Weekly airing schedule']);
+    expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual(['Seasonal', 'All anime', 'Seasonal lineup', 'Weekly airing schedule']);
     expect(screen.getByRole('link', { name: 'Weekly airing schedule' }).getAttribute('aria-current')).toBe('page');
     rerender(<CollectionTabs type="tv" active="tv" />);
     expect(screen.getByRole('link', { name: 'Weekly airing schedule' }).getAttribute('href')).toBe('/tv?view=schedule');

@@ -4,6 +4,7 @@ import { comicChapterIdSource, comicIdSource } from '@afterframe/shared/comic-id
 import { AccountButton, AccountProvider, useAccountDialog } from './Account';
 import { rememberRoute, webHref, type MediaType } from './catalog';
 import { ConfirmProvider, useConfirm } from './ConfirmDialog';
+import { CouchModeHost, CouchModePage } from './CouchMode';
 import { Header, Loading, MobileNav } from './components';
 import { Footer } from './Footer';
 import { useLibrary } from './library';
@@ -13,9 +14,16 @@ import {
 } from './router';
 import { SettingsProvider } from './Settings';
 import { useSettings } from './settings-context';
-import { ShortcutsDialog } from './ShortcutsDialog';
 import { ToastProvider } from './Toast';
 import './styles.css';
+
+const ShortcutsDialog = lazy(() => import('./ShortcutsDialog').then(m => ({ default: m.ShortcutsDialog })));
+const WhatsNewDialog = lazy(() => import('./WhatsNew').then(m => ({ default: m.WhatsNewDialog })));
+const WhatsNewPage = lazy(() => import('./WhatsNew').then(m => ({ default: m.WhatsNewPage })));
+const PersonPage = lazy(() => import('./PersonStudioPage').then(m => ({ default: m.PersonPage })));
+const StudioPage = lazy(() => import('./PersonStudioPage').then(m => ({ default: m.StudioPage })));
+const SeasonalLineupPage = lazy(() => import('./SeasonalLineup').then(m => ({ default: m.SeasonalLineupPage })));
+const RemoteCompanionPage = lazy(() => import('./RemoteCompanion').then(m => ({ default: m.RemoteCompanionPage })));
 
 const Home = lazy(() => import('./Home').then(m => ({ default: m.Home })));
 const DetailsPage = lazy(() => import('./Details').then(m => ({ default: m.DetailsPage })));
@@ -184,8 +192,10 @@ function restoreRoute(locationKey: string, focusOnEntry: boolean) {
 }
 
 const cataloguePaths = new Set(['movies', 'tv', 'new', 'search']);
-const libraryPaths = new Set(['watchlist', 'watched', 'ratings', 'reading', 'history', 'notifications']);
+const libraryPaths = new Set(['watchlist', 'watched', 'insights', 'ratings', 'reading', 'history', 'notifications']);
 const titleRoutePattern = /^(movie|tv)\/([1-9]\d{0,9})$/;
+const personRoutePattern = /^person\/([1-9]\d{0,9})$/;
+const studioRoutePattern = /^studio\/([1-9]\d{0,9})$/;
 
 function resolveDataPage(flags: { home: boolean; isTitle: boolean; isReader: boolean; isPlayer: boolean }): string {
   if (flags.home) return 'home';
@@ -217,12 +227,23 @@ function resolveRoutePageContent(
   if ((path === 'anime' || path === 'tv') && new URLSearchParams(query).get('view') === 'schedule') {
     return { page: <AiringSchedulePage key={path} type={path} controls={controls} />, fallbackShape: 'rows' };
   }
+  if ((path === 'anime' && new URLSearchParams(query).get('view') === 'lineup') || path === 'seasonal') {
+    return { page: <SeasonalLineupPage controls={controls} />, fallbackShape: 'rows' };
+  }
   if (matches.catalogue) return { page: <Catalogue key={route} route={route} controls={controls} />, fallbackShape: 'posters' };
   if (path === 'anime') return { page: <AnimePage key={route} query={query} controls={controls} />, fallbackShape: 'posters' };
   if (path === 'comics' || path === 'manga') return { page: <ComicsPage key={route} query={query} controls={controls} />, fallbackShape: 'posters' };
   if (matches.comic) return { page: <ComicDetailsPage key={path} id={matches.comic[1]} query={query} controls={controls} />, fallbackShape: 'hero' };
   if (matches.reader) return { page: <ComicReader key={path} id={matches.reader[1]} chapterId={matches.reader[2]} query={query} controls={controls} />, fallbackShape: 'hero' };
   if (path === 'recommendations') return { page: <RecommendationsPage controls={controls} />, fallbackShape: 'posters' };
+  if (path === 'whats-new') return { page: <WhatsNewPage />, fallbackShape: 'rows' };
+  if (path === 'couch') return { page: <CouchModePage controls={controls} />, fallbackShape: 'rows' };
+  const remoteMatch = /^remote(?:\/([A-Za-z0-9]{6}))?$/.exec(path);
+  if (remoteMatch) return { page: <RemoteCompanionPage initialCode={remoteMatch[1] || ''} controls={controls} />, fallbackShape: 'rows' };
+  const personMatch = personRoutePattern.exec(path);
+  if (personMatch) return { page: <PersonPage key={path} id={Number(personMatch[1])} controls={controls} />, fallbackShape: 'hero' };
+  const studioMatch = studioRoutePattern.exec(path);
+  if (studioMatch) return { page: <StudioPage key={path} id={Number(studioMatch[1])} controls={controls} />, fallbackShape: 'hero' };
   if (matches.library) return { page: <LibraryPage key={path} path={path} query={query} controls={controls} />, fallbackShape: 'rows' };
   return {
     page: <section className="af-wrap af-directory"><h1>Page unavailable</h1><p className="af-meta">This page does not exist in Afterframe.</p><a className="af-text-link" href={webHref('home')}>Go to Home</a></section>,
@@ -256,6 +277,8 @@ function AppShell() {
   const [path, query = ''] = route.split('?', 2);
   const controls = useLibrary(confirmAction);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const whatsNewReturnRef = useRef<HTMLElement | null>(null);
   const appRef = useRef<HTMLDivElement>(null);
   const oldPath = useRef('');
   const oldPlayerKey = useRef<string | null>(null);
@@ -271,8 +294,17 @@ function AppShell() {
 
   useEffect(() => {
     const openShortcuts = () => setShortcutsOpen(true);
+    const openWhatsNew = (event: Event) => {
+      const trigger = (event as CustomEvent<HTMLElement | null>).detail;
+      whatsNewReturnRef.current = trigger instanceof HTMLElement ? trigger : null;
+      setWhatsNewOpen(true);
+    };
     window.addEventListener('afterframe-shortcuts', openShortcuts);
-    return () => window.removeEventListener('afterframe-shortcuts', openShortcuts);
+    window.addEventListener('afterframe-open-whats-new', openWhatsNew);
+    return () => {
+      window.removeEventListener('afterframe-shortcuts', openShortcuts);
+      window.removeEventListener('afterframe-open-whats-new', openWhatsNew);
+    };
   }, []);
 
   const handleUndo = useCallback(() => {
@@ -336,13 +368,29 @@ function AppShell() {
         <Suspense fallback={<RouteFallback shape={fallbackShape} />}>{page}</Suspense>
       </PageBoundary>
     </main>
-    {!isReader && <Footer onOpenShortcuts={() => setShortcutsOpen(true)} />}
+    {!isReader && <Footer
+      onOpenShortcuts={() => setShortcutsOpen(true)}
+      onOpenWhatsNew={trigger => {
+        whatsNewReturnRef.current = trigger;
+        setWhatsNewOpen(true);
+      }}
+    />}
     {!isReader && !isPlayer && <MobileNav route={route} />}
-    <ShortcutsDialog
-      open={shortcutsOpen}
-      onOpenChange={setShortcutsOpen}
-      singleKeyShortcuts={controls.library.preferences.singleKeyShortcuts !== false}
-    />
+    <CouchModeHost library={controls.library} isPlayer={isPlayer} />
+    {shortcutsOpen && <Suspense fallback={null}>
+      <ShortcutsDialog
+        open={shortcutsOpen}
+        onOpenChange={setShortcutsOpen}
+        singleKeyShortcuts={controls.library.preferences.singleKeyShortcuts !== false}
+      />
+    </Suspense>}
+    {whatsNewOpen && <Suspense fallback={null}>
+      <WhatsNewDialog
+        open={whatsNewOpen}
+        onOpenChange={setWhatsNewOpen}
+        returnFocusRef={whatsNewReturnRef}
+      />
+    </Suspense>}
   </div></AccountProvider></SettingsProvider></ToastProvider>;
 }
 

@@ -159,6 +159,7 @@ export async function validateOmdbKey(key) {
 
 function collectMemoryRatings(keys, now) {
   const ratings = {};
+  const facts = {};
   const missing = [];
   for (const key of keys) {
     const details = peekMetadata(`title:v2:${key}:`) || peekMetadata(`title:${key}:`) || peekMetadata(`basic:${key}:`);
@@ -167,11 +168,12 @@ function collectMemoryRatings(keys, now) {
     const cardKey = key.replace(':', '-');
     if (rating) {
       ratings[cardKey] = rating;
+      facts[cardKey] = { rating, ratingStatus: 'rated', ...(details?.status ? { status: details.status } : {}) };
     } else if ((missingRatings.get(key) || 0) <= now) {
       missing.push(key);
     }
   }
-  return { ratings, missing };
+  return { ratings, facts, missing };
 }
 
 function recordMissingRating(key, now) {
@@ -182,12 +184,13 @@ function recordMissingRating(key, now) {
   missingRatings.set(key, now + missingRatingsTtl);
 }
 
-export async function cachedRatings(keys) {
+export async function cachedFacts(keys) {
   const now = Date.now();
-  const { ratings, missing } = collectMemoryRatings(keys, now);
-  if (!missing.length) return ratings;
+  const { ratings, facts, missing } = collectMemoryRatings(keys, now);
+  if (!missing.length) return { ratings, facts };
   const result = await dbQuery(`SELECT regexp_replace(t.cache_key, '^(?:title:v2:|title:|basic:)|:$', '', 'g') AS title,
-      COALESCE(t.payload #>> '{external_ids,imdb_id}', t.payload ->> 'imdb_id') AS imdb_id, r.payload
+      COALESCE(t.payload #>> '{external_ids,imdb_id}', t.payload ->> 'imdb_id') AS imdb_id,
+      t.payload ->> 'status' AS status, r.payload
     FROM afterframe_metadata t LEFT JOIN afterframe_metadata r ON r.cache_key =
       'imdb:' || COALESCE(t.payload #>> '{external_ids,imdb_id}', t.payload ->> 'imdb_id')
     WHERE t.cache_key = ANY($1::text[])
@@ -195,13 +198,21 @@ export async function cachedRatings(keys) {
   [missing.flatMap(key => [`title:v2:${key}:`, `title:${key}:`, `basic:${key}:`])]);
   for (const row of result?.rows || []) {
     const rating = imdbDataset.peek(row.imdb_id) || row.payload;
-    if (rating) ratings[row.title.replace(':', '-')] = rating;
+    const cardKey = row.title.replace(':', '-');
+    if (rating) {
+      ratings[cardKey] = rating;
+      facts[cardKey] = { rating, ratingStatus: 'rated', ...(row.status ? { status: row.status } : {}) };
+    }
   }
-  if (!result || !imdbDataset.index) return ratings;
+  if (!result || !imdbDataset.index) return { ratings, facts };
   for (const key of missing) {
     if (!ratings[key.replace(':', '-')]) recordMissingRating(key, now);
   }
-  return ratings;
+  return { ratings, facts };
+}
+
+export async function cachedRatings(keys) {
+  return (await cachedFacts(keys)).ratings;
 }
 
 async function refreshMetadataRows(rows, refreshTitle, index = 0) {

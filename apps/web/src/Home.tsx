@@ -1,13 +1,15 @@
+import { matchesVideoCategory, type VideoCategory } from '@afterframe/shared/discover';
 import { useEffect, useRef, useState } from 'react';
 import { applyCatalogFact, useCatalogFacts } from './catalog-facts';
 import {
   normalizeTitle, normalizeTitles, playHref, readBrowseCache, request, resumeHref, titleHref, today, webHref, writeBrowseCache,
-  type CatalogRating, type Comic, type MediaType, type RawTitle, type Title, type TitleResults,
+  type CatalogRating, type Comic, type RawTitle, type Title, type TitleResults,
 } from './catalog';
 import { ComicCard, readerHref } from './ComicCard';
 import { ActionLink, Artwork, CatalogProblem, HeroBackdrop, Icon, Loading, MediaCard, SaveButton, Score, Shelf } from './components';
 import { progressPercent, resumeEntries, resumeFor, type LibraryControls } from './library';
 import { useToast } from './Toast';
+import { UpNextQueue } from './UpNextQueue';
 
 const trailingStopWordSet = new Set([
   'the', 'a', 'an', 'of', 'to', 'in', 'on', 'at', 'for', 'with',
@@ -77,22 +79,28 @@ function formatHomeMinutesLeft(remaining: number): string {
   return `${Math.floor(remaining / 60)} hr ${minPart}left`;
 }
 
-function collectVisibleRatingKeys(
+function collectVisibleRatingItems(
   data: Partial<Record<ShelfKey, ShelfResult>>,
-  filter: MediaType | 'all',
-  trendingByType: Partial<Record<MediaType, Title[]>>,
-): string {
-  const keys: string[] = [];
+  filter: VideoCategory | 'all',
+  trendingByType: Partial<Record<VideoCategory, Title[]>>,
+): { keys: string; items: Title[] } {
+  const byKey = new Map<string, Title>();
   for (const [key] of shelves) {
     const shelf = data[key];
     if (!shelf || !('titles' in shelf)) continue;
     const limit = key === 'trending' ? 20 : 8;
-    for (const item of shelf.titles.slice(0, limit)) keys.push(`${item.type}:${item.id}`);
+    for (const item of shelf.titles.slice(0, limit)) {
+      const apiKey = `${item.type}:${item.id}`;
+      if (!byKey.has(apiKey)) byKey.set(apiKey, item);
+    }
   }
   if (filter !== 'all') {
-    for (const item of (trendingByType[filter] ?? []).slice(0, 12)) keys.push(`${item.type}:${item.id}`);
+    for (const item of (trendingByType[filter] ?? []).slice(0, 12)) {
+      const apiKey = `${item.type}:${item.id}`;
+      if (!byKey.has(apiKey)) byKey.set(apiKey, item);
+    }
   }
-  return [...new Set(keys)].join(',');
+  return { keys: [...byKey.keys()].join(','), items: [...byKey.values()] };
 }
 
 function FeaturedHero({
@@ -325,8 +333,8 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
   const { notify } = useToast();
   const [cached] = useState(() => readBrowseCache<CachedHome>('home:shelves'));
   const [data, setData] = useState<Partial<Record<ShelfKey, ShelfResult>>>(cached?.data ?? {});
-  const [filter, setFilter] = useState<MediaType | 'all'>('all');
-  const [trendingByType, setTrendingByType] = useState<Partial<Record<MediaType, Title[]>>>({});
+  const [filter, setFilter] = useState<VideoCategory | 'all'>('all');
+  const [trendingByType, setTrendingByType] = useState<Partial<Record<VideoCategory, Title[]>>>({});
   const [featuredKey, setFeaturedKey] = useState('');
   const [featureDir, setFeatureDir] = useState<1 | -1>(1);
   const [expandedOverviewKey, setExpandedOverviewKey] = useState('');
@@ -377,8 +385,8 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
     return () => task.abort();
   }, [filter, trendingByType]);
 
-  const ratingKeys = collectVisibleRatingKeys(data, filter, trendingByType);
-  const catalogFacts = useCatalogFacts(ratingKeys);
+  const { keys: ratingKeys, items: visibleItems } = collectVisibleRatingItems(data, filter, trendingByType);
+  const catalogFacts = useCatalogFacts(ratingKeys, visibleItems);
 
   useEffect(() => {
     const loadedShelves = Object.entries(data).filter(([, value]) => value && 'titles' in value);
@@ -436,7 +444,7 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
   const featuredResume = featured && resumeFor(controls.library, featured);
   const likelyTrending = filter === 'all'
     ? shelfTitles('trending')
-    : (trendingByType[filter] ?? shelfTitles('trending').filter(item => item.type === filter));
+    : (trendingByType[filter] ?? shelfTitles('trending').filter(item => matchesVideoCategory(item, filter)));
   const freshTrending = likelyTrending.filter(item => item.key !== featured?.key);
   const trending = freshTrending.length ? freshTrending : likelyTrending;
   const resume = resumeEntries(controls.library).slice(0, 12);
@@ -479,11 +487,15 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
       onSelectFeature={selectFeature}
     />
     <div className="af-wrap af-content">
-      <HomeResumeShelves resume={resume} reading={reading} controls={controls} notify={notify} />
+      {resume.length > 0 || reading.length > 0 || Object.values(controls.library.saved).some(s => s.watchStatus === 'watching') ? (
+        <UpNextQueue controls={controls} />
+      ) : (
+        <HomeResumeShelves resume={resume} reading={reading} controls={controls} notify={notify} />
+      )}
       {!error && !pending && shelfStatus('trending', 'Trending this week')}
       {shelfTitles('trending').length > 0 && <Shelf title="Trending this week" landscape actions={
         <fieldset className="af-filters" aria-label="Filter trending">
-          {([['all', 'All'], ['movie', 'Movies'], ['tv', 'TV Shows']] as const).map(([value, label]) =>
+          {([['all', 'All'], ['movie', 'Movies'], ['tv', 'TV Shows'], ['anime', 'Anime']] as const).map(([value, label]) =>
             <button type="button" key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
         </fieldset>
       }>

@@ -9,6 +9,21 @@ export function subtitleClockTime(position: PlaybackPosition, elapsedMs: number,
   return Math.min(position.duration, position.currentTime + elapsed * playbackRate);
 }
 
+const prefixMaxEndCache = new WeakMap<SubtitleCue[], Float64Array>();
+
+function getPrefixMaxEnd(cues: SubtitleCue[]): Float64Array {
+  const cached = prefixMaxEndCache.get(cues);
+  if (cached && cached.length === cues.length) return cached;
+  const maxEnd = new Float64Array(cues.length);
+  let running = -Infinity;
+  for (let i = 0; i < cues.length; i++) {
+    if (cues[i].end > running) running = cues[i].end;
+    maxEnd[i] = running;
+  }
+  prefixMaxEndCache.set(cues, maxEnd);
+  return maxEnd;
+}
+
 export function findActiveCaptionText(cues: SubtitleCue[] | undefined, lookupTime: number): string {
   if (!cues?.length) return '';
   let low = 0;
@@ -18,11 +33,13 @@ export function findActiveCaptionText(cues: SubtitleCue[] | undefined, lookupTim
     if (cues[mid].start <= lookupTime) low = mid + 1;
     else high = mid;
   }
+  const prefixMaxEnd = getPrefixMaxEnd(cues);
   const matched: string[] = [];
-  for (let i = Math.max(0, low - 8); i < low; i++) {
+  for (let i = low - 1; i >= 0 && prefixMaxEnd[i] > lookupTime; i--) {
     const cue = cues[i];
     if (lookupTime >= cue.start && lookupTime < cue.end) matched.push(cue.text);
   }
+  matched.reverse();
   return matched.join('\n');
 }
 

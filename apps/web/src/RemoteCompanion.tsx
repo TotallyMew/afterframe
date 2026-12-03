@@ -1,0 +1,428 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { normalizeTitles, playHref, post, request, titleHref, webHref, type RawTitle, type Title } from './catalog';
+import { PageHeading } from './Catalogue';
+import { Artwork, Icon } from './components';
+import { resumeEntries, type LibraryControls, type SavedTitle } from './library';
+
+interface NowPlayingState {
+  path: string;
+  title: string;
+  mediaKey: string;
+  paused: boolean;
+  isPlaying?: boolean;
+  focusedLabel?: string;
+  focusedKind?: string;
+}
+
+interface PairInfo {
+  code: string;
+  paired: boolean;
+  nowPlaying: NowPlayingState;
+}
+
+const quickDestinations = [
+  ['Home', 'home'],
+  ['Movies', 'movies'],
+  ['TV Shows', 'tv'],
+  ['Anime', 'anime'],
+  ['Library', 'watchlist'],
+] as const;
+
+function vibrateTap() {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(12);
+    }
+  } catch { /* ignore */ }
+}
+
+export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ initialCode?: string; controls: LibraryControls }>) {
+  const [codeInput, setCodeInput] = useState(initialCode.toUpperCase());
+  const [connectedCode, setConnectedCode] = useState(initialCode.length === 6 ? initialCode.toUpperCase() : '');
+  const [tab, setTab] = useState<'remote' | 'send' | 'companion'>('remote');
+  const [pairInfo, setPairInfo] = useState<PairInfo | null>(null);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<Title[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [sending, setSending] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    document.title = 'Phone Remote · Afterframe';
+  }, []);
+
+  // Subscribe to real-time TV state via SSE + initial fetch (with safe fallback polling)
+  useEffect(() => {
+    if (!connectedCode) return;
+    let active = true;
+    const fetchInfo = () => {
+      void request<PairInfo>(`/api/pair/${connectedCode}`)
+        .then(info => { if (active) { setPairInfo(info); setError(''); } })
+        .catch(() => { if (active) setError('TV session not found or expired.'); });
+    };
+    fetchInfo();
+
+    let source: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      source = new EventSource(`/api/pair/${connectedCode}/events`);
+      source.addEventListener('state', event => {
+        if (!active) return;
+        try {
+          const next = JSON.parse((event as MessageEvent).data) as PairInfo;
+          if (next?.nowPlaying) {
+            setPairInfo(next);
+            setError('');
+          }
+        } catch { /* ignore */ }
+      });
+    }
+    const pollTimer = window.setInterval(fetchInfo, 15_000);
+    return () => {
+      active = false;
+      source?.close();
+      window.clearInterval(pollTimer);
+    };
+  }, [connectedCode]);
+
+  async function sendCmd(type: string, extra: { action?: string; href?: string } = {}, feedback?: string) {
+    if (!connectedCode) return;
+    vibrateTap();
+    setError('');
+    if (feedback) setSending(feedback);
+    try {
+      const res = await post<{ ok?: boolean; nowPlaying?: NowPlayingState }>(`/api/pair/${connectedCode}/command`, { type, ...extra });
+      if (res?.nowPlaying) {
+        setPairInfo(prev => prev ? { ...prev, paired: true, nowPlaying: res.nowPlaying! } : prev);
+      }
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : 'Could not send command.');
+    } finally {
+      if (feedback) {
+        window.setTimeout(() => setSending(cur => cur === feedback ? '' : cur), 1200);
+      }
+    }
+  }
+
+  function handleConnect(event: FormEvent) {
+    event.preventDefault();
+    const clean = codeInput.trim().toUpperCase();
+    if (clean.length !== 6) {
+      setError('Enter the 6-character pairing code shown on your TV.');
+      return;
+    }
+    setConnectedCode(clean);
+    void post(`/api/pair/${clean}/command`, { type: 'pair' }).catch(() => {});
+  }
+
+  async function handleSearch(event: FormEvent) {
+    event.preventDefault();
+    const q = query.trim();
+    if (!q) return;
+    setSearching(true);
+    try {
+      const res = await request<{ results: RawTitle[] }>(`/api/search?q=${encodeURIComponent(q)}`);
+      setResults(normalizeTitles(res.results).slice(0, 12));
+    } catch {
+      setResults([]);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  const quickLibraryItems = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { key: string; title: string; subtitle: string; poster?: string; openHref: string; watchHref?: string }[] = [];
+    for (const [mediaKey, entry] of resumeEntries(controls.library).slice(0, 6)) {
+      if (seen.has(entry.item.key)) continue;
+      seen.add(entry.item.key);
+      out.push({
+        key: entry.item.key,
+        title: entry.item.title,
+        subtitle: entry.episode ? `Resume S${entry.episode.season} E${entry.episode.number}` : 'Resume watching',
+        poster: entry.item.poster,
+        openHref: titleHref(entry.item),
+        watchHref: entry.episode ? playHref(entry.item, entry.episode) : playHref(entry.item),
+      });
+      void mediaKey;
+    }
+    const savedVideos = Object.values(controls.library.saved)
+      .filter((item): item is SavedTitle & Title => item.type !== 'comic')
+      .sort((a, b) => (b.updated ?? b.added) - (a.updated ?? a.added));
+    for (const item of savedVideos) {
+      if (out.length >= 10) break;
+      if (seen.has(item.key)) continue;
+      seen.add(item.key);
+      out.push({
+        key: item.key,
+        title: item.title,
+        subtitle: item.year || (item.type === 'tv' ? 'Series' : 'Movie'),
+        poster: item.poster,
+        openHref: titleHref(item),
+      });
+    }
+    return out;
+  }, [controls.library]);
+
+  const now = pairInfo?.nowPlaying;
+  const isPlaying = Boolean(now?.isPlaying);
+  const activeNote = now?.mediaKey ? controls.library.notes?.[now.mediaKey] : undefined;
+
+  const playbackDeck = (
+    <section className="af-remote-panel" aria-label="Playback controls">
+      <div className="af-remote-panel-head">
+        <span>Playback</span>
+        {isPlaying && <span className="af-meta">{now?.paused ? 'Paused' : 'Playing'}</span>}
+      </div>
+      <div className="af-remote-transport">
+        <button type="button" className="af-button af-secondary af-control-compact" onClick={() => void sendCmd('playback', { action: 'seek-back' }, 'Rewind 10s')}>
+          -10s
+        </button>
+        <button type="button" className="af-button af-primary af-control-compact" onClick={() => void sendCmd('playback', { action: 'toggle-play' }, now?.paused ? 'Play' : 'Pause')}>
+          {isPlaying ? (now?.paused ? 'Play' : 'Pause') : 'Play / Pause'}
+        </button>
+        <button type="button" className="af-button af-secondary af-control-compact" onClick={() => void sendCmd('playback', { action: 'seek-forward' }, 'Forward 10s')}>
+          +10s
+        </button>
+      </div>
+      <div className="af-remote-transport-sub">
+        <button type="button" className="af-button af-secondary af-control-compact" onClick={() => void sendCmd('playback', { action: 'subtitles' }, 'Subtitles')}>
+          Subtitles
+        </button>
+        <button type="button" className="af-button af-secondary af-control-compact" onClick={() => void sendCmd('playback', { action: 'mute' }, 'Mute')}>
+          Mute
+        </button>
+        <button type="button" className="af-button af-secondary af-control-compact" onClick={() => void sendCmd('playback', { action: 'fullscreen' }, 'Fullscreen')}>
+          Fullscreen
+        </button>
+      </div>
+    </section>
+  );
+
+  const dpadDeck = (
+    <section className="af-remote-panel af-remote-dpad-panel" aria-label="TV directional controls">
+      <div className="af-dpad" role="group" aria-label="Directional pad">
+        <button type="button" className="af-dpad-btn af-dpad-up" aria-label="Move up" onClick={() => void sendCmd('dpad', { action: 'up' })}>
+          <span className="af-dpad-arrow is-up"><Icon name="left" size="md" /></span>
+        </button>
+        <button type="button" className="af-dpad-btn af-dpad-left" aria-label="Move left" onClick={() => void sendCmd('dpad', { action: 'left' })}>
+          <Icon name="left" size="md" />
+        </button>
+        <button type="button" className="af-dpad-btn af-dpad-ok" onClick={() => void sendCmd('dpad', { action: 'ok' }, 'OK')}>
+          OK
+        </button>
+        <button type="button" className="af-dpad-btn af-dpad-right" aria-label="Move right" onClick={() => void sendCmd('dpad', { action: 'right' })}>
+          <Icon name="right" size="md" />
+        </button>
+        <button type="button" className="af-dpad-btn af-dpad-down" aria-label="Move down" onClick={() => void sendCmd('dpad', { action: 'down' })}>
+          <span className="af-dpad-arrow is-down"><Icon name="right" size="md" /></span>
+        </button>
+      </div>
+
+      <div className="af-remote-nav-row">
+        <button type="button" className="af-button af-secondary af-control-compact" onClick={() => void sendCmd('back', {}, 'Back')}>
+          <Icon name="left" size="sm" />
+          <span>Back</span>
+        </button>
+        <button type="button" className="af-button af-secondary af-control-compact" onClick={() => void sendCmd('home', {}, 'Home')}>
+          <Icon name="home" size="sm" />
+          <span>Home</span>
+        </button>
+        <button type="button" className="af-button af-secondary af-control-compact" aria-label="Scroll TV up" onClick={() => void sendCmd('scroll', { action: 'up' })}>
+          Pg ↑
+        </button>
+        <button type="button" className="af-button af-secondary af-control-compact" aria-label="Scroll TV down" onClick={() => void sendCmd('scroll', { action: 'down' })}>
+          Pg ↓
+        </button>
+      </div>
+    </section>
+  );
+
+  return (
+    <div className="af-wrap af-directory af-remote-page">
+      <PageHeading title="Phone Remote">
+        Control Afterframe on your TV, jump straight to sections, or launch titles from your phone.
+      </PageHeading>
+
+      {!connectedCode ? (
+        <form className="af-remote-connect" onSubmit={handleConnect}>
+          <div className="af-remote-connect-copy">
+            <h2>Enter TV pairing code</h2>
+            <p className="af-meta">
+              Open <a className="af-text-link" href={webHref('couch')}>TV &amp; Couch Mode</a> on your TV screen and generate a 6-character pairing code.
+            </p>
+          </div>
+          <label className="af-pick-field">
+            <span>6-character TV pairing code</span>
+            <input
+              className="af-input af-party-code-input af-remote-code-input"
+              maxLength={6}
+              placeholder="ABCDEF"
+              value={codeInput}
+              onChange={e => setCodeInput(e.target.value.toUpperCase())}
+            />
+          </label>
+          <button type="submit" className="af-button af-primary">Connect to TV</button>
+          {error && <p className="af-meta" role="alert">{error}</p>}
+        </form>
+      ) : (
+        <div className="af-remote-shell">
+          <section className="af-remote-screen-card" aria-live="polite" aria-label="Live TV status">
+            <div className="af-remote-screen-top">
+              <span className="af-remote-conn">
+                <span className="af-remote-dot" aria-hidden="true" />
+                <span>TV <strong className="af-tabular">{connectedCode}</strong></span>
+              </span>
+              {sending && <span className="af-meta">{sending}</span>}
+              <button type="button" className="af-text-link" onClick={() => setConnectedCode('')}>Disconnect</button>
+            </div>
+            <div className="af-remote-screen-body">
+              <div className="af-remote-screen-row">
+                <span className="af-meta">On TV</span>
+                <strong>{now?.title || 'Afterframe TV'}</strong>
+              </div>
+              <div className="af-remote-screen-row is-focus">
+                <span className="af-meta">{now?.focusedKind || 'Selected'}</span>
+                <strong>
+                  {now?.focusedLabel
+                    ? now.focusedLabel
+                    : (isPlaying ? (now?.paused ? 'Video paused' : 'Video playing') : 'Tap any arrow to highlight an item on TV')}
+                </strong>
+              </div>
+            </div>
+          </section>
+
+          {error && <p className="af-meta" role="alert">{error}</p>}
+
+          <fieldset className="af-filters" aria-label="Remote sections">
+            <button type="button" aria-pressed={tab === 'remote'} onClick={() => setTab('remote')}>Remote</button>
+            <button type="button" aria-pressed={tab === 'send'} onClick={() => setTab('send')}>Send to TV</button>
+            <button type="button" aria-pressed={tab === 'companion'} onClick={() => setTab('companion')}>Now on TV</button>
+          </fieldset>
+
+          {tab === 'remote' && (
+            <div className="af-remote-deck">
+              <div className="af-remote-jumps" role="group" aria-label="Jump to section on TV">
+                {quickDestinations.map(([label, route]) => (
+                  <button
+                    key={route}
+                    type="button"
+                    className="af-pacing-pill"
+                    onClick={() => void sendCmd('navigate', { href: webHref(route) }, `Opening ${label}`)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {isPlaying ? (
+                <>
+                  {playbackDeck}
+                  {dpadDeck}
+                </>
+              ) : (
+                <>
+                  {dpadDeck}
+                  {playbackDeck}
+                </>
+              )}
+            </div>
+          )}
+
+          {tab === 'send' && (
+            <div className="af-remote-search">
+              <form className="af-party-chat-form" onSubmit={e => void handleSearch(e)}>
+                <input
+                  className="af-input"
+                  type="search"
+                  placeholder="Search titles to open on TV"
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                />
+                <button type="submit" className="af-button af-primary af-control-compact" disabled={searching}>
+                  {searching ? '…' : 'Search'}
+                </button>
+              </form>
+
+              {results.length > 0 ? (
+                <ul className="af-lineup-list">
+                  {results.map(item => (
+                    <li key={item.key} className="af-lineup-row">
+                      <div className="af-lineup-thumb">
+                        <Artwork src={item.poster} alt={item.title} fallback={<Icon name="film" />} />
+                      </div>
+                      <div className="af-lineup-row-copy">
+                        <strong>{item.title}</strong>
+                        <span className="af-meta">{item.year || item.type}</span>
+                        <button
+                          type="button"
+                          className="af-button af-secondary af-control-compact"
+                          onClick={() => void sendCmd('navigate', { href: titleHref(item) }, `Opening ${item.title}`)}
+                        >
+                          Open on TV
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : quickLibraryItems.length > 0 ? (
+                <div className="af-remote-quick-lib">
+                  <p className="af-meta">Quick launch from your Library</p>
+                  <ul className="af-lineup-list">
+                    {quickLibraryItems.map(item => (
+                      <li key={item.key} className="af-lineup-row">
+                        <div className="af-lineup-thumb">
+                          <Artwork src={item.poster} alt={item.title} fallback={<Icon name="film" />} />
+                        </div>
+                        <div className="af-lineup-row-copy">
+                          <strong>{item.title}</strong>
+                          <span className="af-meta">{item.subtitle}</span>
+                          <div className="af-actions">
+                            {item.watchHref && (
+                              <button
+                                type="button"
+                                className="af-button af-primary af-control-compact"
+                                onClick={() => void sendCmd('navigate', { href: item.watchHref }, `Playing ${item.title}`)}
+                              >
+                                Play on TV
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="af-button af-secondary af-control-compact"
+                              onClick={() => void sendCmd('navigate', { href: item.openHref }, `Opening ${item.title}`)}
+                            >
+                              Open
+                            </button>
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p className="af-meta">Search any movie, TV show, or anime above to launch it directly on your TV.</p>
+              )}
+            </div>
+          )}
+
+          {tab === 'companion' && (
+            <section className="af-couch-card">
+              <h2>Now on TV</h2>
+              <p><strong>{now?.title || 'Afterframe TV'}</strong></p>
+              {now?.path && (
+                <a className="af-button af-secondary af-control-compact" href={now.path}>
+                  Open title &amp; cast on phone
+                </a>
+              )}
+              {activeNote && (
+                <div className="af-note-card is-compact">
+                  <strong>Your note</strong>
+                  <p className="af-note-body">{activeNote.text}</p>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

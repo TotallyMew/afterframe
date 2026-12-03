@@ -1,10 +1,10 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { isUnreleased, normalizeTitle, today, type CatalogFact } from '../catalog';
-import { applyCatalogFact, loadCatalogFacts } from '../catalog-facts';
+import { applyCatalogFact, clearCatalogFactsCache, loadCatalogFacts } from '../catalog-facts';
 import { ReleaseStatus, Score } from '../components';
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); clearCatalogFactsCache(); vi.restoreAllMocks(); });
 
 it('explains absent IMDb ratings without inventing scores or confusing provider failures with unrated titles', () => {
   const { rerender } = render(<Score ratingStatus="unrated" mal={8.36} />);
@@ -68,4 +68,34 @@ it('merges ratingStatus, status, rating, and mal consistently across title cards
   expect(merged.status).toBe('In Production');
   expect(merged.mal).toBe(8.1);
   expect(merged.rating).toBeUndefined();
+});
+
+it('skips live /api/catalog/facts for already-rated released titles and reuses session cache', async () => {
+  const releasedMovie = normalizeTitle({ id: 10, title: 'Old film', release_date: '2010-05-01' }, 'movie');
+  const animeShow = normalizeTitle({ id: 11, name: 'Anime show', original_language: 'ja', genre_ids: [16], first_air_date: '2020-01-01' }, 'tv');
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/imdb/cached') {
+      return Response.json({
+        ratings: { 'movie-10': { score: 8.4 }, 'tv-11': { score: 8.7 } },
+        facts: { 'movie-10': { rating: { score: 8.4 }, ratingStatus: 'rated', status: 'Released' } },
+      });
+    }
+    const batch = url.searchParams.get('titles')!.split(',');
+    expect(batch).toEqual(['tv:11']);
+    return Response.json({ facts: { 'tv-11': { rating: { score: 8.7 }, ratingStatus: 'rated', mal: 8.92 } } });
+  });
+
+  const firstUpdates: Record<string, CatalogFact>[] = [];
+  await loadCatalogFacts(['movie:10', 'tv:11'], new AbortController().signal, facts => firstUpdates.push(facts), [releasedMovie, animeShow]);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(firstUpdates[0]['movie-10'].rating?.score).toBe(8.4);
+  expect(firstUpdates.at(-1)?.['tv-11'].mal).toBe(8.92);
+
+  // Second visit paints from session cache with zero network requests
+  const secondUpdates: Record<string, CatalogFact>[] = [];
+  await loadCatalogFacts(['movie:10', 'tv:11'], new AbortController().signal, facts => secondUpdates.push(facts), [releasedMovie, animeShow]);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(secondUpdates[0]['movie-10'].rating?.score).toBe(8.4);
+  expect(secondUpdates[0]['tv-11'].mal).toBe(8.92);
 });

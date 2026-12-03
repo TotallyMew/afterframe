@@ -213,7 +213,9 @@ export async function catalogFacts(keys) {
 export async function discover(type, page, filters, collection) {
   const params = { language: 'en-US', page, include_adult: 'false', ...discoverParams(type, filters, collection) };
   const data = await cacheMetadata(`discover:${type}:${JSON.stringify(params)}`, 30 * 60000, () => tmdb(`/discover/${type}`, params));
-  let results = data.results.filter(item => !item.adult).map(item => ({ ...item, media_type: type }));
+  let results = data.results
+    .filter(item => !item.adult && (filters.category === 'Anime' || !isAnime(item.original_language, item.genre_ids)))
+    .map(item => ({ ...item, media_type: type }));
   let ratingCoverage;
   if (filters.imdb) {
     const facts = await catalogFacts(results.map(item => `${type}:${item.id}`));
@@ -224,4 +226,82 @@ export async function discover(type, page, filters, collection) {
     });
   }
   return { results, total: filters.imdb ? null : data.total_results, ...(ratingCoverage ? { ratingCoverage } : {}), nextPage: page < Math.min(data.total_pages, 500) ? page + 1 : null };
+}
+
+function normalizePersonCredits(rawList, roleField) {
+  const byKey = new Map();
+  for (const entry of Array.isArray(rawList) ? rawList : []) {
+    if (!entry || entry.adult || !['movie', 'tv'].includes(entry.media_type) || !Number.isSafeInteger(entry.id)) continue;
+    const key = `${entry.media_type}:${entry.id}`;
+    const role = typeof entry[roleField] === 'string' ? entry[roleField].trim() : '';
+    const existing = byKey.get(key);
+    if (existing) {
+      if (role && !existing.roles.includes(role)) existing.roles.push(role);
+      continue;
+    }
+    byKey.set(key, {
+      id: entry.id,
+      media_type: entry.media_type,
+      title: entry.title,
+      name: entry.name,
+      overview: entry.overview,
+      release_date: entry.release_date,
+      first_air_date: entry.first_air_date,
+      poster_path: entry.poster_path,
+      backdrop_path: entry.backdrop_path,
+      genre_ids: entry.genre_ids,
+      original_language: entry.original_language,
+      vote_count: entry.vote_count ?? 0,
+      popularity: entry.popularity ?? 0,
+      roles: role ? [role] : [],
+    });
+  }
+  return [...byKey.values()]
+    .sort((a, b) => (b.popularity - a.popularity) || (b.vote_count - a.vote_count))
+    .map(({ roles, ...item }) => ({
+      ...item,
+      role: roles.slice(0, 3).join(' / ') || undefined,
+    }));
+}
+
+export async function personMetadata(id) {
+  return cacheMetadata(`person:v1:${id}`, 12 * 3600000, async () => {
+    const data = await tmdb(`/person/${id}`, { language: 'en-US', append_to_response: 'combined_credits' });
+    return {
+      id: data.id,
+      name: data.name || 'Unknown',
+      biography: data.biography || '',
+      birthday: data.birthday || undefined,
+      deathday: data.deathday || undefined,
+      place_of_birth: data.place_of_birth || undefined,
+      known_for_department: data.known_for_department || undefined,
+      profile_path: data.profile_path || null,
+      cast: normalizePersonCredits(data.combined_credits?.cast, 'character'),
+      crew: normalizePersonCredits(data.combined_credits?.crew, 'job'),
+    };
+  });
+}
+
+export async function studioMetadata(id, page = 1) {
+  return cacheMetadata(`studio:v1:${id}:${page}`, 6 * 3600000, async () => {
+    const [company, movies, tv] = await Promise.all([
+      tmdb(`/company/${id}`),
+      tmdb('/discover/movie', { language: 'en-US', with_companies: String(id), sort_by: 'popularity.desc', include_adult: 'false', page }).catch(() => ({ results: [], total_pages: 0 })),
+      tmdb('/discover/tv', { language: 'en-US', with_companies: String(id), sort_by: 'popularity.desc', include_adult: 'false', page }).catch(() => ({ results: [], total_pages: 0 })),
+    ]);
+    const movieItems = (movies.results ?? []).filter(item => !item.adult).map(item => ({ ...item, media_type: 'movie' }));
+    const tvItems = (tv.results ?? []).filter(item => !item.adult).map(item => ({ ...item, media_type: 'tv' }));
+    const results = [...movieItems, ...tvItems].sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0));
+    const maxPages = Math.min(500, Math.max(movies.total_pages || 0, tv.total_pages || 0));
+    return {
+      id: company.id,
+      name: company.name || 'Studio',
+      description: company.description || '',
+      headquarters: company.headquarters || undefined,
+      origin_country: company.origin_country || undefined,
+      logo_path: company.logo_path || null,
+      results,
+      nextPage: page < maxPages ? page + 1 : null,
+    };
+  });
 }

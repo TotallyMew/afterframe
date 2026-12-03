@@ -75,4 +75,18 @@ describe('Subtitle synchronization', () => {
     expect(findActiveCaptionText(cues, 1.5)).toBe('First');
     expect(findActiveCaptionText(cues, 7200)).toBe('Last');
   });
+
+  it('keeps long overlapping sign cues visible across more than eight dialogue lines in cue order', () => {
+    const cues = [
+      { start: 0, end: 60, text: '[Sign: Episode 1]' },
+      ...Array.from({ length: 15 }, (_, index) => ({
+        start: 2 + index * 3,
+        end: 4 + index * 3,
+        text: `Line ${index + 1}`,
+      })),
+    ];
+    expect(findActiveCaptionText(cues, 45)).toBe('[Sign: Episode 1]\nLine 15');
+    expect(findActiveCaptionText(cues, 55)).toBe('[Sign: Episode 1]');
+    expect(findActiveCaptionText(cues, 61)).toBe('');
+  });
 });

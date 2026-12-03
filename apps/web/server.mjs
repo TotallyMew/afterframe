@@ -27,13 +27,15 @@ const assets = {
 };
 const spaStaticSegments = new Set([
   'home', 'main', 'movies', 'tv', 'new', 'anime', 'comics', 'manga',
-  'recommendations', 'search', 'watchlist', 'watched', 'ratings',
-  'reading', 'history', 'notifications',
+  'recommendations', 'search', 'watchlist', 'watched', 'insights', 'ratings',
+  'reading', 'history', 'notifications', 'whats-new', 'seasonal', 'couch', 'remote',
 ]);
 const spaDynamicRoutes = [
   /^\/(?:movie|tv)\/[1-9]\d{0,9}(?:\/(?:watch|s\d{1,4}e[1-9]\d{0,3}))?\/?$/i,
   /^\/comic\/[\w-]+(?:\/read\/[\w.-]+)?\/?$/i,
   /^\/edition\/[\w.-]+(?:\/watch(?:\/[\w-]+)?)?\/?$/i,
+  /^\/(?:person|studio)\/[1-9]\d{0,9}\/?$/i,
+  /^\/remote\/[A-Z0-9]{6}\/?$/i,
 ];
 const staticBuildPath = /^\/(?:assets\/[a-z0-9][\w.-]*|icons\/[a-z0-9][\w.-]*\.png|manifest\.webmanifest|sw\.js)$/i;
 const allowedReadMethods = new Set(['GET', 'HEAD']);
@@ -42,7 +44,7 @@ const allowedResponseHeaders = [
   'accept-ranges', 'cache-control', 'content-disposition', 'content-encoding',
   'content-length', 'content-range', 'content-type', 'cross-origin-resource-policy',
   'date', 'etag', 'expires', 'last-modified', 'retry-after', 'set-cookie',
-  'vary', 'x-request-id',
+  'vary', 'x-accel-buffering', 'x-request-id',
 ];
 const hopHeaders = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 
@@ -121,7 +123,8 @@ function forward(request, response, host, isStream = false) {
     method: request.method,
     path: safePath,
     headers,
-    ...(isStream ? {} : { timeout }),
+    // Omitting timeout inherits the global agent's five-second idle timeout.
+    timeout: isStream ? 0 : timeout,
   }, incoming => {
     const rawStatus = incoming.statusCode ?? 502;
     const statusCode = rawStatus >= 300 && rawStatus < 400 && rawStatus !== 304 ? 502 : rawStatus;
@@ -234,7 +237,8 @@ const server = createServer(async (request, response) => {
   }
   if (/^\/(?:api|art|stream|comic-cover|comic-page)\//.test(path)) {
     const targetHost = railwayHealth ? publicOrigin?.host || `localhost:${port}` : request.headers.host;
-    return forward(request, response, targetHost, path.startsWith('/stream/'));
+    const isSse = /^\/api\/(?:party|pair)\/[A-Za-z0-9]{6}\/events$/.test(path);
+    return forward(request, response, targetHost, path.startsWith('/stream/') || isSse);
   }
   if (!allowedReadMethods.has(request.method)) return reply(response, 405, 'Method unavailable.');
   const staticFile = resolveStaticFile(path, staticBuildPath.test(path));

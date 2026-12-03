@@ -1,3 +1,4 @@
+import { matchesVideoCategory } from '@afterframe/shared/discover';
 import { useMemo, useState } from 'react';
 import { libraryItemHref, resumeHref, timeCode, webHref } from '../catalog';
 import { ActionLink, Artwork, Icon, tmdbImageSet, tmdbImageSize } from '../components';
@@ -24,7 +25,7 @@ export function LibraryHistory({ controls }: Readonly<{ controls: LibraryControl
   const confirmAction = useConfirm();
   const { notify } = useToast();
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<'all' | 'movie' | 'tv' | 'completed'>('all');
+  const [filter, setFilter] = useState<'all' | 'movie' | 'tv' | 'anime' | 'completed'>('all');
   const [limit, setLimit] = useState(30);
 
   const rawHistory = useMemo(
@@ -60,8 +61,7 @@ export function LibraryHistory({ controls }: Readonly<{ controls: LibraryControl
     if (needle && !entry.item.title.toLowerCase().includes(needle) && !(entry.episode?.title?.toLowerCase().includes(needle))) {
       return false;
     }
-    if (filter === 'movie') return entry.item.type === 'movie';
-    if (filter === 'tv') return entry.item.type === 'tv';
+    if (filter === 'movie' || filter === 'tv' || filter === 'anime') return matchesVideoCategory(entry.item, filter);
     if (filter === 'completed') return entry.completed;
     return true;
   });
@@ -111,7 +111,7 @@ export function LibraryHistory({ controls }: Readonly<{ controls: LibraryControl
           />
         </label>
         <fieldset className="af-filters" aria-label="Filter history">
-          {([['all', 'All'], ['movie', 'Movies'], ['tv', 'TV Shows'], ['completed', 'Completed']] as const).map(([value, label]) => (
+          {([['all', 'All'], ['movie', 'Movies'], ['tv', 'TV Shows'], ['anime', 'Anime'], ['completed', 'Completed']] as const).map(([value, label]) => (
             <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>
               {label}
             </button>

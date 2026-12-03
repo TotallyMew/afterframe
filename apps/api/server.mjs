@@ -5,7 +5,8 @@ import { pipeline } from 'node:stream/promises';
 import { catalogFilters, isAnime, matchesCatalog } from '@afterframe/shared/discover';
 import { archiveEdition, archiveIdPattern } from './catalog/archive.mjs';
 import { accountApi, accountStorageHealth, clientAddress, closeAccountStorage, currentAccount, readLibrary, saveProviderCredential } from './accounts/accounts.mjs';
-import { recommendations, seasonalAnime } from './catalog/discovery.mjs';
+import { recommendations, seasonalAnime, seededRecommendations } from './catalog/discovery.mjs';
+import { movieCollection, titleUniverse } from './catalog/relations.mjs';
 import { weeklyAiringSchedule } from './catalog/airing.mjs';
 import { monitorReleases } from './catalog/releases.mjs';
 import { animeFillerGuide } from './catalog/filler.mjs';
@@ -13,10 +14,11 @@ import { resolveMalImportEntries, validMalEntry } from './catalog/mal-import.mjs
 import { catalogAnimeRating, malRating } from './catalog/mal.mjs';
 import { comicCoverResponse, comicPageResponse, comicsApi } from './comics/comics.mjs';
 import { animeStreamSource, emnexEpisode, emnexServers, enrichAnimeDetails, hasEmnexKey } from './catalog/anime.mjs';
-import { cacheMetadata, cachedRatings, closeMetadataPool, imdbRating, refreshMetadataPeriodically, setOmdbKey, validateOmdbKey } from './catalog/metadata.mjs';
+import { cacheMetadata, cachedFacts, closeMetadataPool, imdbRating, refreshMetadataPeriodically, setOmdbKey, validateOmdbKey } from './catalog/metadata.mjs';
 import { imdbDataset } from './catalog/imdb-dataset.mjs';
-import { basicTitle, catalogFacts, connectionStatus, discover, hasTmdbCredential, loadInitialCredentials, rawTitleMetadata, setTmdbCredential, titleMetadata, tmdb, tvRatingsMap } from './catalog/tmdb.mjs';
+import { basicTitle, catalogFacts, connectionStatus, discover, hasTmdbCredential, loadInitialCredentials, personMetadata, rawTitleMetadata, setTmdbCredential, studioMetadata, titleMetadata, tmdb, tvRatingsMap } from './catalog/tmdb.mjs';
 import { loadSegments } from './catalog/segments.mjs';
+import { realtimeHub } from './realtime.mjs';
 import { relayArchive } from './archive-stream.mjs';
 import { checkRateLimit } from './rate-limit.mjs';
 import { serveFile } from './static.mjs';
@@ -202,7 +204,7 @@ async function handleRecommendationsRoute(request, send) {
   return send(200, await recommendations(library || undefined, tmdb, hasTmdbCredential()));
 }
 
-async function dispatchPreGetRoutes(request, pathname, searchParams, send) {
+async function dispatchPreGetRoutes(request, response, pathname, searchParams, send) {
   if (pathname === '/api/airing-schedule' && request.method === 'GET') {
     return send(200, await weeklyAiringSchedule(searchParams, Date.now(), hasTmdbCredential() ? tmdb : null), publicCatalogCache);
   }
@@ -215,6 +217,85 @@ async function dispatchPreGetRoutes(request, pathname, searchParams, send) {
   }
   if (pathname === '/api/recommendations' && ['GET', 'POST'].includes(request.method)) {
     return handleRecommendationsRoute(request, send);
+  }
+  if (pathname === '/api/recommendations/seed' && request.method === 'POST') {
+    if (!siteJsonRequest(request)) return send(403, { error: 'Open Afterframe on its configured address to generate focused recommendations.' });
+    const parsed = await readJsonBody(request, 65_536);
+    if (parsed.tooLarge) return send(413, { error: 'Seed payload is too large.' });
+    if (parsed.invalid || !parsed.value || !Array.isArray(parsed.value.seeds)) return send(400, { error: 'Choose at least one title to seed recommendations.' });
+    const label = typeof parsed.value.label === 'string' ? parsed.value.label.slice(0, 120) : 'Focused picks';
+    return send(200, await seededRecommendations(parsed.value.seeds, parsed.value.excluded, label, tmdb, hasTmdbCredential()));
+  }
+  const realtimeResult = await handleRealtimeRoutes(request, response, pathname, send);
+  if (realtimeResult !== UNHANDLED) return realtimeResult;
+  return UNHANDLED;
+}
+
+async function handleRealtimeRoutes(request, response, pathname, send) {
+  if (pathname === '/api/party' && request.method === 'POST') {
+    if (enforceRateLimit(request, response, 'realtime-create', { limit: 20, windowMs: 60_000 })) return;
+    if (!siteJsonRequest(request)) return send(403, { error: 'Open Afterframe on its configured address to create a Watch Party.' });
+    const parsed = await readJsonBody(request, 16_384);
+    if (parsed.invalid) return send(400, { error: 'Invalid Watch Party payload.' });
+    return send(200, realtimeHub.createParty(parsed.value || {}), { 'cache-control': 'no-store' });
+  }
+  const partyMatch = /^\/api\/party\/([A-Za-z0-9]{6})(?:\/(join|state|chat|leave))?$/.exec(pathname);
+  if (partyMatch) {
+    const [, code, action] = partyMatch;
+    if (!action && request.method === 'GET') {
+      const room = realtimeHub.getParty(code);
+      return room ? send(200, { room }, { 'cache-control': 'no-store' }) : send(404, { error: 'Watch Party room not found.' });
+    }
+    if (action && request.method === 'POST') {
+      if (!siteJsonRequest(request)) return send(403, { error: 'Invalid origin.' });
+      const parsed = await readJsonBody(request, 16_384);
+      if (parsed.invalid) return send(400, { error: 'Invalid Watch Party request.' });
+      if (action === 'join') {
+        const joined = realtimeHub.joinParty(code, parsed.value?.name);
+        return joined ? send(200, joined, { 'cache-control': 'no-store' }) : send(404, { error: 'Watch Party room not found.' });
+      }
+      if (action === 'leave') {
+        realtimeHub.leaveParty(code, parsed.value?.memberId);
+        return send(200, { ok: true }, { 'cache-control': 'no-store' });
+      }
+      if (action === 'state') {
+        const res = realtimeHub.updatePartyState(code, parsed.value);
+        return send(res.status, res.error ? { error: res.error } : { room: res.room }, { 'cache-control': 'no-store' });
+      }
+      if (action === 'chat') {
+        if (enforceRateLimit(request, response, 'party-chat', { limit: 60, windowMs: 60_000 })) return;
+        const res = realtimeHub.postPartyChat(code, parsed.value);
+        return send(res.status, res.error ? { error: res.error } : { message: res.message }, { 'cache-control': 'no-store' });
+      }
+    }
+  }
+  if (pathname === '/api/pair' && request.method === 'POST') {
+    if (enforceRateLimit(request, response, 'realtime-create', { limit: 20, windowMs: 60_000 })) return;
+    if (!siteJsonRequest(request)) return send(403, { error: 'Invalid origin.' });
+    return send(200, realtimeHub.createPairSession(), { 'cache-control': 'no-store' });
+  }
+  const pairMatch = /^\/api\/pair\/([A-Za-z0-9]{6})(?:\/(command|now-playing))?$/.exec(pathname);
+  if (pairMatch) {
+    const [, code, action] = pairMatch;
+    if (!action && request.method === 'GET') {
+      const session = realtimeHub.getPairSession(code);
+      return session ? send(200, session, { 'cache-control': 'no-store' }) : send(404, { error: 'Pairing code not found.' });
+    }
+    if (action && request.method === 'POST') {
+      if (!siteJsonRequest(request)) return send(403, { error: 'Invalid origin.' });
+      const parsed = await readJsonBody(request, 16_384);
+      if (parsed.invalid) return send(400, { error: 'Invalid remote command.' });
+      if (action === 'command') {
+        const res = realtimeHub.sendPairCommand(code, parsed.value);
+        return send(res.status, res.error ? { error: res.error } : res, { 'cache-control': 'no-store' });
+      }
+      if (action === 'now-playing') {
+        const res = realtimeHub.updatePairNowPlaying(code, parsed.value);
+        if (!res) return send(404, { error: 'Pairing code not found.' });
+        if (res.forbidden) return send(403, { error: 'Invalid TV token.' });
+        return send(200, res, { 'cache-control': 'no-store' });
+      }
+    }
   }
   return UNHANDLED;
 }
@@ -329,7 +410,7 @@ async function handleImdbAndFactsRoutes(request, response, pathname, searchParam
   }
   if (pathname === '/api/imdb/cached') {
     const keys = [...new Set((searchParams.get('titles') || '').split(','))].filter(key => /^(movie|tv):[1-9]\d{0,9}$/.test(key)).slice(0, 100);
-    return send(200, { ratings: keys.length ? await cachedRatings(keys) : {} }, publicCatalogCache);
+    return send(200, keys.length ? await cachedFacts(keys) : { ratings: {}, facts: {} }, publicCatalogCache);
   }
   if (pathname === '/api/catalog/facts') {
     const keys = [...new Set((searchParams.get('titles') || '').split(','))].filter(key => /^(movie|tv):[1-9]\d{0,9}$/.test(key)).slice(0, 20);
@@ -350,6 +431,16 @@ async function handleTitleExtraRoutes(pathname, send) {
   if (ratingsMapRoute) {
     if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
     return send(200, await tvRatingsMap(ratingsMapRoute[1]), publicCatalogCache);
+  }
+  const universeRoute = /^\/api\/title\/(movie|tv)\/([1-9]\d{0,9})\/universe$/.exec(pathname);
+  if (universeRoute) {
+    if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
+    return send(200, await titleUniverse(universeRoute[1], universeRoute[2], { tmdb, titleMetadata }), publicCatalogCache);
+  }
+  const collectionRoute = /^\/api\/collection\/([1-9]\d{0,9})$/.exec(pathname);
+  if (collectionRoute) {
+    if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
+    return send(200, await movieCollection(collectionRoute[1], tmdb), publicCatalogCache);
   }
   return UNHANDLED;
 }
@@ -376,16 +467,25 @@ async function handleSearchRoute(searchParams, page, send) {
   const filters = catalogFilters(searchParams);
   const results = data.results.filter(item => !item.adult && (endpoint !== 'multi' || ['movie', 'tv'].includes(item.media_type)))
     .map(item => ({ ...item, media_type: endpoint === 'multi' ? item.media_type : endpoint }))
+    .filter(item => {
+      const anime = isAnime(item.original_language, item.genre_ids);
+      if (type === 'anime') return anime;
+      if ((type === 'tv' || type === 'movie') && filters.category !== 'Anime' && anime) return false;
+      return true;
+    })
     .filter(item => matchesCatalog({ year: (item.release_date || item.first_air_date || '').slice(0, 4), genreIds: item.genre_ids, originalLanguage: item.original_language }, filters));
   return send(200, { results, nextPage: page < Math.min(data.total_pages, 500) ? page + 1 : null }, publicCatalogCache);
 }
 
 async function handleBrowseRoute(searchParams, page, send) {
   const type = searchParams.get('type');
-  if (!['movie', 'tv'].includes(type)) return send(400, { error: 'Choose movies or TV shows.' });
+  if (!['movie', 'tv', 'anime'].includes(type)) return send(400, { error: 'Choose movies, TV shows, or anime.' });
   const filters = catalogFilters(searchParams);
   const collection = searchParams.get('collection');
   if (collection === 'new' && !searchParams.has('sort')) filters.sort = 'newest';
+  if (type === 'anime') {
+    return send(200, await discover('tv', page, { ...filters, category: 'Anime' }, collection), publicCatalogCache);
+  }
   return send(200, await discover(type, page, filters, collection), publicCatalogCache);
 }
 
@@ -409,9 +509,28 @@ async function handleHomeRoute(searchParams, _page, send) {
 
 async function handleTrendingRoute(searchParams, page, send) {
   const type = searchParams.get('type');
+  if (type === 'anime') {
+    const [allData, tvData] = await Promise.all([
+      cacheMetadata(`trending:all:${page}`, 15 * 60000, () => tmdb('/trending/all/week', { language: 'en-US', page })),
+      cacheMetadata(`trending:tv:${page}`, 15 * 60000, () => tmdb('/trending/tv/week', { language: 'en-US', page })),
+    ]);
+    const merged = new Map();
+    for (const item of [
+      ...allData.results.filter(entry => !entry.adult && ['movie', 'tv'].includes(entry.media_type)),
+      ...tvData.results.filter(entry => !entry.adult).map(entry => ({ ...entry, media_type: 'tv' })),
+    ]) {
+      if (!isAnime(item.original_language, item.genre_ids)) continue;
+      const key = `${item.media_type}:${item.id}`;
+      if (!merged.has(key)) merged.set(key, item);
+    }
+    const maxPages = Math.min(Math.max(allData.total_pages || 1, tvData.total_pages || 1), 500);
+    return send(200, { results: [...merged.values()], nextPage: page < maxPages ? page + 1 : null }, publicCatalogCache);
+  }
   const endpoint = ['movie', 'tv'].includes(type) ? type : 'all';
   const data = await cacheMetadata(`trending:${endpoint}:${page}`, 15 * 60000, () => tmdb(`/trending/${endpoint}/week`, { language: 'en-US', page }));
-  const results = data.results.filter(item => !item.adult && (endpoint !== 'all' || ['movie', 'tv'].includes(item.media_type)))
+  const results = data.results
+    .filter(item => !item.adult && (endpoint !== 'all' || ['movie', 'tv'].includes(item.media_type)))
+    .filter(item => endpoint === 'all' || !isAnime(item.original_language, item.genre_ids))
     .map(item => ({ ...item, media_type: endpoint === 'all' ? item.media_type : endpoint }));
   return send(200, { results, nextPage: page < Math.min(data.total_pages, 500) ? page + 1 : null }, publicCatalogCache);
 }
@@ -424,12 +543,16 @@ const CATALOG_COLLECTION_HANDLERS = {
 };
 
 async function handleTmdbCatalogRoutes(pathname, searchParams, send) {
+  const personRoute = /^\/api\/person\/([1-9]\d{0,9})$/.exec(pathname);
+  const studioRoute = /^\/api\/studio\/([1-9]\d{0,9})$/.exec(pathname);
   const route = /^\/api\/(movie|tv)\/([1-9]\d{0,9})(?:(?:\/season\/(\d{1,4}))|(\/playback))?$/.exec(pathname);
   const isCollection = Object.hasOwn(CATALOG_COLLECTION_HANDLERS, pathname);
-  if (!route && !isCollection) return send(404, { error: 'Not found.' });
+  if (!route && !personRoute && !studioRoute && !isCollection) return send(404, { error: 'Not found.' });
   if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
   const page = Number(searchParams.get('page') || 1);
   if (!Number.isInteger(page) || page < 1 || page > 500) return send(400, { error: 'That catalog page is unavailable.' });
+  if (personRoute) return send(200, await personMetadata(personRoute[1]), publicCatalogCache);
+  if (studioRoute) return send(200, await studioMetadata(studioRoute[1], page), publicCatalogCache);
   if (isCollection) return CATALOG_COLLECTION_HANDLERS[pathname](searchParams, page, send);
   const [, type, id, season, playback] = route;
   return send(200, await (playback ? basicTitle(type, id) : titleMetadata(type, id, season)), publicCatalogCache);
@@ -456,6 +579,18 @@ export async function handleApi(request, response, url) {
   if (pathname === '/api/health' && request.method === 'GET') return handleHealthRoute(send);
   if (enforceApiRateLimit(request, response, pathname)) return;
   if (pathname === '/api/status' && request.method === 'GET') return send(200, connectionStatus());
+  if (request.method === 'GET') {
+    const partyEvents = /^\/api\/party\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
+    if (partyEvents) {
+      if (!realtimeHub.subscribeParty(partyEvents[1], request, response)) return send(404, { error: 'Watch Party room not found.' });
+      return;
+    }
+    const pairEvents = /^\/api\/pair\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
+    if (pairEvents) {
+      if (!realtimeHub.subscribePair(pairEvents[1], request, response)) return send(404, { error: 'Pairing code not found.' });
+      return;
+    }
+  }
   if (pathname === '/api/account' || pathname.startsWith('/api/account/')) {
     return handleAccountRoute(request, response, pathname, send);
   }
@@ -477,7 +612,7 @@ export async function handleApi(request, response, url) {
       return send(200, { results }, { 'cache-control': 'no-store' });
     } finally { response.off('close', cancel); }
   }
-  const preGet = await dispatchPreGetRoutes(request, pathname, searchParams, send);
+  const preGet = await dispatchPreGetRoutes(request, response, pathname, searchParams, send);
   if (preGet !== UNHANDLED) return preGet;
   if (request.method !== 'GET') return send(405, { error: 'Method unavailable.' });
   return dispatchGetRoutes(request, response, pathname, searchParams, send);
@@ -615,6 +750,12 @@ export async function startApiServer() {
     },
     hasTmdbCredential,
     (id, season) => titleMetadata('tv', id, season),
+    async (comicId, language) => {
+      const res = await comicsApi(`/api/comics/${comicId}/chapters`, new URLSearchParams({ lang: language, scope: 'native' }));
+      const list = Array.isArray(res?.body?.results) ? res.body.results : [];
+      const latest = list.at(-1);
+      return latest ? { id: latest.id, label: latest.label || 'New chapter', at: latest.publishedAt || '' } : null;
+    },
   );
   server.listen(port, process.env.AFTERFRAME_HOST || '127.0.0.1', () => console.log(`Afterframe API is listening on port ${port}`));
 

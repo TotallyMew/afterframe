@@ -9,6 +9,14 @@ const videoScopes = [
   ['anime', 'Anime'],
 ] as const;
 
+function formatReadingDuration(seconds: number): string {
+  if (seconds < 60) return '0 min';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = seconds / 3600;
+  return `${hours >= 10 ? hours.toFixed(0) : hours.toFixed(1)} hr`;
+}
+
 export function LibraryStats({
   library,
   mode,
@@ -29,7 +37,7 @@ export function LibraryStats({
     () => (mediaType ? computeLibraryStats(library, mode, mediaType) : overall),
     [library, mode, mediaType, overall],
   );
-  if (!overall.totalEntries && !overall.episodes && !overall.ratedCount) return null;
+  if (!overall.totalEntries && !overall.episodes && !overall.ratedCount && !overall.activeReads) return null;
 
   const labels = mode === 'reading' ? readingStatuses : watchStatuses;
   const barTotal = Math.max(1, stats.totalEntries);
@@ -64,8 +72,10 @@ export function LibraryStats({
           </div>
         ) : (
           <div className="af-lib-stat-headline">
-            <span className="af-lib-stat-label">Active reads:</span>
-            <strong className="af-lib-stat-value">{stats.activeReads.toLocaleString()}</strong>
+            <span className="af-lib-stat-label">Reading time:</span>
+            <strong className="af-lib-stat-value">
+              {stats.readingSeconds > 0 ? formatReadingDuration(stats.readingSeconds) : `${stats.activeReads.toLocaleString()} active`}
+            </strong>
           </div>
         )}
         <div className="af-lib-stat-headline">
@@ -143,12 +153,12 @@ export function LibraryStats({
           ) : (
             <>
               <div>
-                <dt>Completed</dt>
-                <dd>{stats.counts.completed.toLocaleString()}</dd>
+                <dt>Chapters read</dt>
+                <dd>{stats.chaptersRead.toLocaleString()}</dd>
               </div>
               <div>
-                <dt>Rated</dt>
-                <dd>{stats.ratedCount.toLocaleString()}</dd>
+                <dt>{stats.avgMinutesPerChapter ? 'Avg pace' : 'Completed'}</dt>
+                <dd>{stats.avgMinutesPerChapter ? `~${stats.avgMinutesPerChapter} min/ch` : stats.counts.completed.toLocaleString()}</dd>
               </div>
             </>
           )}

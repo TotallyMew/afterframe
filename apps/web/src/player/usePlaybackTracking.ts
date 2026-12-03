@@ -1,0 +1,295 @@
+import {
+  activeSkipSegment, completionReached, mergeRanges, samplePlayback, viewingSession, watchedSeconds,
+  type PlaybackPosition, type preferenceDefaults, type SkipSegment, type ViewingSession,
+} from '@afterframe/shared/playback';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { request, type EpisodePosition, type Title } from '../catalog';
+import type { LibraryControls } from '../library';
+import { clampEmnexSegments } from './emnexController';
+import type { ActiveMedia, AnimeProvider } from './types';
+
+export const INTRO_AUTO_SKIP_BUFFER_SECONDS = 2;
+
+export function introAutoSkipReady(segment: SkipSegment | undefined, currentTime: number): boolean {
+  if (!segment || segment.kind !== 'intro') return true;
+  const buffer = Math.min(INTRO_AUTO_SKIP_BUFFER_SECONDS, Math.max(0, (segment.end - segment.start) / 2));
+  return currentTime >= segment.start + buffer;
+}
+
+function endSegmentReachesEnd(segment: SkipSegment | undefined, allSegments: SkipSegment[], duration: number): boolean {
+  if (!segment || !Number.isFinite(duration) || duration <= 0) return false;
+  if (segment.kind !== 'credits' && segment.kind !== 'preview') return false;
+  if (segment.end >= duration - 8) return true;
+  if (segment.kind === 'credits') {
+    return allSegments.some(other => other.kind === 'preview' && other.start <= segment.end + 5 && other.end >= duration - 8);
+  }
+  return false;
+}
+
+export interface PlaybackTrackingOptions {
+  media: ActiveMedia;
+  provider: AnimeProvider;
+  externalControls: boolean;
+  position: PlaybackPosition;
+  ended: boolean;
+  segments: SkipSegment[];
+  adjacent: { previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string }; ready: boolean };
+  pref: <K extends keyof typeof preferenceDefaults>(name: K) => (typeof preferenceDefaults)[K];
+  controlsRef: RefObject<LibraryControls>;
+  displayItemRef: RefObject<Title>;
+  displayEpisodeRef: RefObject<(EpisodePosition & { key?: string; duration?: number }) | undefined>;
+  positionRef: RefObject<PlaybackPosition>;
+  segmentsRef: RefObject<SkipSegment[]>;
+  providerRef: RefObject<AnimeProvider>;
+  trackingRef: RefObject<ViewingSession>;
+  historyRef: RefObject<{ id: string; started: number; tracking: ViewingSession; lastSaved: number; lastCoverage: number } | null>;
+  completedRef: RefObject<boolean>;
+  endedRef: RefObject<boolean>;
+  unidentifiedEpisodeRef: RefObject<boolean>;
+  sourceRevisionRef: RefObject<number>;
+  segmentDurationRef: RefObject<number | null>;
+  autoSkippedRef: RefObject<Set<SkipSegment>>;
+  skippedToRef: RefObject<number | undefined>;
+  adjacentRef: RefObject<{ previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string }; ready: boolean }>;
+  onNavigateEpisodeRef: RefObject<(target: EpisodePosition & { key?: string }) => void>;
+  emnexTimingsRef: RefObject<{ intro: { start: number; end: number } | null; outro: { start: number; end: number } | null }>;
+  sendCommand: (command: string, ...args: unknown[]) => void;
+  setPosition: (pos: PlaybackPosition) => void;
+  setSegments: (updater: SkipSegment[] | ((current: SkipSegment[]) => SkipSegment[])) => void;
+}
+
+export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
+  const {
+    media, provider, externalControls, position, ended, segments, adjacent, pref,
+    controlsRef, displayItemRef, displayEpisodeRef, positionRef, segmentsRef, providerRef,
+    trackingRef, historyRef, completedRef, endedRef, unidentifiedEpisodeRef,
+    sourceRevisionRef, segmentDurationRef, autoSkippedRef, skippedToRef,
+    adjacentRef, onNavigateEpisodeRef, emnexTimingsRef, sendCommand, setPosition, setSegments,
+  } = opts;
+
+  const lastProgressSavedRef = useRef(0);
+  const lastProgressTimeRef = useRef<number>(-1);
+  const undoSkipTimerRef = useRef<number | undefined>(undefined);
+  const [undoSkip, setUndoSkip] = useState<{ from: number; kind: SkipSegment['kind'] } | null>(null);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [countdownCancelled, setCountdownCancelled] = useState(false);
+
+  useEffect(() => () => clearTimeout(undoSkipTimerRef.current), []);
+
+  const persistPlayback = useCallback((pos: PlaybackPosition, force = false, markCompleted = false) => {
+    const lib = controlsRef.current;
+    if (!lib.ready || unidentifiedEpisodeRef.current || !Number.isFinite(pos.duration) || pos.duration <= 0 || !Number.isFinite(pos.currentTime)) return;
+    const now = Date.now();
+    const item = displayItemRef.current;
+    const episode = displayEpisodeRef.current;
+
+    if (historyRef.current) {
+      const cov = Math.min(pos.duration, watchedSeconds(historyRef.current.tracking.ranges, pos.duration));
+      const historyChanged = markCompleted || (force ? cov > historyRef.current.lastCoverage : now - historyRef.current.lastSaved >= 8000);
+      if (cov >= Math.min(5, pos.duration / 2) && historyChanged) {
+        historyRef.current.lastSaved = now;
+        historyRef.current.lastCoverage = cov;
+        lib.recordHistory(historyRef.current.id, {
+          item,
+          mediaKey: media.progressKey,
+          episode,
+          started: historyRef.current.started,
+          updated: now,
+          duration: pos.duration,
+          time: Math.max(0, Math.min(pos.duration, pos.currentTime)),
+          coverage: cov,
+          completed: markCompleted || completedRef.current,
+        });
+      }
+    }
+
+    if (completedRef.current || endedRef.current || pos.currentTime < 5 || pos.currentTime >= pos.duration) return;
+    if (!trackingRef.current.ranges.some(([start, end]) => pos.currentTime >= start && pos.currentTime <= end + 0.5)) return;
+    if (!force && now - lastProgressSavedRef.current < 8000) return;
+    if (force && Math.abs(lastProgressTimeRef.current - pos.currentTime) < 0.5) return;
+    lastProgressSavedRef.current = now;
+    lastProgressTimeRef.current = pos.currentTime;
+    lib.recordProgress(media.progressKey, {
+      item,
+      episode,
+      time: pos.currentTime,
+      duration: pos.duration,
+      updated: now,
+      ranges: trackingRef.current.ranges.slice(-40),
+      skipped: trackingRef.current.skipped.slice(-20),
+      ...(media.embed && providerRef.current !== 'cinesrc' ? { provider: providerRef.current } : {}),
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [media.progressKey, media.embed]);
+
+  const checkForCompletion = useCallback((pos: PlaybackPosition, isEnded = false) => {
+    if (completedRef.current || unidentifiedEpisodeRef.current || !Number.isFinite(pos.duration) || pos.duration <= 0) return;
+    const credits = segmentsRef.current.filter(s => s.kind === 'credits');
+    if (!completionReached(trackingRef.current.ranges, pos, credits, isEnded, trackingRef.current.skipped)) return;
+    completedRef.current = true;
+    persistPlayback(pos, true, true);
+    const watchedKey = media.episode ? media.progressKey : media.item.key;
+    void controlsRef.current.toggleWatched(displayItemRef.current, watchedKey, { force: true, skipConfirm: true });
+    controlsRef.current.recordProgress(media.progressKey, null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [persistPlayback, media.episode, media.progressKey, media.item.key]);
+
+  const loadSegmentsForDuration = useCallback(async (duration: number) => {
+    if (!media.item.id || !Number.isFinite(duration) || duration <= 0) return;
+    const rounded = Math.round(duration);
+    if (segmentDurationRef.current !== null && Math.abs(segmentDurationRef.current - rounded) <= 1) return;
+    const durationChanged = segmentDurationRef.current !== null && Math.abs(segmentDurationRef.current - rounded) > 1;
+    segmentDurationRef.current = rounded;
+    if (durationChanged) {
+      setSegments(media.nativeMedia?.segments ?? []);
+      autoSkippedRef.current.clear();
+    }
+    if (providerRef.current === 'emnex') {
+      const clamped = clampEmnexSegments(emnexTimingsRef.current.intro, emnexTimingsRef.current.outro, duration);
+      if (clamped.length) {
+        setSegments(current => {
+          const otherKinds = current.filter(s => !clamped.some(c => c.kind === s.kind));
+          return [...clamped, ...otherKinds];
+        });
+      }
+    }
+    const revision = sourceRevisionRef.current;
+    const params = new URLSearchParams({ id: String(media.item.id), type: media.item.type, duration: String(Math.round(duration * 1000)) });
+    if (media.embed) params.set('source', providerRef.current);
+    if (media.item.type === 'tv' && media.episode) {
+      params.set('season', String(media.episode.season));
+      params.set('episode', String(media.episode.number));
+    }
+    try {
+      const { segments: found } = await request<{ segments: SkipSegment[] }>(`/api/segments?${params}`);
+      if (sourceRevisionRef.current !== revision || segmentDurationRef.current !== rounded || !found.length) return;
+      setSegments(current => {
+        const existingKinds = new Set(current.map(s => s.kind));
+        const additions = found
+          .filter(s => !existingKinds.has(s.kind))
+          .map(s => ({ ...s, end: Math.min(s.end, duration) }));
+        if (!additions.length) return current;
+        const next = [...current, ...additions];
+        if (skippedToRef.current !== undefined) {
+          const credited = next.find(entry => ['intro', 'recap'].includes(entry.kind) && Math.abs(entry.end - skippedToRef.current!) <= 2);
+          if (credited) trackingRef.current.skipped = mergeRanges(trackingRef.current.skipped, credited.start, credited.end);
+        }
+        return next;
+      });
+    } catch { /* Bundled timings remain usable. */ }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [media.item.id, media.item.type, media.episode, media.embed, media.nativeMedia]);
+
+  const handleSample = useCallback((pos: PlaybackPosition, seeking = false) => {
+    positionRef.current = pos;
+    setPosition(pos);
+    if (pos.duration > 0) void loadSegmentsForDuration(pos.duration);
+    if (seeking) trackingRef.current.sample = null;
+    const advanced = samplePlayback(trackingRef.current, pos, performance.now());
+    if (!endedRef.current && !unidentifiedEpisodeRef.current) {
+      historyRef.current ??= { id: crypto.randomUUID(), started: Date.now(), tracking: viewingSession(), lastSaved: 0, lastCoverage: 0 };
+      if (seeking) historyRef.current.tracking.sample = null;
+      samplePlayback(historyRef.current.tracking, pos, performance.now());
+    }
+    if (advanced && !endedRef.current) checkForCompletion(pos);
+    if (!seeking) persistPlayback(pos);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadSegmentsForDuration, checkForCompletion, persistPlayback]);
+
+  // Save on unmount / pagehide
+  useEffect(() => {
+    const saveNow = () => persistPlayback(positionRef.current, true);
+    window.addEventListener('pagehide', saveNow);
+    return () => {
+      window.removeEventListener('pagehide', saveNow);
+      saveNow();
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [persistPlayback]);
+
+  // Auto-skip segments & auto-next 10s countdown
+  const activeSegment = externalControls ? undefined : activeSkipSegment(segments, position);
+  const allowAutoplay = pref('autoplay');
+
+  const skipSegment = useCallback((segment: SkipSegment) => {
+    const reachesEnd = endSegmentReachesEnd(segment, segmentsRef.current, positionRef.current.duration);
+    if (reachesEnd && adjacentRef.current.next) {
+      checkForCompletion(positionRef.current, endedRef.current);
+      onNavigateEpisodeRef.current(adjacentRef.current.next);
+      return;
+    }
+    const previousTime = positionRef.current.currentTime;
+    autoSkippedRef.current.add(segment);
+    trackingRef.current.skipped = mergeRanges(trackingRef.current.skipped, segment.start, segment.end);
+    trackingRef.current.sample = null;
+    sendCommand('seek', segment.end);
+    clearTimeout(undoSkipTimerRef.current);
+    setUndoSkip({ from: previousTime, kind: segment.kind });
+    undoSkipTimerRef.current = window.setTimeout(() => setUndoSkip(null), 6000);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkForCompletion, sendCommand]);
+
+  const revertSkip = useCallback(() => {
+    if (!undoSkip) return;
+    clearTimeout(undoSkipTimerRef.current);
+    const target = Math.max(0, undoSkip.from);
+    setUndoSkip(null);
+    sendCommand('seek', target);
+  }, [undoSkip, sendCommand]);
+
+  const autoSkipReady = introAutoSkipReady(activeSegment, position.currentTime);
+
+  useEffect(() => {
+    if (!activeSegment || !autoSkipReady || position.paused || position.seeking || autoSkippedRef.current.has(activeSegment)) return;
+    if (activeSegment.autoSkip === false) return;
+    const isEndKind = activeSegment.kind === 'credits' || activeSegment.kind === 'preview';
+    const reachesEnd = endSegmentReachesEnd(activeSegment, segments, position.duration);
+    const countdownWillHandle = allowAutoplay && !countdownCancelled
+      && (Boolean(adjacent.next) || (Boolean(media.episode) && !adjacent.ready));
+    const endWithNext = isEndKind && reachesEnd && countdownWillHandle;
+    const prefKind = activeSegment.kind === 'preview' ? 'credits' : activeSegment.kind;
+    if (!endWithNext && pref(prefKind)) {
+      skipSegment(activeSegment);
+      if (isEndKind && reachesEnd) checkForCompletion(positionRef.current);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSegment, autoSkipReady, segments, position.paused, position.seeking, position.duration, adjacent.next, adjacent.ready, media.episode, allowAutoplay, countdownCancelled, pref, skipSegment, checkForCompletion]);
+
+  const inEndingForNext = endSegmentReachesEnd(activeSegment, segments, position.duration)
+    && !position.paused && !position.seeking && !unidentifiedEpisodeRef.current;
+
+  useEffect(() => {
+    if (!adjacent.next || (externalControls && provider !== 'aniflow') || !allowAutoplay || countdownCancelled || (!ended && !inEndingForNext)) {
+      setCountdown(null);
+      return;
+    }
+    setCountdown(10);
+    const deadline = performance.now() + 10_000;
+    const timer = window.setInterval(() => {
+      const left = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+      setCountdown(left);
+      if (left === 0) {
+        clearInterval(timer);
+        if (adjacentRef.current.next) {
+          checkForCompletion(positionRef.current, endedRef.current);
+          onNavigateEpisodeRef.current(adjacentRef.current.next);
+        }
+      }
+    }, 250);
+    return () => clearInterval(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adjacent.next, externalControls, provider, ended, inEndingForNext, countdownCancelled, allowAutoplay, checkForCompletion]);
+
+  return {
+    persistPlayback,
+    checkForCompletion,
+    handleSample,
+    activeSegment,
+    skipSegment,
+    revertSkip,
+    undoSkip,
+    countdown,
+    setCountdown,
+    setCountdownCancelled,
+  };
+}

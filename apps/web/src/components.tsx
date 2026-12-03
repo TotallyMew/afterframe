@@ -4,12 +4,13 @@ export { Icon } from './Icons';
 import { InlineMessage } from './Feedback';
 import { Dialog } from '@base-ui/react/dialog';
 import { Popover } from '@base-ui/react/popover';
-import { isAnime } from '@afterframe/shared/discover';
+import { videoKindLabel } from '@afterframe/shared/discover';
 import { Children, memo, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { comicCover, comicDetailsHref, formatDate, imagePath, isUnreleased, libraryItemHref, navigate, normalizeTitles, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
 import { AccountButton } from './Account';
 import { resumeEntries, type LibraryControls } from './library';
 import { useSettings } from './settings-context';
+import { hasUnseenWhatsNew } from './whats-new';
 
 export function Artwork({ fallback, src, decoding = 'async', ...props }: ComponentProps<'img'> & { fallback?: ReactNode }) {
   const [failed, setFailed] = useState<string>();
@@ -162,7 +163,7 @@ export function ReleaseStatus({ item }: Readonly<{ item: Title }>) {
 export const MediaCard = memo(function MediaCard({ item, controls, href, context, percent, landscape = false, eager, onDismiss }: Readonly<{
   item: Title; controls: LibraryControls; href?: string; context?: string; percent?: number; landscape?: boolean; eager?: boolean; onDismiss?: () => void;
 }>) {
-  const mediaTypeLabel = item.type === 'tv' ? 'TV series' : 'Movie';
+  const mediaTypeLabel = videoKindLabel(item);
   const label = [item.year, landscape ? mediaTypeLabel : item.genre].filter(Boolean).join(' · ');
   const art = landscape ? item.backdrop || item.poster : item.poster;
   const backdrop = landscape ? item.backdrop : undefined;
@@ -235,8 +236,16 @@ export function Shelf({ title, children, href, hrefLabel = 'View all', actions, 
 
 const pages = [
   ['Movies', 'movies'], ['TV Shows', 'tv'], ['Anime', 'anime'],
-  ['Manga', 'comics'], ['New & Upcoming', 'new'], ['For You', 'recommendations'],
+  ['Manga', 'comics'], ['For You', 'recommendations'],
 ];
+
+const moreDestinations = [
+  { href: 'new', title: 'New & Upcoming', subtitle: 'Recent and upcoming premieres', icon: 'clock' as IconName },
+  { href: 'anime?view=lineup', title: 'Seasonal lineup', subtitle: 'Track this season’s anime', icon: 'bookmark' as IconName },
+  { href: 'insights', title: 'Library insights', subtitle: 'Charts and Year in Review', icon: 'list' as IconName },
+  { href: 'couch', title: 'TV & Couch Mode', subtitle: 'Living-room controls and screensaver', icon: 'film' as IconName },
+  { href: 'remote', title: 'Phone Remote', subtitle: 'Pair your phone as a TV remote', icon: 'play' as IconName },
+] as const;
 
 type SearchEntry =
   | { kind: 'video'; key: string; title: string; subtitle: string; href: string; art?: string; mediaType: 'movie' | 'tv'; mediaId: number; rating?: CatalogRating; mal?: number }
@@ -266,16 +275,6 @@ function saveRecentSearch(term: string) {
 type VideoSearchEntry = Extract<SearchEntry, { kind: 'video' }>;
 type ComicSearchEntry = Extract<SearchEntry, { kind: 'comic' }>;
 type RemoteSearchEntry = VideoSearchEntry | ComicSearchEntry;
-
-function savedItemKindLabel(type: string) {
-  if (type === 'comic') return 'Manga';
-  return type === 'tv' ? 'TV series' : 'Movie';
-}
-
-function videoKindLabel(item: Title) {
-  if (isAnime(item.originalLanguage, item.genreIds)) return 'Anime';
-  return item.type === 'tv' ? 'TV series' : 'Movie';
-}
 
 function formatSearchSubtitle(kindLabel: string, year?: number | string) {
   return year ? `${kindLabel} · ${year}` : kindLabel;
@@ -386,10 +385,15 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
   const needle = trimmed.toLowerCase();
 
   const quickCommands: Extract<SearchEntry, { kind: 'command' }>[] = [
-    { kind: 'command', key: 'cmd-watchlist', title: 'Library', subtitle: 'Open your library, stats, ratings, and history', icon: 'bookmark', run: () => { navigate('watchlist'); close(); } },
+    { kind: 'command', key: 'cmd-watchlist', title: 'Library', subtitle: 'Collection, folders, smart folders, and Pick for Me', icon: 'bookmark', run: () => { navigate('watchlist'); close(); } },
+    { kind: 'command', key: 'cmd-insights', title: 'Library insights', subtitle: 'Rating charts, activity, and Year in Review', icon: 'list', run: () => { navigate('insights'); close(); } },
+    { kind: 'command', key: 'cmd-lineup', title: 'Seasonal lineup', subtitle: 'Track anime you pick up, finish, or drop each season', icon: 'clock', run: () => { navigate('anime?view=lineup'); close(); } },
+    { kind: 'command', key: 'cmd-releases', title: 'New & Upcoming', subtitle: 'Recent and upcoming movie, TV, and anime premieres', icon: 'clock', run: () => { navigate('new'); close(); } },
+    { kind: 'command', key: 'cmd-couch', title: 'TV & Couch Mode', subtitle: '10-foot living-room navigation, gamepad, and screensaver', icon: 'film', run: () => { navigate('couch'); close(); } },
+    { kind: 'command', key: 'cmd-remote', title: 'Phone Remote', subtitle: 'Pair your phone to control Afterframe on a TV', icon: 'play', run: () => { navigate('remote'); close(); } },
+    { kind: 'command', key: 'cmd-whats-new', title: 'What’s new', subtitle: 'Recent features and release notes', icon: 'grid', run: () => { navigate('whats-new'); close(); } },
     { kind: 'command', key: 'cmd-comics', title: 'Manga', subtitle: 'Browse and read manga, manhwa, and manhua', icon: 'book', run: () => { navigate('comics'); close(); } },
-    { kind: 'command', key: 'cmd-releases', title: 'New & Upcoming', subtitle: 'Recent and upcoming movie and series premieres', icon: 'clock', run: () => { navigate('new'); close(); } },
-    { kind: 'command', key: 'cmd-settings', title: 'Settings', subtitle: 'Playback, spoilers, interface, and API keys', icon: 'settings', run: () => { close(); openSettings('general', null); } },
+    { kind: 'command', key: 'cmd-settings', title: 'Settings', subtitle: 'Playback, spoilers, auto-cache, interface, and API keys', icon: 'settings', run: () => { close(); openSettings('general', null); } },
     { kind: 'command', key: 'cmd-shortcuts', title: 'Keyboard shortcuts', subtitle: 'View all keyboard shortcuts (?)', icon: 'search', run: () => { close(); window.dispatchEvent(new Event('afterframe-shortcuts')); } },
   ];
 
@@ -422,7 +426,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
         kind: 'library',
         key: `lib-${item.key}`,
         title: item.title,
-        subtitle: `In Library · ${savedItemKindLabel(item.type)}`,
+        subtitle: `In Library · ${videoKindLabel(item)}`,
         href: libraryItemHref(item),
         art: item.type === 'comic' ? comicCover(item.poster) : item.poster,
         isComic: item.type === 'comic',
@@ -671,9 +675,65 @@ function NotificationsBell({ controls }: Readonly<{ controls: LibraryControls }>
   );
 }
 
+function MoreToolsMenu({ hasNewUpdates }: Readonly<{ hasNewUpdates: boolean }>) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        ref={triggerRef}
+        className={`af-icon-button af-whats-new-btn ${hasNewUpdates ? 'has-unread' : ''}`}
+        aria-label={hasNewUpdates ? 'More tools and updates (new updates available)' : 'More tools'}
+        title="More tools"
+      >
+        <Icon name="grid" />
+        {hasNewUpdates && <span className="af-unread-dot" aria-hidden="true" />}
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="end" sideOffset={8} collisionPadding={12} className="af-popover-positioner">
+          <Popover.Popup className="af-popover-popup af-more-popover" aria-label="More tools and views">
+            <nav className="af-more-menu-list" aria-label="Additional views">
+              {moreDestinations.map(dest => (
+                <a
+                  key={dest.href}
+                  href={webHref(dest.href)}
+                  className="af-more-menu-item"
+                  onClick={() => setOpen(false)}
+                >
+                  <Icon name={dest.icon} size="sm" />
+                  <span className="af-more-menu-copy">
+                    <strong>{dest.title}</strong>
+                    <small>{dest.subtitle}</small>
+                  </span>
+                </a>
+              ))}
+              <button
+                type="button"
+                className="af-more-menu-item af-more-menu-divider"
+                onClick={() => {
+                  setOpen(false);
+                  window.dispatchEvent(new CustomEvent('afterframe-open-whats-new', { detail: triggerRef.current }));
+                }}
+              >
+                <Icon name="more" size="sm" />
+                <span className="af-more-menu-copy">
+                  <strong>What’s new{hasNewUpdates ? ' · Updated' : ''}</strong>
+                  <small>Recent features and changelog</small>
+                </span>
+              </button>
+            </nav>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
 export function Header({ controls, route }: Readonly<{ controls: LibraryControls; route: string }>) {
   const [search, setSearch] = useState(false);
   const [browse, setBrowse] = useState(false);
+  const [hasNewUpdates, setHasNewUpdates] = useState(() => hasUnseenWhatsNew());
   const [titleSection, setTitleSection] = useState<string>('');
   const navRef = useRef<HTMLElement>(null);
   const [pill, setPill] = useState<{ x: number; width: number; ready: boolean; animate: boolean }>({ x: 0, width: 0, ready: false, animate: false });
@@ -752,13 +812,16 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
     };
     window.addEventListener('afterframe-open-search', openSearchEvent);
     window.addEventListener('afterframe-open-browse', openBrowseEvent);
+    const onSeenWhatsNew = () => setHasNewUpdates(hasUnseenWhatsNew());
+    window.addEventListener('afterframe-whats-new-seen', onSeenWhatsNew);
     return () => {
       window.removeEventListener('keydown', shortcut);
       window.removeEventListener('afterframe-open-search', openSearchEvent);
       window.removeEventListener('afterframe-open-browse', openBrowseEvent);
+      window.removeEventListener('afterframe-whats-new-seen', onSeenWhatsNew);
     };
   }, [search, singleKeyEnabled]);
-  const isLibraryActive = ['watchlist', 'watched', 'ratings', 'reading', 'history', 'notifications'].includes(path);
+  const isLibraryActive = ['watchlist', 'watched', 'insights', 'ratings', 'reading', 'history', 'notifications'].includes(path);
   const accountName = controls.account?.username;
   const resolveSearchFinalFocus = () => {
     if (searchNavigated.current) return false;
@@ -794,6 +857,7 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
       </a>
       <span className="af-tools-divider" aria-hidden="true" />
       <div className="af-tool-icons">
+        <MoreToolsMenu hasNewUpdates={hasNewUpdates} />
         <NotificationsBell controls={controls} />
         <button type="button" className="af-icon-button af-settings" aria-label="Settings" aria-haspopup="dialog" title="Settings"
           onClick={event => openSettings('general', event.currentTarget)}><Icon name="settings" /></button>
@@ -819,6 +883,14 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
                 setSearch(true);
               }}>Search</button>
               {pages.map(([label, destination]) => <a href={webHref(destination)} onClick={() => setBrowse(false)} key={destination} aria-current={path === destination ? 'page' : undefined}>{label}</a>)}
+              {moreDestinations.map(dest => <a href={webHref(dest.href)} onClick={() => setBrowse(false)} key={dest.href}>{dest.title}</a>)}
+              <button type="button" aria-haspopup="dialog" onClick={() => {
+                browseOpeningSettings.current = true;
+                setBrowse(false);
+                window.dispatchEvent(new CustomEvent('afterframe-open-whats-new', { detail: browseTrigger.current }));
+              }}>
+                What’s new{hasNewUpdates ? ' · New' : ''}
+              </button>
               <button type="button" aria-haspopup="dialog" onClick={() => {
                 browseOpeningSettings.current = true;
                 setBrowse(false);
@@ -838,7 +910,7 @@ export function MobileNav({ route }: Readonly<{ route: string }>) {
   const isHome = path === 'home' || path === 'main';
   const isBrowse = ['movies', 'tv', 'anime', 'new', 'recommendations'].includes(path) || path.startsWith('movie/') || path.startsWith('tv/');
   const isComics = path === 'comics' || path === 'manga' || path.startsWith('comic/');
-  const isLibrary = ['watchlist', 'watched', 'ratings', 'reading', 'history', 'notifications'].includes(path);
+  const isLibrary = ['watchlist', 'watched', 'insights', 'ratings', 'reading', 'history', 'notifications'].includes(path);
   const [hidden, setHidden] = useState(false);
 
   useEffect(() => {

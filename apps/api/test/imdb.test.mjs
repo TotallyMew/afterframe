@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 delete process.env.DATABASE_URL;
-const { cacheMetadata, cachedRatings, imdbRating, setOmdbKey } = await import('../catalog/metadata.mjs');
+const { cacheMetadata, cachedFacts, cachedRatings, imdbRating, setOmdbKey } = await import('../catalog/metadata.mjs');
 const { imdbDataset } = await import('../catalog/imdb-dataset.mjs');
 setOmdbKey('fixture-key');
 
 test('official ratings override cached OMDb scores and cached misses, including shelf hydration without an OMDb key', async t => {
   await cacheMetadata('imdb:tt9000011', 7 * 86400000, async () => null);
   await cacheMetadata('imdb:tt9000012', 7 * 86400000, async () => ({ score: 5, votes: 100 }));
-  await cacheMetadata('basic:movie:9911:', 3600000, async () => ({ imdb_id: 'tt9000011' }));
+  await cacheMetadata('basic:movie:9911:', 3600000, async () => ({ imdb_id: 'tt9000011', status: 'Released' }));
   const official = { score: 6.1, votes: 2107 };
   t.mock.method(imdbDataset, 'peek', id => ['tt9000011', 'tt9000012'].includes(id) ? official : null);
   t.mock.method(globalThis, 'fetch', async () => { throw Error('OMDb must not be used for dataset hits'); });
@@ -18,6 +18,10 @@ test('official ratings override cached OMDb scores and cached misses, including 
     assert.deepEqual(await imdbRating('tt9000011', true), official);
     assert.deepEqual(await imdbRating('tt9000012', true), official);
     assert.deepEqual(await cachedRatings(['movie:9911']), { 'movie-9911': official });
+    assert.deepEqual(await cachedFacts(['movie:9911']), {
+      ratings: { 'movie-9911': official },
+      facts: { 'movie-9911': { rating: official, ratingStatus: 'rated', status: 'Released' } },
+    });
   } finally { setOmdbKey('fixture-key'); }
 });
 
