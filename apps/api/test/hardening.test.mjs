@@ -581,7 +581,7 @@ test('account API strips unknown fields, batches mark-episodes, and returns 304 
       accountId,
       kind: 'saved',
       key: 'tv-9001',
-      value: { key: 'tv-9001', id: 9001, type: 'tv', title: 'Strip Test', watchStatus: 'watching', added: Date.now(), evilExtra: 'drop-me' },
+      value: { key: 'tv-9001', id: 9001, type: 'tv', title: 'Strip Test', watchStatus: 'watching', added: Date.now(), evilExtra: 'drop-me', originalLanguage: 'en', genreIds: [16], originCountries: ['JP', 'US', 'invalid', 123, { iso_3166_1: 'JP' }] },
     },
   );
   assert.equal(saved.code, 200);
@@ -597,6 +597,8 @@ test('account API strips unknown fields, batches mark-episodes, and returns 304 
   const firstGet = await accountApi({ method: 'GET', headers: { cookie } }, captureRes, '/api/account');
   assert.equal(firstGet.code, 200);
   assert.equal(firstGet.body.library.saved['tv-9001'].evilExtra, undefined);
+  assert.equal(firstGet.body.library.saved['tv-9001'].originalLanguage, 'en');
+  assert.deepEqual(firstGet.body.library.saved['tv-9001'].originCountries, ['JP', 'US']);
   assert.equal(Object.hasOwn(firstGet.body.library.watched, 'tv-9001/s1e2'), true);
   assert.ok(firstGet.headers?.etag);
 

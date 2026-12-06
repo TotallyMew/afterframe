@@ -140,6 +140,7 @@ export interface EmnexControllerOptions {
   subDownloadRef: RefObject<AbortController | null>;
   subTracksRef: RefObject<SubtitleTrack[] | null>;
   emnexResumeTimeRef: RefObject<number | null>;
+  suppressAutoplayRef?: RefObject<boolean>;
   emnexTimingsRef: RefObject<{ intro: { start: number; end: number } | null; outro: { start: number; end: number } | null }>;
   selectProvider: (next: AnimeProvider) => void;
   setSegments: (segments: SkipSegment[]) => void;
@@ -160,7 +161,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     initialAnimeAudio, onAnimeAudioChange,
     initialPrefsRef, initialProgressRef, controlsRef, providerRef, positionRef, videoRef,
     trackingRef, sourceRevisionRef, segmentDurationRef, autoSkippedRef, subDownloadRef, subTracksRef,
-    emnexResumeTimeRef, emnexTimingsRef, selectProvider,
+    emnexResumeTimeRef, suppressAutoplayRef, emnexTimingsRef, selectProvider,
     setSegments, setActiveCues, setSubTracks, setSubLang, setSubStatus, setCaptionStyle,
     setBufferedCss, setAutoplayBlocked, setPictureVisible, setEmbedStatus,
   } = opts;
@@ -362,6 +363,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     let mediaRecovered = false;
 
     const startPlayback = () => {
+      if (suppressAutoplayRef?.current) return;
       void video.play().catch(err => {
         if (!cancelled && err?.name === 'NotAllowedError') setAutoplayBlocked(true);
       });

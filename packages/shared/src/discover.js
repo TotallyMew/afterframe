@@ -17,8 +17,10 @@ export const archiveCategories = {
 export const sortOptions = { popular: 'Popular', newest: 'Newest', oldest: 'Oldest' };
 export const browseGenres = { ...categories, Anime: [16] };
 
-export function isAnime(originalLanguage, genreIds) {
-  return ['ja', 'ko', 'zh'].includes(originalLanguage) && Boolean(genreIds?.includes(16));
+export function isAnime(originalLanguage, genreIds, originCountries) {
+  // Co-produced anime can have English catalog language (for example, Edgerunners).
+  const japaneseProduction = Array.isArray(originCountries) && originCountries.includes('JP');
+  return (['ja', 'ko', 'zh'].includes(originalLanguage) || japaneseProduction) && Boolean(genreIds?.includes(16));
 }
 
 function resolveGenreIds(item) {
@@ -32,7 +34,9 @@ function resolveGenreIds(item) {
 export function isAnimeTitle(item) {
   if (!item || item.type === 'comic') return false;
   const lang = item.originalLanguage ?? item.original_language;
-  return isAnime(lang, resolveGenreIds(item));
+  const countries = item.originCountries ?? item.origin_country
+    ?? (Array.isArray(item.production_countries) ? item.production_countries.map(country => country?.iso_3166_1) : undefined);
+  return isAnime(lang, resolveGenreIds(item), countries);
 }
 
 export function videoCategory(item) {
@@ -131,7 +135,7 @@ export function matchesCatalog(item, { category, decade, from, to }) {
   if (decade && (!item.year || Math.floor(Number(item.year) / 10) * 10 !== Number(decade))) return false;
   if ((from || to) && (!item.year || (from && Number(item.year) < Number(from)) || (to && Number(item.year) > Number(to)))) return false;
   if (!category) return true;
-  if (category === 'Anime') return isAnime(item.originalLanguage, item.genreIds);
+  if (category === 'Anime') return isAnimeTitle(item);
   if (item.genreIds?.some(id => browseGenres[category]?.includes(id))) return true;
   return item.categories?.includes(category) || item.genre === category || (item.genre === 'Film Noir' && ['Crime', 'Mystery'].includes(category));
 }

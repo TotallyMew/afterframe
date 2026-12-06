@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { isAnime, matchesVideoCategory } from '@afterframe/shared/discover';
+import { isAnimeTitle, matchesVideoCategory } from '@afterframe/shared/discover';
 import { useRef, useState } from 'react';
 import { Icon } from '../components';
 import {
@@ -52,7 +52,7 @@ export function matchesSmartFolder(item: SavedTitle, library: Library, rules: Sm
     if (rules.mediaType && !matchesVideoCategory(item, rules.mediaType)) return false;
     if (rules.genre && item.genre !== rules.genre) return false;
     if (rules.maxRuntime && rules.maxRuntime > 0) {
-      const minutes = item.duration ?? (item.type === 'tv' ? (isAnime(item.originalLanguage, item.genreIds) ? 24 : 45) : 0);
+      const minutes = item.duration ?? (item.type === 'tv' ? (isAnimeTitle(item) ? 24 : 45) : 0);
       if (minutes > 0 && minutes > rules.maxRuntime) return false;
     }
   } else if (rules.mode === 'reading' && item.type === 'comic') {

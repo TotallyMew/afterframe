@@ -200,6 +200,27 @@ describe('PlayerPage regressions', () => {
     message('play');
     act(() => vi.advanceTimersByTime(2500));
     expect(box.classList.contains('controls-active')).toBe(false);
+
+    // Fullscreen focus can land on the video/iframe, outside the controls bar.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Fullscreen' })[0]);
+    expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeTruthy();
+    act(() => frame.focus());
+    act(() => vi.advanceTimersByTime(2500));
+    expect(box.classList.contains('controls-active')).toBe(false);
+    expect(document.activeElement).toBe(box);
+    expect(box.querySelector(':focus-visible')).toBeNull();
+
+    // Losing the browser window mid-seek must not keep the HUD awake forever.
+    const seek = screen.getByRole('slider', { name: 'Seek' });
+    act(() => seek.focus());
+    fireEvent(seek, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    fireEvent.change(seek, { target: { value: '300' } });
+    act(() => vi.advanceTimersByTime(5000));
+    expect(box.classList.contains('controls-active')).toBe(true);
+    fireEvent.blur(window);
+    act(() => vi.advanceTimersByTime(2500));
+    expect(box.classList.contains('controls-active')).toBe(false);
+    expect((seek as HTMLInputElement).value).toBe('11');
   });
 
   it('waits for library readiness before mounting playback iframe so resume time applies', async () => {
@@ -280,6 +301,7 @@ describe('PlayerPage regressions', () => {
     // Before playback starts, picture overlay must NOT block clicks into iframe
     expect(container.querySelector('.af-video-picture')).toBeNull();
     expect(container.querySelector('.af-embed-loading')).not.toBeNull();
+    expect(screen.getByRole('progressbar', { name: 'Loading video' }).hasAttribute('value')).toBe(false);
 
     // CineSrc sends loadedmetadata -> clears loading overlay immediately
     await act(async () => {
@@ -581,6 +603,65 @@ describe('PlayerPage regressions', () => {
     }
   });
 
+  it('uses EmnexAnime, dub selector and audio-specific skips for English-language Cyberpunk', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const requested: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/105248/playback' || url === '/api/tv/105248') return Response.json({
+        id: 105248, name: 'Cyberpunk: Edgerunners', original_language: 'en', origin_country: ['JP', 'PL', 'US'],
+        genres: [{ id: 16, name: 'Animation' }], seasons: [{ season_number: 1, episode_count: 10 }],
+      });
+      if (url.startsWith('/api/anime/tv/105248')) return Response.json({ source: { id: 120377, episode: 2, idType: 'anilist' }, emnex: true });
+      if (url.startsWith('/api/anime/stream/120377/2')) {
+        const type = new URL(url, 'http://localhost').searchParams.get('type') || 'sub';
+        requested.push(type);
+        return Response.json({
+          provider: 'HD-1', type, hls: `https://api.emnexanime.site/hls?u=cyberpunk-${type}`, subtitles: [],
+          intro: type === 'dub' ? { start: 70, end: 160 } : { start: 76, end: 165 },
+          outro: type === 'dub' ? null : { start: 1354, end: 1534 },
+          servers: [{ provider: 'HD-1', type: 'sub' }, { provider: 'HD-1', type: 'dub' }],
+          availableTypes: { sub: true, dub: true },
+        });
+      }
+      if (url === '/api/tv/105248/season/1') return Response.json({ episodes: [{ season_number: 1, episode_number: 2, name: 'Like A Boy', air_date: '2022-09-13' }] });
+      return Response.json({ segments: [] });
+    });
+    const controls = makeControls();
+    controls.library.preferences.intro = false;
+    controls.library.preferences.audioLanguage = 'Japanese';
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/105248/s1e2')!} controls={controls} />);
+    const video = await waitFor(() => {
+      const node = container.querySelector('video');
+      expect(node?.src).toContain('cyberpunk-sub');
+      return node!;
+    });
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(document.querySelector('link[data-video-preconnect]')).toBeNull();
+    let currentTime = 76;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 1534 });
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => currentTime, set: (value: number) => { currentTime = value; } });
+    fireEvent.loadedMetadata(video);
+    fireEvent.timeUpdate(video);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Skip intro/i })).toBeTruthy());
+    expect(screen.getByRole('slider', { name: 'Seek' }).getAttribute('aria-valuetext')).toContain('Intro');
+    expect(container.querySelector('.af-player-marker[data-kind="intro"][data-active]')?.textContent).toBe('Intro');
+    fireEvent.click(screen.getByRole('button', { name: 'Dub' }));
+    await waitFor(() => expect(video.src).toContain('cyberpunk-dub'));
+    fireEvent.loadedMetadata(video);
+    currentTime = 72;
+    fireEvent.timeUpdate(video);
+    fireEvent.click(await screen.findByRole('button', { name: /Skip intro/i }));
+    expect(currentTime).toBe(160);
+    expect(requested).toContain('sub');
+    expect(requested).toContain('dub');
+    expect(container.querySelector('iframe')).toBeNull();
+  });
+
   it('persists Dub across episodes, disables unavailable Dub, and preserves fullscreen stage on next episode', async () => {
     vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
@@ -804,5 +885,49 @@ describe('PlayerPage regressions', () => {
     fireEvent.timeUpdate(video);
     await waitFor(() => expect(currentTime).toBe(175));
     expect(screen.getByText(/Skipped intro/i)).toBeTruthy();
+  });
+
+  it('uses Load more and episode search instead of range pagination in the player episode list', async () => {
+    const episodes = Array.from({ length: 60 }, (_, index) => {
+      const number = index + 1;
+      return {
+        season_number: 1,
+        episode_number: number,
+        name: number === 55 ? 'The Man Named Fanzell' : `Clover Ep ${number}`,
+        air_date: '2019-01-01',
+      };
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (/^\/api\/tv\/73223(?:\/playback)?$/.test(url)) {
+        return Response.json({
+          id: 73223,
+          name: 'Black Clover',
+          original_language: 'ja',
+          genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 60 }],
+        });
+      }
+      if (url === '/api/tv/73223/season/1') return Response.json({ episodes });
+      return Response.json({ results: [], segments: [], source: null });
+    });
+
+    const route = parsePlayerRoute('tv/73223/s1e1')!;
+    const { container } = render(<PlayerPage route={route} controls={makeControls()} />);
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Clover Ep 1' })).toBeTruthy());
+    expect(screen.queryByRole('combobox', { name: 'Episode range' })).toBeNull();
+    expect(container.querySelectorAll('.af-episode-grid .af-episode')).toHaveLength(24);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(container.querySelectorAll('.af-episode-grid .af-episode')).toHaveLength(48);
+    expect(screen.getByRole('link', { name: 'Clover Ep 25' })).toBeTruthy();
+
+    const searchInput = screen.getByRole('searchbox', { name: 'Search episodes' });
+    fireEvent.change(searchInput, { target: { value: 'fanzell' } });
+    expect(screen.getByRole('link', { name: 'The Man Named Fanzell' })).toBeTruthy();
+
+    fireEvent.change(searchInput, { target: { value: '55' } });
+    expect(screen.getByRole('link', { name: 'The Man Named Fanzell' })).toBeTruthy();
   });
 });

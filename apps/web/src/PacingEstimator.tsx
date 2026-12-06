@@ -1,8 +1,10 @@
 import { isAnime } from '@afterframe/shared/discover';
-import { useMemo, useState } from 'react';
-import type { Comic, Details, Title } from './catalog';
-import { Icon } from './components';
-import type { Library } from './library';
+import { isSpecialEpisodeKey } from '@afterframe/shared/library';
+import { useId, useMemo, useState } from 'react';
+import { today, type Comic, type Details, type Title } from './catalog';
+import type { FillerGuide } from './filler';
+import { AfSelect, type SelectOption } from './UiControls';
+import type { Library, Reading } from './library';
 
 export interface FinishEstimate {
   remainingUnits: number;
@@ -12,17 +14,31 @@ export interface FinishEstimate {
   finishDateLabel: string;
 }
 
+export interface PacingChapterGroupEntry {
+  id: string;
+  number?: string | number | null;
+}
+
 const MS_PER_DAY = 86_400_000;
+const BULK_BURST_GAP_MS = 5_000;
+const BULK_BURST_MIN_COUNT = 3;
+const SERIES_PACE_STORAGE_KEY = 'afterframe.pacing.series';
+const MANGA_PACE_STORAGE_KEY = 'afterframe.pacing.manga';
+const SERIES_PACE_PRESETS = [1, 2, 3, 4, 6] as const;
+const MANGA_PACE_PRESETS = [1, 2, 3, 5, 10, 20] as const;
+
+export function normalizeEpisodeKey(key: string): string {
+  return key.replace('/cinesrc-', '/');
+}
 
 export function formatDurationCompact(totalMinutes: number): string {
+  if (!Number.isFinite(totalMinutes)) return '1 min';
   const mins = Math.max(1, Math.round(totalMinutes));
   if (mins < 60) return `${mins} min`;
   const hours = Math.floor(mins / 60);
   const rem = mins % 60;
   if (hours < 24) return rem ? `${hours}h ${rem}m` : `${hours}h`;
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours ? `${days}d ${remHours}h` : `${days}d`;
+  return `${Math.round(mins / 60)}h`;
 }
 
 export function computeFinishEstimate(options: {
@@ -32,13 +48,19 @@ export function computeFinishEstimate(options: {
   now?: number;
 }): FinishEstimate | null {
   const { remainingUnits, minutesPerUnit, unitsPerDay, now = Date.now() } = options;
-  if (!Number.isFinite(remainingUnits) || remainingUnits <= 0 || !Number.isFinite(unitsPerDay) || unitsPerDay <= 0) {
+  if (
+    !Number.isFinite(remainingUnits) || remainingUnits <= 0
+    || !Number.isFinite(minutesPerUnit) || minutesPerUnit <= 0
+    || !Number.isFinite(unitsPerDay) || unitsPerDay <= 0
+    || !Number.isFinite(now)
+  ) {
     return null;
   }
-  const totalMinutes = Math.max(1, Math.round(remainingUnits * Math.max(1, minutesPerUnit)));
+  const totalMinutes = Math.max(1, Math.round(remainingUnits * minutesPerUnit));
   const daysNeeded = Math.max(1, Math.ceil(remainingUnits / unitsPerDay));
-  const finishDate = new Date(now + (daysNeeded - 1) * MS_PER_DAY);
-  const sameYear = finishDate.getFullYear() === new Date(now).getFullYear();
+  const start = new Date(now);
+  const finishDate = new Date(start.getFullYear(), start.getMonth(), start.getDate() + (daysNeeded - 1));
+  const sameYear = finishDate.getFullYear() === start.getFullYear();
   const finishDateLabel = daysNeeded === 1
     ? 'Today'
     : new Intl.DateTimeFormat(undefined, {
@@ -56,31 +78,64 @@ export function computeFinishEstimate(options: {
   };
 }
 
+function filterOutBulkWatchedBursts(timestamps: number[]): number[] {
+  if (timestamps.length < BULK_BURST_MIN_COUNT) return timestamps;
+  const sorted = [...timestamps].sort((a, b) => a - b);
+  const kept: number[] = [];
+  let clusterStart = 0;
+  for (let i = 1; i <= sorted.length; i++) {
+    const endOfCluster = i === sorted.length || sorted[i] - sorted[i - 1] > BULK_BURST_GAP_MS;
+    if (!endOfCluster) continue;
+    const clusterLength = i - clusterStart;
+    if (clusterLength < BULK_BURST_MIN_COUNT) {
+      for (let j = clusterStart; j < i; j++) kept.push(sorted[j]);
+    }
+    clusterStart = i;
+  }
+  return kept;
+}
+
 export function estimateSeriesWatchPace(library: Library, itemKey: string, now = Date.now()): {
   epsPerDay: number;
   source: 'series' | 'overall';
 } | null {
   const windowStart = now - 30 * MS_PER_DAY;
   const collectTimestamps = (prefix: string | null): number[] => {
-    const timestamps: number[] = [];
-    const seenKeys = new Set<string>();
+    const historyTimestamps: number[] = [];
+    const watchedOnlyTimestamps: number[] = [];
+    const seenNormalizedKeys = new Set<string>();
     for (const entry of Object.values(library.history)) {
-      if (entry.item.type !== 'tv' || !entry.completed || entry.updated < windowStart) continue;
+      if (
+        entry.item?.type !== 'tv'
+        || !entry.completed
+        || !Number.isFinite(entry.updated)
+        || entry.updated < windowStart
+        || entry.updated > now
+      ) continue;
       if (prefix && !entry.mediaKey.startsWith(prefix)) continue;
-      timestamps.push(entry.updated);
-      seenKeys.add(entry.mediaKey);
+      historyTimestamps.push(entry.updated);
+      seenNormalizedKeys.add(normalizeEpisodeKey(entry.mediaKey));
     }
     for (const [key, entry] of Object.entries(library.watched)) {
-      if (!key.includes('/') || entry.updated < windowStart || seenKeys.has(key)) continue;
+      if (!key.includes('/')) continue;
+      if (entry.item?.type && entry.item.type !== 'tv') continue;
+      if (!Number.isFinite(entry.updated) || entry.updated < windowStart || entry.updated > now) continue;
       if (prefix && !key.startsWith(prefix)) continue;
-      timestamps.push(entry.updated);
+      const normalized = normalizeEpisodeKey(key);
+      if (seenNormalizedKeys.has(normalized)) continue;
+      seenNormalizedKeys.add(normalized);
+      watchedOnlyTimestamps.push(entry.updated);
     }
-    return timestamps;
+    const cleanWatched = filterOutBulkWatchedBursts(watchedOnlyTimestamps);
+    return [...historyTimestamps, ...cleanWatched];
   };
 
   const paceFromTimestamps = (timestamps: number[]): number | null => {
     if (timestamps.length < 2) return null;
-    const earliest = Math.min(...timestamps);
+    let earliest = timestamps[0];
+    for (let i = 1; i < timestamps.length; i++) {
+      if (timestamps[i] < earliest) earliest = timestamps[i];
+    }
     const spanDays = Math.max(1, Math.min(30, (now - earliest) / MS_PER_DAY));
     const rate = timestamps.length / spanDays;
     if (!Number.isFinite(rate) || rate < 0.25) return null;
@@ -94,48 +149,308 @@ export function estimateSeriesWatchPace(library: Library, itemKey: string, now =
   return null;
 }
 
-export function estimateReadingMinutesPerChapter(library: Library, comicKey: string): {
-  minutesPerChapter: number;
-  measured: boolean;
-} {
-  const own = library.reading[comicKey];
-  if (own?.readSeconds && own.readSeconds >= 60 && own.chaptersRead && own.chaptersRead >= 1) {
-    const rate = own.readSeconds / 60 / own.chaptersRead;
-    if (rate >= 0.5 && rate <= 60) {
-      return { minutesPerChapter: Math.round(rate * 10) / 10, measured: true };
-    }
+function hasReliableReadingSample(entry: Reading | undefined): entry is Reading & { readSeconds: number; chaptersRead: number } {
+  if (!entry?.readSeconds || entry.readSeconds < 60 || !entry.chaptersRead || entry.chaptersRead < 1) return false;
+  if (entry.chaptersRead === 1 && typeof entry.pagesRead === 'number' && entry.pagesRead > 0 && entry.pagesRead < 8) {
+    return false;
   }
-  let totalSec = 0;
-  let totalCh = 0;
-  for (const entry of Object.values(library.reading)) {
-    if (entry.readSeconds && entry.readSeconds >= 60 && entry.chaptersRead && entry.chaptersRead >= 1) {
-      totalSec += entry.readSeconds;
-      totalCh += entry.chaptersRead;
-    }
-  }
-  if (totalCh > 0 && totalSec >= 60) {
-    const avg = totalSec / 60 / totalCh;
-    if (avg >= 0.5 && avg <= 60) {
-      return { minutesPerChapter: Math.round(avg * 10) / 10, measured: true };
-    }
-  }
-  return { minutesPerChapter: 5, measured: false };
+  return true;
 }
 
-function resolveEpisodeMinutes(item: Title, details: Details): number {
-  const runtimes = (details as Details & { episode_run_time?: number[] }).episode_run_time;
+function averageReadingEntries(entries: readonly Reading[]): number | null {
+  let totalSec = 0;
+  let totalCh = 0;
+  for (const entry of entries) {
+    if (!hasReliableReadingSample(entry)) continue;
+    totalSec += entry.readSeconds;
+    totalCh += entry.chaptersRead;
+  }
+  if (totalCh <= 0 || totalSec < 60) return null;
+  const avg = totalSec / 60 / totalCh;
+  if (avg < 0.5 || avg > 60) return null;
+  return Math.round(avg * 10) / 10;
+}
+
+export function estimateReadingMinutesPerChapter(
+  library: Library,
+  comicKey: string,
+  comicFormat?: string,
+): {
+  minutesPerChapter: number;
+  measured: boolean;
+  source: 'title' | 'overall' | 'default';
+} {
+  const own = library.reading[comicKey];
+  if (hasReliableReadingSample(own)) {
+    const rate = own.readSeconds / 60 / own.chaptersRead;
+    if (rate >= 0.5 && rate <= 60) {
+      return { minutesPerChapter: Math.round(rate * 10) / 10, measured: true, source: 'title' };
+    }
+  }
+  const allEntries = Object.values(library.reading);
+  const targetFormat = comicFormat || own?.item?.format;
+  if (targetFormat) {
+    const sameFormatAvg = averageReadingEntries(allEntries.filter(entry => entry.item?.format === targetFormat));
+    if (sameFormatAvg !== null) {
+      return { minutesPerChapter: sameFormatAvg, measured: true, source: 'overall' };
+    }
+  }
+  const overallAvg = averageReadingEntries(allEntries);
+  if (overallAvg !== null) {
+    return { minutesPerChapter: overallAvg, measured: true, source: 'overall' };
+  }
+  return { minutesPerChapter: 5, measured: false, source: 'default' };
+}
+
+export function resolveAiredEpisodeCount(details: Details, totalEpisodes: number): {
+  airedEpisodes: number;
+  hasUnairedEpisodes: boolean;
+} {
+  if (!Number.isFinite(totalEpisodes) || totalEpisodes <= 0) {
+    return { airedEpisodes: 0, hasUnairedEpisodes: false };
+  }
+  const status = details.status;
+  if (status === 'Ended' || status === 'Canceled') {
+    return { airedEpisodes: totalEpisodes, hasUnairedEpisodes: false };
+  }
+  const last = details.last_episode_to_air;
+  const hasValidLast = Boolean(
+    last
+    && Number.isSafeInteger(last.season_number) && last.season_number >= 1
+    && Number.isSafeInteger(last.episode_number) && last.episode_number >= 1,
+  );
+  if ((status === 'In Production' || status === 'Planned') && !hasValidLast) {
+    return { airedEpisodes: 0, hasUnairedEpisodes: true };
+  }
+  const currentDate = today();
+  if (hasValidLast && last && Array.isArray(details.seasons)) {
+    const regular = details.seasons.filter(season => season.season_number > 0);
+    let aired = 0;
+    let sawLastSeason = false;
+    for (const season of regular) {
+      const count = Number.isSafeInteger(season.episode_count) && season.episode_count >= 0 ? season.episode_count : 0;
+      if (season.season_number < last.season_number) {
+        aired += count;
+      } else if (season.season_number === last.season_number) {
+        sawLastSeason = true;
+        aired += count > 0 ? Math.min(count, last.episode_number) : last.episode_number;
+      }
+    }
+    if (!sawLastSeason) aired += last.episode_number;
+    const clamped = Math.max(0, Math.min(totalEpisodes, aired));
+    return {
+      airedEpisodes: clamped,
+      hasUnairedEpisodes: clamped < totalEpisodes || Boolean(details.next_episode_to_air),
+    };
+  }
+  if (Array.isArray(details.seasons)) {
+    const regular = details.seasons.filter(season => season.season_number > 0);
+    const hasFutureSeason = regular.some(season => Boolean(season.air_date && season.air_date > currentDate));
+    if (hasFutureSeason) {
+      const aired = regular
+        .filter(season => !season.air_date || season.air_date <= currentDate)
+        .reduce((sum, season) => sum + (Number.isSafeInteger(season.episode_count) && season.episode_count >= 0 ? season.episode_count : 0), 0);
+      const clamped = Math.max(0, Math.min(totalEpisodes, aired));
+      return {
+        airedEpisodes: clamped,
+        hasUnairedEpisodes: clamped < totalEpisodes || Boolean(details.next_episode_to_air),
+      };
+    }
+  }
+  if (details.first_air_date && details.first_air_date > currentDate && !hasValidLast) {
+    return { airedEpisodes: 0, hasUnairedEpisodes: true };
+  }
+  return {
+    airedEpisodes: totalEpisodes,
+    hasUnairedEpisodes: Boolean(details.next_episode_to_air),
+  };
+}
+
+function countUnwatchedAiredFiller(options: {
+  fillerGuide: FillerGuide;
+  watchedNormalizedKeys: ReadonlySet<string>;
+  itemKey: string;
+  details: Details;
+  hasUnairedEpisodes: boolean;
+}): number {
+  const { fillerGuide, watchedNormalizedKeys, itemKey, details, hasUnairedEpisodes } = options;
+  const last = hasUnairedEpisodes ? details.last_episode_to_air : null;
+  const hasLastBoundary = Boolean(
+    last
+    && Number.isSafeInteger(last.season_number) && last.season_number >= 1
+    && Number.isSafeInteger(last.episode_number) && last.episode_number >= 1,
+  );
+  let count = 0;
+  for (const [epCode, isFiller] of Object.entries(fillerGuide.episodes)) {
+    if (!isFiller) continue;
+    const match = /^s(\d+)e(\d+)$/i.exec(epCode);
+    if (!match) continue;
+    const seasonNum = Number(match[1]);
+    const episodeNum = Number(match[2]);
+    if (seasonNum <= 0) continue;
+    if (hasLastBoundary && last) {
+      if (seasonNum > last.season_number || (seasonNum === last.season_number && episodeNum > last.episode_number)) {
+        continue;
+      }
+    }
+    const normalized = `${itemKey}/s${seasonNum}e${episodeNum}`;
+    if (!watchedNormalizedKeys.has(normalized)) count++;
+  }
+  return count;
+}
+
+function resolveEpisodeMinutes(item: Title, details: Details, totalEpisodes: number): number {
+  const runtimes = details.episode_run_time;
   if (Array.isArray(runtimes)) {
-    const valid = runtimes.filter(v => Number.isFinite(v) && v >= 5 && v <= 180);
+    const valid = runtimes.filter(v => Number.isFinite(v) && v >= 2 && v <= 180);
     if (valid.length) return Math.round(valid.reduce((a, b) => a + b, 0) / valid.length);
   }
-  const sampleRuntime = details.last_episode_to_air?.runtime ?? details.next_episode_to_air?.runtime;
-  if (sampleRuntime && Number.isFinite(sampleRuntime) && sampleRuntime >= 5 && sampleRuntime <= 180) {
-    return Math.round(sampleRuntime);
-  }
-  if (item.duration && item.duration >= 5 && item.duration <= 180) return item.duration;
   const genreIds = item.genreIds?.length ? item.genreIds : details.genres?.map(g => g.id);
   const lang = item.originalLanguage || details.original_language;
-  return isAnime(lang, genreIds) ? 24 : 42;
+  const countries = item.originCountries ?? details.origin_country
+    ?? details.production_countries?.map(country => country.iso_3166_1).filter((country): country is string => Boolean(country));
+  const anime = isAnime(lang, genreIds, countries);
+
+  const sampleCandidates = [details.last_episode_to_air?.runtime, details.next_episode_to_air?.runtime]
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 2 && v <= 180);
+  if (sampleCandidates.length) {
+    const typical = Math.min(...sampleCandidates);
+    if (!(anime && totalEpisodes > 4 && typical > 60)) {
+      return Math.round(typical);
+    }
+  }
+  if (item.duration && Number.isFinite(item.duration) && item.duration >= 2 && item.duration <= 180) {
+    return Math.round(item.duration);
+  }
+  return anime ? 24 : 42;
+}
+
+function parseGroupChapterNumber(group: readonly PacingChapterGroupEntry[]): number | null {
+  for (const entry of group) {
+    if (typeof entry.number === 'number' && Number.isFinite(entry.number)) return entry.number;
+    if (typeof entry.number === 'string' && entry.number.trim() !== '') {
+      const parsed = Number.parseFloat(entry.number);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return null;
+}
+
+export function computeRemainingChapters(options: {
+  item: Comic;
+  totalChapters: number | null;
+  groupedChapters?: readonly (readonly PacingChapterGroupEntry[])[];
+  recent?: Reading;
+  isCompleted?: boolean;
+}): number {
+  const { item, totalChapters, groupedChapters, recent, isCompleted } = options;
+  if (isCompleted) return 0;
+
+  if (groupedChapters && groupedChapters.length > 0) {
+    if (!recent) return groupedChapters.length;
+    let currentIndex = groupedChapters.findIndex(group => group.some(ch => ch.id === recent.chapter));
+    if (currentIndex < 0 && typeof recent.chapterNumber === 'number' && Number.isFinite(recent.chapterNumber)) {
+      for (let i = 0; i < groupedChapters.length; i++) {
+        const num = parseGroupChapterNumber(groupedChapters[i]);
+        if (num !== null && num <= recent.chapterNumber) {
+          currentIndex = i;
+        }
+      }
+    }
+    if (currentIndex < 0) return groupedChapters.length;
+    const notPastFirstPage = typeof recent.page === 'number' && recent.page <= 1;
+    return Math.max(0, groupedChapters.length - currentIndex - (notPastFirstPage ? 0 : 1));
+  }
+
+  const parsedLast = item.lastChapter ? Number.parseFloat(item.lastChapter) : NaN;
+  const parsedCount = item.chapterCount ? Number.parseFloat(item.chapterCount) : NaN;
+  const resolvedTotal = totalChapters && totalChapters > 0
+    ? totalChapters
+    : (Number.isFinite(parsedLast) && parsedLast > 0
+      ? Math.round(parsedLast)
+      : (Number.isFinite(parsedCount) && parsedCount > 0 ? Math.round(parsedCount) : 0));
+  if (resolvedTotal <= 0) return 0;
+
+  let readSoFar = 0;
+  if (recent?.chapterNumber && recent.chapterNumber > 0) {
+    const floored = Math.floor(recent.chapterNumber);
+    readSoFar = typeof recent.page === 'number' && recent.page <= 1 ? Math.max(0, floored - 1) : floored;
+  } else if (recent?.chaptersRead && recent.chaptersRead > 0) {
+    readSoFar = recent.chaptersRead;
+  }
+  return Math.max(0, resolvedTotal - Math.min(resolvedTotal, readSoFar));
+}
+
+function readStoredSeriesPace(): 'auto' | 'personal' | number {
+  try {
+    const raw = localStorage.getItem(SERIES_PACE_STORAGE_KEY);
+    if (!raw) return 'auto';
+    if (raw === 'personal') return 'personal';
+    const parsed = Number(raw);
+    if (SERIES_PACE_PRESETS.includes(parsed as typeof SERIES_PACE_PRESETS[number])) return parsed;
+  } catch { /* Storage is optional. */ }
+  return 'auto';
+}
+
+function writeStoredPace(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* Storage is optional. */ }
+}
+
+function readStoredMangaPace(): number {
+  try {
+    const raw = localStorage.getItem(MANGA_PACE_STORAGE_KEY);
+    const parsed = Number(raw);
+    if (MANGA_PACE_PRESETS.includes(parsed as typeof MANGA_PACE_PRESETS[number])) return parsed;
+  } catch { /* Storage is optional. */ }
+  return 5;
+}
+
+function FinishPlan({ estimate, unit, dailyMinutes, pace, options, onPaceChange, explanation, headingPrefix }: Readonly<{
+  estimate: FinishEstimate;
+  unit: 'episode' | 'chapter';
+  dailyMinutes: string;
+  pace: string;
+  options: SelectOption[];
+  onPaceChange: (value: string) => void;
+  explanation: string;
+  headingPrefix?: string;
+}>) {
+  const id = useId();
+  const dailyCadence = estimate.daysNeeded === 1 ? 'today' : 'per day';
+  return (
+    <section className="af-pacing-card" aria-label={unit === 'episode' ? 'Time to finish estimator' : 'Reading time estimator'}>
+      <div className="af-pacing-copy">
+        <div className="af-pacing-result" role="status" aria-atomic="true">
+          <h2 className="af-pacing-heading">
+            {headingPrefix ? `${headingPrefix} · ` : ''}
+            {estimate.daysNeeded === 1 ? 'Finish today' : <>Finish around <span>{estimate.finishDateLabel}</span></>}
+          </h2>
+          <p className="af-pacing-workload">
+            <span>{estimate.remainingUnits} {unit}{estimate.remainingUnits === 1 ? '' : 's'} left</span>
+            <span aria-hidden="true"> · </span>
+            <span>About {estimate.formattedTime} {unit === 'episode' ? 'to watch' : 'to read'}</span>
+            <span className="sr-only"> At about {dailyMinutes} {dailyCadence}.</span>
+          </p>
+        </div>
+        <details className="af-pacing-explanation">
+          <summary>How it's estimated</summary>
+          <p>{explanation} The plan starts today{estimate.daysNeeded > 1 ? ` and takes about ${estimate.daysNeeded} days` : ''}.</p>
+        </details>
+      </div>
+      <div className="af-pacing-controls">
+        <label id={`${id}-label`} htmlFor={`${id}-pace`}>Daily pace</label>
+        <AfSelect
+          id={`${id}-pace`}
+          ariaLabelledBy={`${id}-label`}
+          className="af-pacing-select"
+          value={pace}
+          options={options}
+          onChange={onPaceChange}
+        />
+        <p className="af-pacing-daily" aria-hidden="true">About {dailyMinutes} {dailyCadence}</p>
+      </div>
+    </section>
+  );
 }
 
 export function SeriesPacingEstimator({
@@ -144,21 +459,73 @@ export function SeriesPacingEstimator({
   watchedCount,
   totalEpisodes,
   library,
+  ready = true,
+  fillerGuide,
+  skipFiller = false,
 }: Readonly<{
   item: Title;
   details: Details;
   watchedCount: number;
   totalEpisodes: number;
   library: Library;
+  ready?: boolean;
+  fillerGuide?: FillerGuide;
+  skipFiller?: boolean;
 }>) {
-  const remaining = Math.max(0, totalEpisodes - watchedCount);
   const personalPace = useMemo(() => estimateSeriesWatchPace(library, item.key), [library, item.key]);
-  const [selectedPace, setSelectedPace] = useState<'personal' | number>(() => (personalPace ? 'personal' : 2));
+  const [selectedPace, setSelectedPace] = useState<'auto' | 'personal' | number>(readStoredSeriesPace);
 
+  const activeRewatch = library.rewatches?.[item.key]?.activeRun;
+  const savedStatus = library.saved[item.key]?.watchStatus;
+  const isCompletedWithoutRewatch = !activeRewatch && (savedStatus === 'completed' || Boolean(library.watched[item.key]));
+
+  const { airedEpisodes, hasUnairedEpisodes } = useMemo(
+    () => resolveAiredEpisodeCount(details, totalEpisodes),
+    [details, totalEpisodes],
+  );
+
+  const watchedNormalizedKeys = useMemo(() => {
+    const keys = new Set<string>();
+    const prefix = `${item.key}/`;
+    if (activeRewatch) {
+      for (const epKey of activeRewatch.episodes) {
+        if (!isSpecialEpisodeKey(epKey)) keys.add(normalizeEpisodeKey(epKey));
+      }
+      return keys;
+    }
+    for (const key of Object.keys(library.watched)) {
+      if (key.startsWith(prefix) && !isSpecialEpisodeKey(key)) {
+        keys.add(normalizeEpisodeKey(key));
+      }
+    }
+    return keys;
+  }, [activeRewatch, item.key, library.watched]);
+
+  const effectiveWatched = activeRewatch
+    ? watchedNormalizedKeys.size
+    : (watchedNormalizedKeys.size > 0 ? watchedNormalizedKeys.size : watchedCount);
+
+  const skippedFillerCount = useMemo(() => {
+    if (!skipFiller || !fillerGuide || fillerGuide.fillerCount <= 0) return 0;
+    return countUnwatchedAiredFiller({
+      fillerGuide,
+      watchedNormalizedKeys,
+      itemKey: item.key,
+      details,
+      hasUnairedEpisodes,
+    });
+  }, [skipFiller, fillerGuide, watchedNormalizedKeys, item.key, details, hasUnairedEpisodes]);
+
+  if (!ready || isCompletedWithoutRewatch) return null;
+
+  const remaining = Math.max(0, airedEpisodes - effectiveWatched - skippedFillerCount);
   if (remaining <= 0) return null;
 
-  const minutesPerEp = resolveEpisodeMinutes(item, details);
-  const activeRate = selectedPace === 'personal' && personalPace ? personalPace.epsPerDay : (typeof selectedPace === 'number' ? selectedPace : 2);
+  const minutesPerEp = resolveEpisodeMinutes(item, details, totalEpisodes);
+  const usingPersonal = (selectedPace === 'auto' || selectedPace === 'personal') && Boolean(personalPace);
+  const activeRate = usingPersonal && personalPace
+    ? personalPace.epsPerDay
+    : (typeof selectedPace === 'number' ? selectedPace : 2);
   const estimate = computeFinishEstimate({
     remainingUnits: remaining,
     minutesPerUnit: minutesPerEp,
@@ -166,88 +533,81 @@ export function SeriesPacingEstimator({
   });
   if (!estimate) return null;
 
-  const paceOptions: { key: 'personal' | number; label: string }[] = [
-    ...(personalPace ? [{ key: 'personal' as const, label: `Your pace (${personalPace.epsPerDay}/day)` }] : []),
-    { key: 1, label: '1 ep/day' },
-    { key: 2, label: '2 eps/day' },
-    { key: 4, label: '4 eps/day' },
+  const paceOptions: SelectOption[] = [
+    ...(personalPace ? [{ value: 'personal', label: `Your usual pace · ${personalPace.epsPerDay}/day` }] : []),
+    ...SERIES_PACE_PRESETS.map(rate => ({
+      value: String(rate),
+      label: rate === 1 ? '1 episode a day' : `${rate} episodes a day`,
+    })),
   ];
 
-  const dailyMinutes = formatDurationCompact(Math.round(activeRate * minutesPerEp));
-  const rateLabel = selectedPace === 'personal' && personalPace
-    ? `your pace (${personalPace.epsPerDay} eps/day)`
-    : `${activeRate} ${activeRate === 1 ? 'ep' : 'eps'}/day`;
+  const dailyMinutes = formatDurationCompact(Math.min(remaining, activeRate) * minutesPerEp);
+  const notes = [`Uses an average of ${minutesPerEp} minutes per episode.`];
+  if (usingPersonal && personalPace) {
+    notes.push(`Your usual pace is based on ${personalPace.source === 'series' ? 'this series' : 'your episode history'} over the last 30 days.`);
+  }
+  if (hasUnairedEpisodes) {
+    notes.push('Counts aired episodes only.');
+  }
+  if (skippedFillerCount > 0) {
+    notes.push(`Excludes ${skippedFillerCount} filler ${skippedFillerCount === 1 ? 'episode' : 'episodes'} while Skip filler is on.`);
+  }
 
   return (
-    <section className="af-pacing-card" aria-label="Time to finish estimator">
-      <div className="af-pacing-summary">
-        <span className="af-pacing-icon" aria-hidden="true"><Icon name="clock" size="sm" /></span>
-        <div className="af-pacing-copy">
-          <div className="af-pacing-title-row">
-            <span className="af-pacing-label">Time to finish</span>
-            <span className="af-meta">{`~${estimate.formattedTime} total · ~${minutesPerEp} min/ep`}</span>
-          </div>
-          <strong>
-            {remaining} {remaining === 1 ? 'episode' : 'episodes'} left
-            {' · '}
-            {estimate.daysNeeded === 1
-              ? 'Finish today'
-              : `Finish by ${estimate.finishDateLabel} (~${estimate.daysNeeded} days)`}
-          </strong>
-          <span className="af-meta">
-            {`At ${rateLabel} (~${dailyMinutes}/day)`}
-          </span>
-        </div>
-      </div>
-      <div className="af-pacing-controls">
-        <span className="af-meta af-pacing-pace-label">Daily pace:</span>
-        <fieldset className="af-pacing-pills" aria-label="Choose daily episode pace">
-          {paceOptions.map(option => {
-            const active = selectedPace === option.key || (selectedPace === 'personal' && !personalPace && option.key === 2);
-            return (
-              <button
-                key={String(option.key)}
-                type="button"
-                className={`af-pacing-pill ${active ? 'is-active' : ''}`}
-                aria-pressed={active}
-                onClick={() => setSelectedPace(option.key)}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </fieldset>
-      </div>
-    </section>
+    <FinishPlan
+      estimate={estimate}
+      unit="episode"
+      dailyMinutes={dailyMinutes}
+      pace={usingPersonal ? 'personal' : String(activeRate)}
+      options={paceOptions}
+      onPaceChange={value => {
+        if (value === 'personal') {
+          setSelectedPace('personal');
+          writeStoredPace(SERIES_PACE_STORAGE_KEY, 'personal');
+          return;
+        }
+        const parsed = Number(value);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          setSelectedPace(parsed);
+          writeStoredPace(SERIES_PACE_STORAGE_KEY, String(parsed));
+        }
+      }}
+      headingPrefix={activeRewatch ? `Rewatch #${activeRewatch.runNumber}` : undefined}
+      explanation={notes.join(' ')}
+    />
   );
 }
 
 export function MangaPacingEstimator({
   item,
   totalChapters,
+  groupedChapters,
   library,
+  ready = true,
+  isPreview = false,
 }: Readonly<{
   item: Comic;
   totalChapters: number | null;
+  groupedChapters?: readonly (readonly PacingChapterGroupEntry[])[];
   library: Library;
+  ready?: boolean;
+  isPreview?: boolean;
 }>) {
-  const [chaptersPerDay, setChaptersPerDay] = useState<number>(5);
+  const [chaptersPerDay, setChaptersPerDay] = useState<number>(readStoredMangaPace);
   const recent = library.reading[item.key];
-  const parsedLast = item.lastChapter ? Number.parseFloat(item.lastChapter) : NaN;
-  const resolvedTotal = totalChapters && totalChapters > 0
-    ? totalChapters
-    : (Number.isFinite(parsedLast) && parsedLast > 0 ? Math.round(parsedLast) : 0);
-  const readSoFar = recent?.chapterNumber && recent.chapterNumber > 0
-    ? Math.floor(recent.chapterNumber)
-    : (recent?.chaptersRead ?? 0);
-  const remaining = Math.max(0, resolvedTotal - Math.min(resolvedTotal, readSoFar));
+  const isCompleted = library.saved[item.key]?.watchStatus === 'completed';
 
-  const { minutesPerChapter, measured } = useMemo(
-    () => estimateReadingMinutesPerChapter(library, item.key),
-    [library, item.key],
+  const remaining = useMemo(
+    () => computeRemainingChapters({ item, totalChapters, groupedChapters, recent, isCompleted }),
+    [item, totalChapters, groupedChapters, recent, isCompleted],
   );
 
-  if (remaining <= 0) return null;
+  const { minutesPerChapter, source } = useMemo(
+    () => estimateReadingMinutesPerChapter(library, item.key, item.format),
+    [library, item.key, item.format],
+  );
+
+  if (!ready || isPreview || remaining <= 0) return null;
 
   const estimate = computeFinishEstimate({
     remainingUnits: remaining,
@@ -256,47 +616,31 @@ export function MangaPacingEstimator({
   });
   if (!estimate) return null;
 
-  const dailyMinutes = formatDurationCompact(Math.round(chaptersPerDay * minutesPerChapter));
+  const dailyMinutes = formatDurationCompact(Math.min(remaining, chaptersPerDay) * minutesPerChapter);
+  const paceBasis = source === 'title'
+    ? 'based on your recorded reading time for this title'
+    : source === 'overall'
+      ? 'based on your recorded reading time'
+      : 'a rough estimate until you have recorded reading time';
 
   return (
-    <section className="af-pacing-card" aria-label="Reading time estimator">
-      <div className="af-pacing-summary">
-        <span className="af-pacing-icon" aria-hidden="true"><Icon name="book" size="sm" /></span>
-        <div className="af-pacing-copy">
-          <div className="af-pacing-title-row">
-            <span className="af-pacing-label">Time to finish</span>
-            <span className="af-meta">
-              {`~${estimate.formattedTime} total · ~${minutesPerChapter} min/ch${measured ? ' (your pace)' : ' est.'}`}
-            </span>
-          </div>
-          <strong>
-            {remaining} {remaining === 1 ? 'chapter' : 'chapters'} left
-            {' · '}
-            {estimate.daysNeeded === 1
-              ? 'Finish today'
-              : `Finish by ${estimate.finishDateLabel} (~${estimate.daysNeeded} days)`}
-          </strong>
-          <span className="af-meta">
-            {`At ${chaptersPerDay} ch/day (~${dailyMinutes}/day)`}
-          </span>
-        </div>
-      </div>
-      <div className="af-pacing-controls">
-        <span className="af-meta af-pacing-pace-label">Daily pace:</span>
-        <fieldset className="af-pacing-pills" aria-label="Choose daily chapter pace">
-          {[3, 5, 10, 20].map(rate => (
-            <button
-              key={rate}
-              type="button"
-              className={`af-pacing-pill ${chaptersPerDay === rate ? 'is-active' : ''}`}
-              aria-pressed={chaptersPerDay === rate}
-              onClick={() => setChaptersPerDay(rate)}
-            >
-              {rate} ch/day
-            </button>
-          ))}
-        </fieldset>
-      </div>
-    </section>
+    <FinishPlan
+      estimate={estimate}
+      unit="chapter"
+      dailyMinutes={dailyMinutes}
+      pace={String(chaptersPerDay)}
+      options={MANGA_PACE_PRESETS.map(rate => ({
+        value: String(rate),
+        label: rate === 1 ? '1 chapter a day' : `${rate} chapters a day`,
+      }))}
+      onPaceChange={value => {
+        const parsed = Number(value);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          setChaptersPerDay(parsed);
+          writeStoredPace(MANGA_PACE_STORAGE_KEY, String(parsed));
+        }
+      }}
+      explanation={`Uses ${minutesPerChapter} minutes per chapter, ${paceBasis}.`}
+    />
   );
 }

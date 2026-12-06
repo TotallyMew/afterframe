@@ -373,6 +373,9 @@ function sanitizeVideoFields(raw, out) {
   if (Array.isArray(raw.genreIds)) {
     out.genreIds = raw.genreIds.slice(0, 20).filter(id => Number.isSafeInteger(id) && id > 0);
   }
+  if (Array.isArray(raw.originCountries)) {
+    out.originCountries = raw.originCountries.slice(0, 20).filter(country => typeof country === 'string' && /^[A-Z]{2}$/.test(country));
+  }
   if (Number.isFinite(raw.duration) && raw.duration >= 0) out.duration = raw.duration;
   const rating = sanitizeItemRating(raw.rating);
   if (rating) out.rating = rating;

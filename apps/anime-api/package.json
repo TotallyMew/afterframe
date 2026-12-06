@@ -1,0 +1,11 @@
+{
+  "name": "@afterframe/anime-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --use-system-ca --env-file-if-exists=.env server.mjs",
+    "test": "node --test"
+  },
+  "engines": { "node": ">=22.19" },
+  "dependencies": { "cheerio": "1.2.0", "ipaddr.js": "2.3.0" }
+}

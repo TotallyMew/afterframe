@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Comic, Details, Title } from '../catalog';
 import { computeLibraryStats, type Library, type SavedTitle } from '../library';
 import { filterPickCandidates, PickForMeButton, pickRandomCandidate } from '../library/PickForMe';
-import { computeFinishEstimate, estimateReadingMinutesPerChapter, estimateSeriesWatchPace, MangaPacingEstimator, SeriesPacingEstimator } from '../PacingEstimator';
+import {
+  computeFinishEstimate, computeRemainingChapters, estimateReadingMinutesPerChapter,
+  estimateSeriesWatchPace, formatDurationCompact, MangaPacingEstimator,
+  resolveAiredEpisodeCount, SeriesPacingEstimator,
+} from '../PacingEstimator';
 import { computeLibraryAffinity } from '../PersonStudioPage';
 import { ToastProvider } from '../Toast';
 import { hasUnseenWhatsNew, markWhatsNewSeen } from '../whats-new';
@@ -175,7 +179,7 @@ describe('Binge & Pacing Estimator (#7) and Reading Stats (#54)', () => {
     expect(watchPace?.epsPerDay).toBeGreaterThan(1);
 
     const readPace = estimateReadingMinutesPerChapter(baseLibrary, 'comic-c2');
-    expect(readPace).toEqual({ minutesPerChapter: 6, measured: true });
+    expect(readPace).toEqual({ minutesPerChapter: 6, measured: true, source: 'title' });
 
     const readingStats = computeLibraryStats(baseLibrary, 'reading');
     expect(readingStats.readingSeconds).toBe(3600);
@@ -183,19 +187,258 @@ describe('Binge & Pacing Estimator (#7) and Reading Stats (#54)', () => {
     expect(readingStats.avgMinutesPerChapter).toBe(6);
   });
 
-  it('renders interactive series and manga pacing estimators', () => {
+  it('updates finish dates and daily time when the series or manga pace changes', async () => {
     const item: Title = { key: 'tv-3', id: 3, type: 'tv', title: 'Frieren', genreIds: [16], originalLanguage: 'ja', totalEpisodes: 28 };
     const details: Details = { id: 3, name: 'Frieren' };
     render(<SeriesPacingEstimator item={item} details={details} watchedCount={8} totalEpisodes={28} library={baseLibrary} />);
     expect(screen.getByText(/20 episodes left/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '4 eps/day' }));
-    expect(screen.getByText(/~5 days/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Daily pace' }));
+    const fourEpisodes = await screen.findByRole('option', { name: '4 episodes a day' });
+    fireEvent.pointerDown(fourEpisodes); fireEvent.mouseUp(fourEpisodes); fireEvent.click(fourEpisodes);
+    expect(screen.getByRole('heading', { name: `Finish around ${computeFinishEstimate({ remainingUnits: 20, minutesPerUnit: 24, unitsPerDay: 4 })?.finishDateLabel}` })).toBeTruthy();
+    expect(screen.getByText('About 1h 36m per day')).toBeTruthy();
 
     cleanup();
     const comic: Comic = { key: 'comic-c2', id: 'c2', type: 'comic', title: 'Solo Leveling', lastChapter: '110' };
     render(<MangaPacingEstimator item={comic} totalChapters={110} library={baseLibrary} />);
     expect(screen.getByText(/100 chapters left/i)).toBeTruthy();
-    expect(screen.getByText(/6 min\/ch \(your pace\)/i)).toBeTruthy();
+    expect(screen.getByText('About 30 min per day')).toBeTruthy();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Daily pace' }));
+    const tenChapters = await screen.findByRole('option', { name: '10 chapters a day' });
+    fireEvent.pointerDown(tenChapters); fireEvent.mouseUp(tenChapters); fireEvent.click(tenChapters);
+    expect(screen.getByText('About 1h per day')).toBeTruthy();
+    expect(screen.getByText(/Uses 6 minutes per chapter, based on your recorded reading time/)).toBeTruthy();
+  });
+
+  it('caps today’s time at the remaining workload and hides a completed plan', () => {
+    const item: Title = { key: 'tv-3', id: 3, type: 'tv', title: 'Frieren', duration: 24 };
+    const { rerender } = render(<SeriesPacingEstimator item={item} details={{ id: 3 }} watchedCount={27} totalEpisodes={28} library={baseLibrary} />);
+    expect(screen.getByRole('heading', { name: 'Finish today' })).toBeTruthy();
+    expect(screen.getByText('About 24 min today')).toBeTruthy();
+    rerender(<SeriesPacingEstimator item={item} details={{ id: 3 }} watchedCount={28} totalEpisodes={28} library={baseLibrary} />);
+    expect(screen.queryByRole('region', { name: 'Time to finish estimator' })).toBeNull();
+  });
+
+  it('preserves sub-minute rates, guards NaN inputs, and formats multi-day runtimes in hours', () => {
+    const now = new Date(2026, 2, 7, 23, 30, 0).getTime();
+    const fast = computeFinishEstimate({ remainingUnits: 4, minutesPerUnit: 0.5, unitsPerDay: 5, now });
+    expect(fast?.totalMinutes).toBe(2);
+    expect(fast?.formattedTime).toBe('2 min');
+    expect(fast?.daysNeeded).toBe(1);
+
+    expect(computeFinishEstimate({ remainingUnits: 10, minutesPerUnit: Number.NaN, unitsPerDay: 2, now })).toBeNull();
+    expect(computeFinishEstimate({ remainingUnits: 10, minutesPerUnit: 0, unitsPerDay: 2, now })).toBeNull();
+    expect(computeFinishEstimate({ remainingUnits: 10, minutesPerUnit: 24, unitsPerDay: 0, now })).toBeNull();
+
+    // Calendar-day addition does not drift across DST spring-forward near midnight.
+    const nextDay = computeFinishEstimate({ remainingUnits: 4, minutesPerUnit: 24, unitsPerDay: 2, now });
+    const expectedLabel = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(2026, 2, 8));
+    expect(nextDay?.finishDateLabel).toBe(expectedLabel);
+
+    expect(formatDurationCompact(1495)).toBe('25h');
+    expect(formatDurationCompact(26400)).toBe('440h');
+  });
+
+  it('ignores bulk-marked watched bursts and deduplicates legacy episode keys', () => {
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const bulkWatched: Library['watched'] = {};
+    for (let ep = 1; ep <= 24; ep++) {
+      bulkWatched[`tv-9/cinesrc-s1e${ep}`] = {
+        item: { key: 'tv-9', id: 9, type: 'tv', title: 'Imported Show' },
+        updated: now - 1_000,
+      };
+    }
+    const importOnlyLib: Library = { ...baseLibrary, watched: bulkWatched, history: {} };
+    expect(estimateSeriesWatchPace(importOnlyLib, 'tv-9', now)).toBeNull();
+
+    const mixedLib: Library = {
+      ...baseLibrary,
+      watched: {
+        ...bulkWatched,
+        'tv-3/s1e1': { item: { key: 'tv-3', id: 3, type: 'tv', title: 'Frieren' }, updated: now - 2 * 86_400_000 },
+        'tv-3/cinesrc-s1e1': { item: { key: 'tv-3', id: 3, type: 'tv', title: 'Frieren' }, updated: now - 2 * 86_400_000 + 100 },
+        'tv-3/cinesrc-s1e2': { item: { key: 'tv-3', id: 3, type: 'tv', title: 'Frieren' }, updated: now - 1 * 86_400_000 },
+        'tv-3/cinesrc-s1e3': { item: { key: 'tv-3', id: 3, type: 'tv', title: 'Frieren' }, updated: now + 86_400_000 },
+      },
+      history: {},
+    };
+    const pace = estimateSeriesWatchPace(mixedLib, 'tv-3', now);
+    expect(pace).toEqual({ epsPerDay: 1, source: 'series' });
+  });
+
+  it('excludes unaired episodes, tracks active rewatches, and respects skip-filler', () => {
+    const ongoingDetails: Details = {
+      id: 3,
+      name: 'Seasonal Anime',
+      status: 'Returning Series',
+      seasons: [{ season_number: 1, name: 'Season 1', episode_count: 12 }],
+      last_episode_to_air: { season_number: 1, episode_number: 4, name: 'Ep 4', air_date: '2026-12-01' },
+      next_episode_to_air: { season_number: 1, episode_number: 5, name: 'Ep 5', air_date: '2026-12-08' },
+    };
+    expect(resolveAiredEpisodeCount(ongoingDetails, 12)).toEqual({ airedEpisodes: 4, hasUnairedEpisodes: true });
+    expect(resolveAiredEpisodeCount({ id: 4, status: 'In Production', seasons: [{ season_number: 1, name: 'S1', episode_count: 8 }] }, 8))
+      .toEqual({ airedEpisodes: 0, hasUnairedEpisodes: true });
+
+    const item: Title = { key: 'tv-3', id: 3, type: 'tv', title: 'Frieren', genreIds: [16], originalLanguage: 'ja', totalEpisodes: 12 };
+    const fillerGuide = {
+      status: 'available' as const,
+      episodes: { s1e1: false, s1e2: true, s1e3: true, s1e4: false, s1e5: true },
+      total: 12,
+      classified: 5,
+      fillerCount: 3,
+      source: { name: 'Guide', url: 'https://example.test' },
+    };
+    const libWithOneWatched: Library = {
+      ...baseLibrary,
+      watched: {
+        'tv-3/cinesrc-s1e1': { item, updated: Date.now() - 86_400_000 },
+      },
+    };
+    const { rerender } = render(
+      <SeriesPacingEstimator
+        item={item}
+        details={ongoingDetails}
+        watchedCount={1}
+        totalEpisodes={12}
+        library={libWithOneWatched}
+        fillerGuide={fillerGuide}
+        skipFiller
+      />,
+    );
+    // 4 aired - 1 watched (s1e1) - 2 unwatched aired filler (s1e2, s1e3; s1e5 is unaired) = 1 episode left
+    expect(screen.getByText(/1 episode left/i)).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 2, name: 'Finish today' })).toBeTruthy();
+
+    // Completed series without active rewatch hides estimator; starting a rewatch brings it back
+    const completedLib: Library = {
+      ...baseLibrary,
+      saved: { ...baseLibrary.saved, 'tv-3': { ...baseLibrary.saved['tv-3'], watchStatus: 'completed' } },
+    };
+    rerender(<SeriesPacingEstimator item={item} details={{ id: 3, status: 'Ended' }} watchedCount={12} totalEpisodes={12} library={completedLib} />);
+    expect(screen.queryByRole('region', { name: 'Time to finish estimator' })).toBeNull();
+
+    const rewatchLib: Library = {
+      ...completedLib,
+      rewatches: {
+        'tv-3': {
+          itemKey: 'tv-3',
+          title: 'Frieren',
+          count: 0,
+          history: [],
+          activeRun: { runNumber: 2, startedAt: Date.now(), episodes: ['tv-3/cinesrc-s1e1', 'tv-3/cinesrc-s1e2'] },
+          updated: Date.now(),
+        },
+      },
+    };
+    rerender(<SeriesPacingEstimator item={item} details={{ id: 3, status: 'Ended' }} watchedCount={12} totalEpisodes={12} library={rewatchLib} />);
+    expect(screen.getByText(/10 episodes left/i)).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 2, name: /Rewatch #2/i })).toBeTruthy();
+  });
+
+  it('auto-adopts personal pace after async library hydration and persists user overrides', async () => {
+    const now = Date.now();
+    const item: Title = { key: 'tv-3', id: 3, type: 'tv', title: 'Frieren', duration: 24, totalEpisodes: 20 };
+    const emptyLib: Library = { saved: {}, watched: {}, ratings: {}, progress: {}, preferences: {}, reading: {}, history: {}, notifications: {} };
+    const { rerender } = render(<SeriesPacingEstimator item={item} details={{ id: 3 }} watchedCount={0} totalEpisodes={20} library={emptyLib} />);
+    expect(screen.getByRole('combobox', { name: 'Daily pace' }).textContent).toContain('2 episodes a day');
+
+    const hydratedLib: Library = {
+      ...emptyLib,
+      watched: {
+        'tv-3/cinesrc-s1e1': { item, updated: now - 2 * 86_400_000 },
+        'tv-3/cinesrc-s1e2': { item, updated: now - 1.5 * 86_400_000 },
+        'tv-3/cinesrc-s1e3': { item, updated: now - 1 * 86_400_000 },
+        'tv-3/cinesrc-s1e4': { item, updated: now - 0.5 * 86_400_000 },
+        'tv-3/cinesrc-s1e5': { item, updated: now - 60_000 },
+        'tv-3/cinesrc-s1e6': { item, updated: now - 30_000 },
+      },
+    };
+    rerender(<SeriesPacingEstimator item={item} details={{ id: 3 }} watchedCount={6} totalEpisodes={20} library={hydratedLib} />);
+    expect(screen.getByRole('combobox', { name: 'Daily pace' }).textContent).toContain('Your usual pace · 3/day');
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Daily pace' }));
+    const oneEp = await screen.findByRole('option', { name: '1 episode a day' });
+    fireEvent.pointerDown(oneEp); fireEvent.mouseUp(oneEp); fireEvent.click(oneEp);
+    cleanup();
+
+    render(<SeriesPacingEstimator item={item} details={{ id: 3 }} watchedCount={6} totalEpisodes={20} library={hydratedLib} />);
+    expect(screen.getByRole('combobox', { name: 'Daily pace' }).textContent).toContain('1 episode a day');
+  });
+
+  it('computes manga remaining chapters from grouped chapters with extras, gaps, and page-1 handling', () => {
+    const comic: Comic = { key: 'comic-c9', id: 'c9', type: 'comic', title: 'Extras Manga', format: 'manga', chapterCount: '40' };
+    const groupedWithExtras = [
+      [{ id: 'ch-1', number: '1' }],
+      [{ id: 'ch-1.5', number: '1.5' }],
+      [{ id: 'ch-2', number: '2' }],
+      [{ id: 'ch-50', number: '50' }],
+    ];
+    // Opening page 1 of chapter 1 does not prematurely deduct chapter 1
+    expect(computeRemainingChapters({
+      item: comic,
+      totalChapters: 4,
+      groupedChapters: groupedWithExtras,
+      recent: { item: comic, chapter: 'ch-1', label: 'Chapter 1', page: 1, language: 'en', listPage: 1, updated: 1, chapterNumber: 1 },
+    })).toBe(4);
+    // Past page 1 of chapter 1.5 leaves 2 chapters (ch-2 and ch-50), unaffected by scanlation gap to ch-50
+    expect(computeRemainingChapters({
+      item: comic,
+      totalChapters: 4,
+      groupedChapters: groupedWithExtras,
+      recent: { item: comic, chapter: 'ch-1.5', label: 'Chapter 1.5', page: 8, language: 'en', listPage: 1, updated: 1, chapterNumber: 1.5 },
+    })).toBe(2);
+    // Finishing the final chapter leaves 0 even though chapterNumber (50) !== groups.length (4)
+    expect(computeRemainingChapters({
+      item: comic,
+      totalChapters: 4,
+      groupedChapters: groupedWithExtras,
+      recent: { item: comic, chapter: 'ch-50', label: 'Chapter 50', page: 18, language: 'en', listPage: 1, updated: 1, chapterNumber: 50 },
+    })).toBe(0);
+    // Falls back to item.chapterCount when totalChapters and lastChapter are absent
+    expect(computeRemainingChapters({ item: comic, totalChapters: null })).toBe(40);
+
+    // Rejects unreliable 3-page partial reading sample and uses format-matched fallback
+    const speedLib: Library = {
+      ...baseLibrary,
+      reading: {
+        ...baseLibrary.reading,
+        'comic-c9': {
+          item: comic,
+          chapter: 'ch-1',
+          label: 'Chapter 1',
+          page: 3,
+          language: 'en',
+          listPage: 1,
+          updated: Date.now(),
+          readSeconds: 60,
+          chaptersRead: 1,
+          pagesRead: 3,
+          chapterNumber: 1,
+        },
+        'comic-manga-other': {
+          item: { key: 'comic-manga-other', id: 'm2', type: 'comic', title: 'Other Manga', format: 'manga' },
+          chapter: 'ch-4',
+          label: 'Chapter 4',
+          page: 20,
+          language: 'en',
+          listPage: 1,
+          updated: Date.now(),
+          readSeconds: 1200,
+          chaptersRead: 4,
+          pagesRead: 80,
+          chapterNumber: 4,
+        },
+      },
+    };
+    expect(estimateReadingMinutesPerChapter(speedLib, 'comic-c9', 'manga')).toEqual({
+      minutesPerChapter: 5,
+      measured: true,
+      source: 'overall',
+    });
+
+    // Hides during preview loading
+    render(<MangaPacingEstimator item={comic} totalChapters={4} groupedChapters={groupedWithExtras} library={speedLib} isPreview />);
+    expect(screen.queryByRole('region', { name: 'Reading time estimator' })).toBeNull();
   });
 });
 

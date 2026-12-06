@@ -1,4 +1,4 @@
-import { discoverParams, isAnime } from '@afterframe/shared/discover';
+import { discoverParams, isAnimeTitle } from '@afterframe/shared/discover';
 import { regularSeriesCounts } from '@afterframe/shared/library';
 import { animeVirtualSeasonPlan, enrichAnimeDetails, enrichAnimeSeason, sliceVirtualSeason } from './anime.mjs';
 import { catalogAnimeRating } from './mal.mjs';
@@ -69,9 +69,6 @@ async function runWorkerQueue(items, concurrency, task) {
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, runNext));
 }
 
-function isAnimeTitle(meta) {
-  return Boolean(meta && isAnime(meta.original_language, meta.genres?.map(genre => genre.id)));
-}
 
 async function fetchSeasonRatings(id, entry) {
   try {
@@ -214,7 +211,7 @@ export async function discover(type, page, filters, collection) {
   const params = { language: 'en-US', page, include_adult: 'false', ...discoverParams(type, filters, collection) };
   const data = await cacheMetadata(`discover:${type}:${JSON.stringify(params)}`, 30 * 60000, () => tmdb(`/discover/${type}`, params));
   let results = data.results
-    .filter(item => !item.adult && (filters.category === 'Anime' || !isAnime(item.original_language, item.genre_ids)))
+    .filter(item => !item.adult && (filters.category === 'Anime' || !isAnimeTitle(item)))
     .map(item => ({ ...item, media_type: type }));
   let ratingCoverage;
   if (filters.imdb) {

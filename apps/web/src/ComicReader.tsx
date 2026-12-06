@@ -429,6 +429,21 @@ function isFinalChapterFinished(options: {
   return false;
 }
 
+const creditedChaptersByComic = new Map<string, Set<string>>();
+
+function getCreditedChapters(comicKey: string): Set<string> {
+  let set = creditedChaptersByComic.get(comicKey);
+  if (!set) {
+    if (creditedChaptersByComic.size >= 100) {
+      const oldest = creditedChaptersByComic.keys().next().value;
+      if (oldest) creditedChaptersByComic.delete(oldest);
+    }
+    set = new Set<string>();
+    creditedChaptersByComic.set(comicKey, set);
+  }
+  return set;
+}
+
 function useSaveReadingPosition(options: {
   controls: LibraryControls;
   loaded: Set<number>;
@@ -445,11 +460,50 @@ function useSaveReadingPosition(options: {
   const { controls, loaded, page, totalPages, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved } = options;
   const lastAttempt = useRef<{ accountId: number | null; page: number; retry: number; completed: boolean } | undefined>(undefined);
   const lastTickRef = useRef<number>(Date.now());
-  const countedChapterRef = useRef<string>(recent?.chapter ?? '');
   const countedPagesRef = useRef<Set<string>>(new Set());
+  const lastSavedEntryRef = useRef<LibraryControls['library']['reading'][string] | null>(null);
+  const controlsRef = useRef(controls);
+  controlsRef.current = controls;
+
+  const chapterThreshold = totalPages <= 1 ? 1 : Math.max(2, Math.ceil(totalPages * 0.5));
+  const initialChapterCreditedRef = useRef(false);
 
   useEffect(() => {
     lastTickRef.current = Date.now();
+    lastSavedEntryRef.current = null;
+    initialChapterCreditedRef.current = false;
+  }, [chapter.id]);
+
+  useEffect(() => {
+    if (initialChapterCreditedRef.current || !controls.ready) return;
+    initialChapterCreditedRef.current = true;
+    if (recent?.chapter === chapter.id && recent.page >= chapterThreshold && (recent.chaptersRead ?? 0) > 0) {
+      getCreditedChapters(item.key).add(chapter.id);
+    }
+  }, [controls.ready, recent, chapter.id, chapterThreshold, item.key]);
+
+  useEffect(() => {
+    const flushRemainingTime = () => {
+      const savedEntry = lastSavedEntryRef.current;
+      const lib = controlsRef.current;
+      if (!savedEntry || !lib.ready || lib.replaying || document.hidden) return;
+      const now = Date.now();
+      const deltaSeconds = Math.max(0, Math.min(90, Math.round((now - lastTickRef.current) / 1000)));
+      if (deltaSeconds < 3) return;
+      lastTickRef.current = now;
+      const updatedEntry = {
+        ...savedEntry,
+        updated: now,
+        readSeconds: (savedEntry.readSeconds ?? 0) + deltaSeconds,
+      };
+      lastSavedEntryRef.current = updatedEntry;
+      void lib.recordReading(updatedEntry);
+    };
+    window.addEventListener('pagehide', flushRemainingTime);
+    return () => {
+      window.removeEventListener('pagehide', flushRemainingTime);
+      flushRemainingTime();
+    };
   }, [chapter.id]);
 
   useEffect(() => {
@@ -476,10 +530,11 @@ function useSaveReadingPosition(options: {
     const isNewPage = !countedPagesRef.current.has(pageToken);
     if (isNewPage) countedPagesRef.current.add(pageToken);
 
-    const switchedChapter = Boolean(recent?.chapter && recent.chapter !== chapter.id);
+    const credited = getCreditedChapters(item.key);
+    const reachedMeaningfulProgress = page >= chapterThreshold || completedFinalChapter;
     let chapterIncrement = 0;
-    if (countedChapterRef.current !== chapter.id && (switchedChapter || !recent?.chaptersRead)) {
-      countedChapterRef.current = chapter.id;
+    if (reachedMeaningfulProgress && !credited.has(chapter.id)) {
+      credited.add(chapter.id);
       chapterIncrement = 1;
     }
 
@@ -487,7 +542,7 @@ function useSaveReadingPosition(options: {
     const basePages = recent?.pagesRead ?? 0;
     const baseChapters = recent?.chaptersRead ?? 0;
     const { key, id, title, year, type, format, poster } = item;
-    void controls.recordReading({
+    const nextEntry = {
       item: { key, id, title, year, type, format, poster },
       chapter: chapter.id,
       label: chapter.label,
@@ -497,10 +552,12 @@ function useSaveReadingPosition(options: {
       updated: now,
       readSeconds: baseSeconds + deltaSeconds,
       pagesRead: basePages + (isNewPage ? 1 : 0),
-      chaptersRead: Math.max(1, baseChapters + chapterIncrement),
+      chaptersRead: baseChapters + chapterIncrement,
       ...(chapterNumber !== undefined ? { chapterNumber } : {}),
-    }, { completedFinalChapter });
-  }, [controls, loaded, page, totalPages, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved]);
+    };
+    lastSavedEntryRef.current = nextEntry;
+    void controls.recordReading(nextEntry, { completedFinalChapter });
+  }, [controls, loaded, page, totalPages, chapterThreshold, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved]);
 }
 
 function ReaderTapZones({

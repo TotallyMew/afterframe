@@ -1,4 +1,4 @@
-import { isAnime, matchesVideoCategory } from '@afterframe/shared/discover';
+import { isAnimeTitle, matchesVideoCategory } from '@afterframe/shared/discover';
 import { hasUnwatchedRelease, isSpecialEpisodeKey, regularSeriesCounts } from '@afterframe/shared/library';
 import { withGuestLibraryLock, writeGuestRecords } from '@afterframe/shared/guest-storage';
 import { watchedSeconds, type preferenceDefaults } from '@afterframe/shared/playback';
@@ -389,7 +389,7 @@ function computeHistoryWatchTotals(history: Library['history'], mediaType: Libra
 }
 
 function estimatedEpisodeSeconds(item: Title | undefined): number {
-  return (isAnime(item?.originalLanguage, item?.genreIds) ? 24 : 42) * 60;
+  return (isAnimeTitle(item) ? 24 : 42) * 60;
 }
 
 function computeWatchedTotals(watched: Library['watched'], mediaType: LibraryMediaFilter, coveredMediaKeys: Set<string>) {
@@ -1482,15 +1482,29 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     return change(item.key, async (account, send) => {
       const mediaKeys = await resolveSeriesMediaKeys(item, details, archiveEpisodeKeys);
       if (!mediaKeys.length) throw new Error('No aired episodes are available to mark watched.');
-      const positions = mediaKeys.filter(key => sessionRef.current.library.progress[key]).length;
-      const epWord = mediaKeys.length === 1 ? 'episode' : 'episodes';
-      const posWord = positions === 1 ? 'position' : 'positions';
-      const ok = await confirmAction({
-        title: `Complete “${item.title}”?`,
-        message: `Mark ${mediaKeys.length} aired ${epWord} of “${item.title}” as watched and clear ${positions} saved playback ${posWord}?`,
-        confirmLabel: 'Mark completed',
-      });
-      if (!ok) return library => library;
+      const currentLibrary = sessionRef.current.library;
+      const isAlreadyWatched = (key: string) => Boolean(currentLibrary.watched[key] || currentLibrary.watched[key.replace('/cinesrc-', '/')]);
+      const unwatchedKeys = mediaKeys.filter(key => !isAlreadyWatched(key));
+      const positions = mediaKeys.filter(key => currentLibrary.progress[key]).length;
+      if (unwatchedKeys.length > 0 || positions > 0) {
+        const epWord = unwatchedKeys.length === 1 ? 'episode' : 'episodes';
+        const posWord = positions === 1 ? 'position' : 'positions';
+        let message: string;
+        if (unwatchedKeys.length > 0 && positions > 0) {
+          message = `Mark ${unwatchedKeys.length} aired ${epWord} of “${item.title}” as watched and clear ${positions} saved playback ${posWord}?`;
+        } else if (unwatchedKeys.length > 0) {
+          message = `Mark ${unwatchedKeys.length} aired ${epWord} of “${item.title}” as watched?`;
+        } else {
+          message = `All aired episodes of “${item.title}” are already watched. Clear ${positions} saved playback ${posWord} and mark it completed?`;
+        }
+        const ok = await confirmAction({
+          title: `Complete “${item.title}”?`,
+          message,
+          confirmLabel: 'Mark completed',
+        });
+        if (!ok) return library => library;
+      }
+      const keysToUpdate = mediaKeys.filter(key => !isAlreadyWatched(key) || Boolean(currentLibrary.progress[key]));
       const now = Date.now();
       const result = account
         ? await send({
@@ -1501,7 +1515,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
             at: now,
             value: {
               item: { key: item.key, type: item.type, totalEpisodes: item.totalEpisodes },
-              episodes: mediaKeys.map(key => key.slice(item.key.length + 1)),
+              episodes: keysToUpdate.map(key => key.slice(item.key.length + 1)),
             },
           })
         : {
@@ -1510,7 +1524,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
           };
       if (!('saved' in result) || !result.saved || !result.updated) throw new Error('The series could not be marked complete.');
       const { saved: completed, updated } = result;
-      const update = (library: Library) => applyCompletedSeries(library, item, completed, updated, mediaKeys);
+      const update = (library: Library) => applyCompletedSeries(library, item, completed, updated, keysToUpdate);
       if (account) return update;
       await guestChange(library => {
         if (!library.saved[item.key]) throw new Error('Save the series before completing it.');

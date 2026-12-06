@@ -1,7 +1,7 @@
 import { AfSelect, ModalPortalContext } from '../UiControls';
 import { ModalToastHost } from '../Toast';
 import { Dialog } from '@base-ui/react/dialog';
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnimeTitle } from '@afterframe/shared/discover';
 import { preferenceDefaults, type PlaybackPosition, type SkipSegment } from '@afterframe/shared/playback';
 import type { SubtitleCue, SubtitleTrack } from '@afterframe/shared/subtitles';
 import { memo, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
@@ -12,7 +12,7 @@ import { PlayerGlyph } from './PlayerGlyph';
 import { PlayerPortal, PlayerScrollArea } from './PlayerViewport';
 import { formatClock } from './route';
 import { SubtitleMenu, type CaptionStyle } from './SubtitleMenu';
-import { qualityOptions, speedOptions, type ActiveMedia, type EmnexAvailableTypes, type EmnexServerOption, type VideoWithAudioTracks } from './types';
+import { qualityOptions, segmentNames, speedOptions, type ActiveMedia, type EmnexAvailableTypes, type EmnexServerOption, type VideoWithAudioTracks } from './types';
 
 interface PlayerControlsProps {
   media: ActiveMedia;
@@ -86,6 +86,9 @@ interface PlayerControlsProps {
   onToggleEpisodes?: () => void;
   onToggleFullscreen: () => void;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
+  partyLocked?: boolean;
+  partyHostName?: string;
+  onPartyResync?: () => void;
 }
 
 function playButtonMeta(ended: boolean, paused?: boolean) {
@@ -216,6 +219,7 @@ function PlayerSettingsBody({
   hlsLevels,
   hlsLevel,
   speed,
+  partyLocked,
   quality,
   controls,
   nativeAudioTracks,
@@ -236,6 +240,7 @@ function PlayerSettingsBody({
   hlsLevels?: { index: number; label: string }[];
   hlsLevel?: number;
   speed: number;
+  partyLocked?: boolean;
   quality: string;
   controls: LibraryControls;
   nativeAudioTracks: { index: number; label: string; language: string; enabled: boolean }[];
@@ -256,7 +261,7 @@ function PlayerSettingsBody({
     <div>
       <p className="af-meta">Speed</p>
       <div className="af-player-choice-group">
-        {speedOptions.map(val => <button key={val} type="button" aria-pressed={speed === val} onClick={() => onSpeedChange(val)}>{`${val}×`}</button>)}
+        {speedOptions.map(val => <button key={val} type="button" aria-pressed={speed === val} disabled={partyLocked} title={partyLocked ? 'Host-only controls' : undefined} onClick={() => onSpeedChange(val)}>{`${val}×`}</button>)}
       </div>
     </div>
     {isEmnex && <EmnexSettingsSection
@@ -285,7 +290,7 @@ function PlayerSettingsBody({
           onClick={() => void controls.setPreference('recap', !skipRecap, 'Automatically skip recaps')}>Recap</button>
         <button type="button" aria-pressed={skipCredits} disabled={!controls.ready}
           onClick={() => void controls.setPreference('credits', !skipCredits, 'Automatically skip credits')}>Credits</button>
-        {isAnime(media.item.originalLanguage, media.item.genreIds) && <button type="button" aria-pressed={prefs.skipFiller === true} disabled={!controls.ready}
+        {isAnimeTitle(media.item) && <button type="button" aria-pressed={prefs.skipFiller === true} disabled={!controls.ready}
           title="Skip confirmed filler when advancing to the next episode"
           onClick={() => void controls.setPreference('skipFiller', !prefs.skipFiller, 'Automatically skip filler episodes')}>Filler</button>}
       </div>
@@ -302,19 +307,26 @@ function PlayerSettingsBody({
 
 function TimelineMarkers({
   duration,
+  displayTime,
   segments,
   markersRef,
 }: Readonly<{
   duration: number;
+  displayTime: number;
   segments: SkipSegment[];
   markersRef: RefObject<HTMLDivElement | null>;
 }>) {
-  const visible = duration > 0 ? segments.filter(s => s.end <= duration) : [];
+  const visible = duration > 0 ? segments.filter(s => s.start >= 0 && s.start < duration && s.end > s.start && s.end <= duration) : [];
   return (
     <div ref={markersRef} className="af-player-markers" aria-hidden="true">
       {visible.map(s => (
         <span key={`${s.kind}-${s.start}`} className="af-player-marker" data-kind={s.kind}
-          style={{ left: `${(s.start / duration) * 100}%`, width: `${((s.end - s.start) / duration) * 100}%` }} />
+          data-active={displayTime >= s.start && displayTime < s.end || undefined}
+          data-wide={(s.end - s.start) / duration >= .025 || undefined}
+          title={`${segmentNames[s.kind]} · ${formatClock(s.start)}–${formatClock(s.end)}`}
+          style={{ left: `${(s.start / duration) * 100}%`, width: `${((s.end - s.start) / duration) * 100}%` }}>
+          <span className="af-player-marker-label">{segmentNames[s.kind]}</span>
+        </span>
       ))}
     </div>
   );
@@ -328,6 +340,7 @@ function PlayerTimeline({
   segments,
   seekPreview,
   useNativeVideo,
+  partyLocked,
   markersRef,
   onScrubStart,
   onRevealControls,
@@ -342,6 +355,7 @@ function PlayerTimeline({
   segments: SkipSegment[];
   seekPreview: { time: number; offset: number; segment?: string } | null;
   useNativeVideo: boolean;
+  partyLocked?: boolean;
   markersRef: RefObject<HTMLDivElement | null>;
   onScrubStart: () => void;
   onRevealControls: () => void;
@@ -353,9 +367,10 @@ function PlayerTimeline({
   const seekHoverRafRef = useRef(0);
   const seekHoverClientXRef = useRef(0);
   const bufferNotice = useNativeVideo ? undefined : 'This video source does not report buffered ranges';
+  const currentSegment = segments.find(segment => displayTime >= segment.start && displayTime < segment.end);
   const valueText = position.duration > 0
-    ? `${formatClock(displayTime)} of ${formatClock(position.duration)}`
-    : formatClock(displayTime);
+    ? `${formatClock(displayTime)} of ${formatClock(position.duration)}${currentSegment ? ` · ${segmentNames[currentSegment.kind]}` : ''}`
+    : 'Video is loading';
   const seekStyle = { '--played': playedPct, '--buffered-track': bufferedCss || 'none' } as CSSProperties;
 
   const handleSeekKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -381,14 +396,18 @@ function PlayerTimeline({
     onSeekPreviewClear();
   };
 
-  return <div className="af-player-timeline">
-    <TimelineMarkers duration={position.duration} segments={segments} markersRef={markersRef} />
+  return <div className="af-player-timeline" style={seekStyle} data-ready={position.duration > 0 || undefined}>
+    <div className="af-player-track" aria-hidden="true">
+      <span className="af-player-buffered-track" />
+      <span className="af-player-played-track" />
+    </div>
+    <TimelineMarkers duration={position.duration} displayTime={displayTime} segments={segments} markersRef={markersRef} />
     {seekPreview && <output
       className="af-player-seek-preview"
       aria-hidden="true"
       style={{ '--preview-position': `${seekPreview.offset}px` } as CSSProperties}
     >
-      <span>{formatClock(seekPreview.time)}</span>
+      <span className="af-tabular">{formatClock(seekPreview.time)}</span>
       {seekPreview.segment && <span className="af-player-preview-segment">{seekPreview.segment}</span>}
     </output>}
     {bufferNotice && <span id={bufferNoticeId} className="sr-only">{bufferNotice}</span>}
@@ -399,13 +418,17 @@ function PlayerTimeline({
       max={position.duration || 1}
       step={5}
       value={displayTime}
-      disabled={position.duration <= 0}
-      aria-label="Seek"
-      title={bufferNotice}
+      disabled={position.duration <= 0 || partyLocked}
+      aria-label={partyLocked ? 'Seek (Host-only controls)' : 'Seek'}
+      title={partyLocked ? 'Only the host can control playback' : bufferNotice}
       aria-describedby={bufferNotice ? bufferNoticeId : undefined}
       aria-valuetext={valueText}
-      style={seekStyle}
-      onPointerDown={() => { onScrubStart(); onRevealControls(); }}
+      onPointerDown={event => {
+        if (event.button !== 0) return;
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        onScrubStart();
+        onRevealControls();
+      }}
       onChange={event => onSeekChange(Number(event.currentTarget.value))}
       onKeyDown={handleSeekKeyDown}
       onPointerMove={handlePointerMove}
@@ -658,6 +681,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
     onEnableNativeSubtitles, onSelectSubLang, onChooseSubTrack, onChangeCaptionStyle, onSpeedChange,
     onQualityChange, onEmnexAudioChange, onEmnexServerChange, onHlsLevelChange, onOpenSettings,
     onOpenProviderSources, onTogglePip, onToggleTheatre, onToggleEpisodes, onToggleFullscreen, onNavigateEpisode,
+    partyLocked, partyHostName, onPartyResync,
   } = props;
 
   const [settingsSheetOpen, setSettingsSheetOpen] = useState(false);
@@ -690,6 +714,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
       segments={segments}
       seekPreview={seekPreview}
       useNativeVideo={useNativeVideo}
+      partyLocked={partyLocked}
       markersRef={markersRef}
       onScrubStart={onScrubStart}
       onRevealControls={onRevealControls}
@@ -700,22 +725,32 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
 
     <div className="af-player-transport">
       <div className="af-player-playback">
-        {adjacent.previous && <button type="button" className="af-player-btn af-desktop-transport" aria-label="Previous episode" title="Previous episode (Shift+P)" onClick={() => onNavigateEpisode(adjacent.previous!)}><PlayerGlyph name="prev" /></button>}
+        {adjacent.previous && <button type="button" className="af-player-btn af-desktop-transport" aria-label="Previous episode" title={partyLocked ? 'Host-only controls' : 'Previous episode (Shift+P)'} disabled={partyLocked} onClick={() => onNavigateEpisode(adjacent.previous!)}><PlayerGlyph name="prev" /></button>}
         <button type="button" className="af-player-btn af-player-play-btn af-desktop-transport"
           aria-label={playMeta.label}
-          title={playMeta.title}
+          title={partyLocked ? 'Host-only controls' : playMeta.title}
+          disabled={partyLocked}
           onClick={() => onSendCommand(ended || position.paused ? 'play' : 'pause')}>
           {playMeta.icon}
         </button>
-        {adjacent.next && <button type="button" className="af-player-btn af-desktop-transport" aria-label="Next episode" title="Next episode (Shift+N)" onClick={() => onNavigateEpisode(adjacent.next!)}><PlayerGlyph name="next" /></button>}
+        {adjacent.next && <button type="button" className="af-player-btn af-desktop-transport" aria-label="Next episode" title={partyLocked ? 'Host-only controls' : 'Next episode (Shift+N)'} disabled={partyLocked} onClick={() => onNavigateEpisode(adjacent.next!)}><PlayerGlyph name="next" /></button>}
       </div>
 
       <div className="af-player-jump af-desktop-transport">
-        <button type="button" className="af-player-btn" aria-label="Back 10 seconds" title="Back 10 seconds (← / J)" disabled={noDuration}
+        <button type="button" className="af-player-btn" aria-label="Back 10 seconds" title={partyLocked ? 'Host-only controls' : 'Back 10 seconds (← / J)'} disabled={noDuration || partyLocked}
           onClick={() => onJumpPlayback(-10)}><PlayerGlyph name="back10" /></button>
-        <button type="button" className="af-player-btn" aria-label="Forward 10 seconds" title="Forward 10 seconds (→ / L)" disabled={noDuration}
+        <button type="button" className="af-player-btn" aria-label="Forward 10 seconds" title={partyLocked ? 'Host-only controls' : 'Forward 10 seconds (→ / L)'} disabled={noDuration || partyLocked}
           onClick={() => onJumpPlayback(10)}><PlayerGlyph name="fwd10" /></button>
       </div>
+
+      {partyLocked && (
+        <span className="af-party-lock-pill">
+          <span>{`Host-only · ${partyHostName || 'Host'}`}</span>
+          {onPartyResync && (
+            <button type="button" className="af-text-link" onClick={onPartyResync}>Resync</button>
+          )}
+        </span>
+      )}
 
       <span className="af-player-time" aria-hidden="true">
         <span className="af-player-elapsed">{formatClock(displayTime)}</span>
@@ -776,6 +811,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
             hlsLevels={hlsLevels}
             hlsLevel={hlsLevel}
             speed={speed}
+            partyLocked={partyLocked}
             quality={quality}
             controls={controls}
             nativeAudioTracks={nativeAudioTracks}

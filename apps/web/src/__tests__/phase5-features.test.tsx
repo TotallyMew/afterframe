@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AmbientScreensaver, describeFocusedElement, findSpatialTarget, pickScreensaverSlides, readCouchMode, writeCouchMode } from '../CouchMode';
 import type { Library, LibraryControls } from '../library';
 import { effectivePlaybackTime, WatchPartyButton } from '../player/WatchParty';
+import { PlayerControls } from '../player/PlayerControls';
+import { readCaptionStyle } from '../player/SubtitleMenu';
+import { handleCoreShortcutKey, handleSingleKeyShortcut, type KeyboardShortcutContext } from '../player/stageShortcuts';
 import { RemoteCompanionPage } from '../RemoteCompanion';
 import { ToastProvider } from '../Toast';
 import { WatchPartyPage } from '../WatchPartyPage';
@@ -193,7 +196,7 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
       messages: [],
     };
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ code: 'ROOM23', memberId: 'h1', room }), {
+      new Response(JSON.stringify({ code: 'ROOM23', memberId: 'h1', memberToken: 'tok-h1', room }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       }),
@@ -207,6 +210,142 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
     expect(await screen.findByText('Ready when you are')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Browse Afterframe' })).toBeTruthy();
     expect(screen.getByText('Lobby chat')).toBeTruthy();
+  });
+
+  it('hard-locks guest transport controls and shortcuts in Watch Party Host-only mode while keeping local audio/view controls active', () => {
+    const onSendCommand = vi.fn();
+    const onJumpPlayback = vi.fn();
+    const onPartyResync = vi.fn();
+    const onUpdateAudio = vi.fn();
+    const onToggleFullscreen = vi.fn();
+    const ref = { current: null };
+
+    render(
+      <ToastProvider>
+        <PlayerControls
+          media={{
+            item: { key: 'movie-1', id: 1, type: 'movie', title: 'Dune' },
+            embed: false,
+            progressKey: 'movie-1',
+          }}
+          useNativeVideo={true}
+          controls={makeControls()}
+          position={{ currentTime: 60, duration: 600, paused: true }}
+          displayTime={60}
+          playedPct="10%"
+          bufferedCss=""
+          segments={[]}
+          seekPreview={null}
+          ended={false}
+          volume={1}
+          muted={false}
+          volumePct="100%"
+          lastVolume={1}
+          speed={1}
+          quality=""
+          isFullscreen={false}
+          adjacent={{ previous: { season: 1, number: 1, title: 'Ep 1' }, next: { season: 1, number: 3, title: 'Ep 3' }, ready: true }}
+          nativeAudioTracks={[]}
+          activeCues={null}
+          nativeCaptionsOn={false}
+          subTracks={null}
+          subLang=""
+          subStatus=""
+          rememberSubtitles={true}
+          captionStyle={readCaptionStyle()}
+          controlsBarRef={ref}
+          markersRef={ref}
+          audioMenuRef={ref}
+          subtitleMenuRef={ref}
+          settingsMenuRef={ref}
+          videoRef={ref}
+          onRevealControls={() => {}}
+          onScrubStart={() => {}}
+          onSeekChange={() => {}}
+          onSeekHover={() => {}}
+          onSeekPreviewClear={() => {}}
+          onSendCommand={onSendCommand}
+          onJumpPlayback={onJumpPlayback}
+          onUpdateAudio={onUpdateAudio}
+          onCloseOtherMenus={() => {}}
+          onOpenSubtitles={() => {}}
+          onTurnOffSubtitles={() => {}}
+          onEnableNativeSubtitles={() => {}}
+          onSelectSubLang={() => {}}
+          onChooseSubTrack={() => {}}
+          onChangeCaptionStyle={() => {}}
+          onSpeedChange={() => {}}
+          onQualityChange={() => {}}
+          onOpenProviderSources={() => {}}
+          onToggleFullscreen={onToggleFullscreen}
+          onNavigateEpisode={() => {}}
+          partyLocked={true}
+          partyHostName="Alice"
+          onPartyResync={onPartyResync}
+        />
+      </ToastProvider>,
+    );
+
+    expect((screen.getByRole('button', { name: 'Play' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Back 10 seconds' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Forward 10 seconds' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Previous episode' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Next episode' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('slider', { name: /Seek/i }) as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText('Host-only · Alice')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resync' }));
+    expect(onPartyResync).toHaveBeenCalledTimes(1);
+
+    // Local-only controls remain enabled
+    fireEvent.click(screen.getAllByRole('button', { name: 'Mute' })[0]);
+    expect(onUpdateAudio).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
+    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
+
+    // Keyboard shortcuts block playback/seek/episode keys when locked, but allow local M / F
+    const showFeedback = vi.fn();
+    const shortcutCtx: KeyboardShortcutContext = {
+      singleKeyEnabled: true,
+      partyLocked: true,
+      activeSegment: { kind: 'intro', start: 0, end: 90 },
+      activeCues: null,
+      nativeCaptionsOn: false,
+      mediaEmbed: false,
+      hasNativeCaptions: false,
+      preferredSubtitleLang: 'English',
+      positionRef: { current: { currentTime: 60, duration: 600, paused: false } },
+      endedRef: { current: false },
+      mutedRef: { current: false },
+      volumeRef: { current: 1 },
+      lastVolumeRef: { current: 1 },
+      adjacentRef: { current: { next: { season: 1, number: 2, title: 'Ep 2' }, ready: true } },
+      onNavigateEpisodeRef: { current: vi.fn() },
+      subDownloadRef: { current: null },
+      videoRef: { current: null },
+      sendCommand: onSendCommand,
+      jumpPlayback: onJumpPlayback,
+      updateAudio: onUpdateAudio,
+      showFeedback,
+      skipSegment: vi.fn(),
+      toggleFullscreen: onToggleFullscreen,
+      setActiveCues: vi.fn(),
+      setNativeCaptionsOn: vi.fn(),
+      loadEmbedSubtitles: vi.fn(async () => {}),
+    };
+
+    handleCoreShortcutKey(new KeyboardEvent('keydown', { key: ' ' }), ' ', shortcutCtx);
+    handleCoreShortcutKey(new KeyboardEvent('keydown', { key: 'ArrowRight' }), 'arrowright', shortcutCtx);
+    handleSingleKeyShortcut(new KeyboardEvent('keydown', { key: 'l' }), 'l', shortcutCtx);
+    handleSingleKeyShortcut(new KeyboardEvent('keydown', { key: 's' }), 's', shortcutCtx);
+    expect(onSendCommand).not.toHaveBeenCalled();
+    expect(onJumpPlayback).not.toHaveBeenCalled();
+    expect(showFeedback).toHaveBeenCalledWith('Host-only controls');
+
+    handleSingleKeyShortcut(new KeyboardEvent('keydown', { key: 'm' }), 'm', shortcutCtx);
+    handleSingleKeyShortcut(new KeyboardEvent('keydown', { key: 'f' }), 'f', shortcutCtx);
+    expect(onUpdateAudio).toHaveBeenCalledTimes(2);
+    expect(onToggleFullscreen).toHaveBeenCalledTimes(2);
   });
 
   it('selects curated favorites and Plan to Watch titles for the Ambient Screensaver (#59)', () => {

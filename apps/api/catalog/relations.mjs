@@ -1,4 +1,4 @@
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnimeTitle } from '@afterframe/shared/discover';
 import { fetchWithRetry } from '../http-client.mjs';
 import { cacheMetadata } from './metadata.mjs';
 
@@ -153,7 +153,7 @@ export async function titleUniverse(type, id, { tmdb, titleMetadata }) {
       collection = await movieCollection(details.belongs_to_collection.id, tmdb).catch(() => null);
     }
 
-    const anime = isAnime(details?.original_language, details?.genres?.map(g => g.id));
+    const anime = isAnimeTitle(details);
     const titleName = details?.title || details?.name || '';
     let watchOrder = [];
     let mangaHandoff = null;

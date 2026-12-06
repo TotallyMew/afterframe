@@ -98,7 +98,11 @@ export async function resolveMalImportEntries(entries, { resolveEntry = resolveM
   const titles = new Map();
   const sharedTitle = (type, id, season) => {
     const key = `${type}:${id}:${season ?? ''}`;
-    if (!titles.has(key)) titles.set(key, loadTitle(type, id, season));
+    if (!titles.has(key)) {
+      const pending = Promise.resolve().then(() => loadTitle(type, id, season));
+      pending.catch(() => { if (titles.get(key) === pending) titles.delete(key); });
+      titles.set(key, pending);
+    }
     return titles.get(key);
   };
   const results = new Array(entries.length);

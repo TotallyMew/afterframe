@@ -78,6 +78,7 @@
 | --- | --- |
 | `apps/web` | Unified React 19 + Vite + TypeScript frontend (discovery, Library, video player, manga reader, Settings, Base UI dialogs/popovers) + static/proxy web server (`server.mjs`). |
 | `apps/api` | Node.js HTTP API serving catalog proxies, AniBridge anime mappings, AniSkip/TheIntroDB skip timings, MangaDex/chapter aggregation, release notifications, and SQLite/PostgreSQL account storage. |
+| `apps/anime-api` | Optional standalone self-hosted anime scraper service (currently sidelined; active anime playback uses EmnexAnime). |
 | `packages/shared` | Shared design tokens (`theme.css`), playback tracking math, comic display helpers, and discovery utilities shared between `web` and `api`. |
 | `afterframe` | Public icons/artwork and local runtime configuration/data directory (ignored by git). |
 
@@ -147,6 +148,7 @@ Catalog credentials can be configured via **Settings → Integrations** (in loca
 | `TMDB_READ_TOKEN` / `TMDB_API_KEY` | Required for the full Movies & TV catalog ([Get a TMDb key](https://www.themoviedb.org/settings/api)). |
 | `OMDB_API_KEY` | Optional — fallback for IMDb scores missing from the official daily ratings dataset ([Get an OMDb key](https://www.omdbapi.com/apikey.aspx)). |
 | `MAL_CLIENT_ID` | Optional — supplies MyAnimeList scores for mapped anime and manga ([MAL API](https://myanimelist.net/apiconfig)). |
+| `EMNEX_API_KEY` | Optional — enables EmnexAnime HLS playback for mapped anime episodes (falls back to CineSrc/AniFlow if unset). |
 | `DATABASE_URL` | Optional — enables persistent PostgreSQL metadata caching (falls back to in-memory cache). |
 | `AFTERFRAME_ACCOUNTS_DATABASE_URL` | Optional — stores accounts and libraries in PostgreSQL instead of `afterframe/data/accounts.sqlite`. |
 | `AFTERFRAME_ORIGIN` | Public HTTPS origin when running behind a reverse proxy or on Railway. |

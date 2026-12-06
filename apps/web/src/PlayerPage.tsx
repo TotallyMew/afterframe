@@ -1,14 +1,15 @@
 import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnimeTitle } from '@afterframe/shared/discover';
 import { archiveCatalog, type ArchiveEpisode, type ArchiveTitle } from '@afterframe/shared/catalog';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import {
-  episodeKey, episodeLabel, episodePosition, formatDate, imagePath, isAired, navigate, normalizeTitle,
+  episodeKey, episodeLabel, episodePosition, filterEpisodes, formatDate, imagePath, isAired, navigate, normalizeTitle,
   playerHref, previousBrowse, request, timeCode, titleHref, webHref,
   type Details, type Episode, type EpisodePosition, type Season, type Title,
 } from './catalog';
 import { ActionLink, Artwork, Icon, Loading, SaveButton } from './components';
+import { EmptyState } from './EmptyState';
 import { effectiveWatchStatus, getSeason, progressPercent, resumeFor, savedRating, watchStatuses, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
 import { ArchiveEditionView } from './player/ArchiveEditionView';
@@ -23,7 +24,7 @@ import { AfSelect, useMediaQuery } from './UiControls';
 import { useFillerGuide, withFillerEpisodes } from './filler';
 import './player.css';
 
-const playerEpisodeRangeSize = 24;
+const playerEpisodeBatchSize = 24;
 const playerRatingOptions = [
   { value: '0', label: 'Choose 1–10' },
   ...Array.from({ length: 10 }, (_, index) => ({ value: String(index + 1), label: `${index + 1} / 10` })),
@@ -76,15 +77,6 @@ function drawerEpisodeStateLabel(active: boolean, marked: boolean, aired: boolea
   if (active) return 'Now playing';
   if (marked) return 'Watched';
   return aired ? '' : 'Upcoming';
-}
-
-function buildEpisodeRangeOptions(seasonEpisodes: Episode[], rangeCount: number) {
-  return Array.from({ length: rangeCount }, (_, index) => {
-    const first = seasonEpisodes[index * playerEpisodeRangeSize].episode_number;
-    const last = seasonEpisodes[Math.min(seasonEpisodes.length, (index + 1) * playerEpisodeRangeSize) - 1].episode_number;
-    const suffix = first === last ? '' : `–${last}`;
-    return { value: String(index), label: `Episodes ${first}${suffix}` };
-  });
 }
 
 async function findCrossSeasonEdge(
@@ -219,6 +211,7 @@ function PlayerTopbar({
   adjacent,
   theatreMode,
   watchPartySlot,
+  partyControlsLocked,
   onToggleEpisodes,
   onNavigateEpisode,
   onToggleTheatre,
@@ -231,6 +224,7 @@ function PlayerTopbar({
   adjacent: { previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string }; ready: boolean };
   theatreMode: boolean;
   watchPartySlot?: ReactNode;
+  partyControlsLocked?: boolean;
   onToggleEpisodes: () => void;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
   onToggleTheatre: () => void;
@@ -256,13 +250,13 @@ function PlayerTopbar({
         </button>
       )}
       {adjacent.previous && (
-        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Previous episode" onClick={() => onNavigateEpisode(adjacent.previous!)}>
+        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Previous episode" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => onNavigateEpisode(adjacent.previous!)}>
           <PlayerGlyph name="prev" />
           <span className="af-topbar-btn-label">Prev</span>
         </button>
       )}
       {adjacent.next && (
-        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Next episode" onClick={() => onNavigateEpisode(adjacent.next!)}>
+        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Next episode" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => onNavigateEpisode(adjacent.next!)}>
           <span className="af-topbar-btn-label">Next</span>
           <PlayerGlyph name="next" />
         </button>
@@ -339,14 +333,16 @@ function computeDrawerSubtitle(currentSeason: Season | undefined, loaded: Active
 function DrawerArchiveEpisodeButton({
   ep,
   active,
+  partyControlsLocked,
   onNavigateEpisode,
 }: Readonly<{
   ep: ArchiveEpisode;
   active: boolean;
+  partyControlsLocked?: boolean;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
 }>) {
   return (
-    <button type="button" className={`af-drawer-ep ${active ? 'is-current' : ''}`}
+    <button type="button" className={`af-drawer-ep ${active ? 'is-current' : ''}`} disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined}
       onClick={() => onNavigateEpisode({ key: ep.key, season: ep.season ?? 1, number: ep.number ?? 1, title: ep.title })}>
       <span className="af-drawer-ep-num af-tabular">{ep.number ?? '•'}</span>
       <span className="af-drawer-ep-copy">
@@ -363,12 +359,14 @@ function DrawerCatalogEpisodeButton({
   hydratedItem,
   loadedEpisode,
   controls,
+  partyControlsLocked,
   onNavigateEpisode,
 }: Readonly<{
   ep: Episode;
   hydratedItem: Title;
   loadedEpisode?: EpisodePosition & { key?: string };
   controls: LibraryControls;
+  partyControlsLocked?: boolean;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
 }>) {
   const active = loadedEpisode?.season === ep.season_number && loadedEpisode?.number === ep.episode_number;
@@ -381,7 +379,7 @@ function DrawerCatalogEpisodeButton({
   const metaText = [ep.runtime ? `${ep.runtime} min` : '', stateLabel].filter(Boolean).join(' · ');
 
   return (
-    <button type="button" className={`af-drawer-ep ${active ? 'is-current' : ''}`} disabled={!aired}
+    <button type="button" className={`af-drawer-ep ${active ? 'is-current' : ''}`} disabled={!aired || partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined}
       onClick={() => onNavigateEpisode(episodePosition(ep))}>
       <span className="af-drawer-ep-thumb">
         <Artwork src={still} className={blur ? 'af-blurred' : undefined} loading="lazy" fallback={<Icon name="film" />} />
@@ -404,6 +402,7 @@ function PlayerDrawerEpisodes({
   controls,
   onSelectSeason,
   onSeasonTabKey,
+  partyControlsLocked,
   onNavigateEpisode,
 }: Readonly<{
   loaded: ActiveMedia;
@@ -414,6 +413,7 @@ function PlayerDrawerEpisodes({
   controls: LibraryControls;
   onSelectSeason: (season: number) => void;
   onSeasonTabKey: (event: ReactKeyboardEvent<HTMLDivElement>, prefix: string) => void;
+  partyControlsLocked?: boolean;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
 }>) {
   const showSeasonTabs = !loaded.archive && orderedSeasons.length > 1;
@@ -436,6 +436,7 @@ function PlayerDrawerEpisodes({
             key={ep.key}
             ep={ep}
             active={loaded.episode?.key === ep.key}
+            partyControlsLocked={partyControlsLocked}
             onNavigateEpisode={onNavigateEpisode}
           />
         ))
@@ -446,6 +447,7 @@ function PlayerDrawerEpisodes({
             hydratedItem={hydratedItem}
             loadedEpisode={loaded.episode}
             controls={controls}
+            partyControlsLocked={partyControlsLocked}
             onNavigateEpisode={onNavigateEpisode}
           />
         ))}
@@ -630,13 +632,15 @@ function CatalogEpisodesSection({
   orderedSeasons,
   seasonNumber,
   seasonEpisodes,
-  seasonRange,
+  visibleEpisodeCount,
+  episodeQuery,
   seasonError,
   originBack,
   controls,
   historyDurations,
   onSelectSeason,
-  onSelectRange,
+  onLoadMore,
+  onEpisodeQueryChange,
   onSeasonTabKey,
   onRetrySeason,
 }: Readonly<{
@@ -645,39 +649,97 @@ function CatalogEpisodesSection({
   orderedSeasons: Season[];
   seasonNumber: number;
   seasonEpisodes: Episode[];
-  seasonRange: number;
+  visibleEpisodeCount: number;
+  episodeQuery: string;
   seasonError: string;
   originBack: string;
   controls: LibraryControls;
   historyDurations: Map<string, number>;
   onSelectSeason: (season: number) => void;
-  onSelectRange: (range: number) => void;
+  onLoadMore: () => void;
+  onEpisodeQueryChange: (query: string) => void;
   onSeasonTabKey: (event: ReactKeyboardEvent<HTMLDivElement>, prefix: string) => void;
   onRetrySeason: () => void;
 }>) {
+  const filteredEpisodes = useMemo(
+    () => filterEpisodes(seasonEpisodes, episodeQuery),
+    [seasonEpisodes, episodeQuery],
+  );
+
   if (loaded.archive || hydratedItem.type !== 'tv' || orderedSeasons.length === 0) return null;
 
   const airedInSeason = seasonEpisodes.filter(isAired);
   const watchedInSeason = airedInSeason.filter(ep => controls.library.watched[episodeKey(hydratedItem, ep)]).length;
-  const rangeCount = Math.ceil(seasonEpisodes.length / playerEpisodeRangeSize);
-  const clampedRange = Math.min(seasonRange, Math.max(0, rangeCount - 1));
-  const rangeStart = clampedRange * playerEpisodeRangeSize;
+  const trimmedQuery = episodeQuery.trim();
+  const visibleEpisodes = filteredEpisodes.slice(0, visibleEpisodeCount);
   const currentSeasonObj = orderedSeasons.find(s => s.season_number === seasonNumber);
-  const seasonNamePrefix = currentSeasonObj?.name ? `${currentSeasonObj.name} · ` : '';
+  const seasonMeta = [
+    currentSeasonObj?.name,
+    airedInSeason.length > 0 ? `${watchedInSeason} of ${airedInSeason.length} watched` : '',
+    trimmedQuery ? `${filteredEpisodes.length} matching` : '',
+  ].filter(Boolean).join(' · ');
+
+  let episodesContent: ReactNode;
+  if (seasonError) {
+    episodesContent = (
+      <p className="af-state" role="alert">
+        {seasonError} <button type="button" className="af-text-link" onClick={onRetrySeason}>Retry</button>
+      </p>
+    );
+  } else if (seasonEpisodes.length > 0 && filteredEpisodes.length === 0) {
+    episodesContent = (
+      <EmptyState
+        compact
+        icon="search"
+        title="No matching episodes"
+        description={`No episodes match “${trimmedQuery}”.`}
+        actions={<button type="button" className="af-button af-secondary" onClick={() => onEpisodeQueryChange('')}>Clear search</button>}
+      />
+    );
+  } else {
+    episodesContent = <>
+      <div className={`af-episode-grid ${controls.library.preferences.compact ? 'af-compact' : ''}`}>
+        {visibleEpisodes.map(ep => {
+          const epKey = episodeKey(hydratedItem, ep);
+          return <PlayerEpisodeRow
+            key={epKey}
+            item={hydratedItem}
+            episode={ep}
+            current={loaded.episode?.season === ep.season_number && loaded.episode?.number === ep.episode_number}
+            backHref={originBack}
+            controls={controls}
+            historyDurationSec={historyDurations.get(epKey)}
+          />;
+        })}
+      </div>
+      {visibleEpisodes.length < filteredEpisodes.length && (
+        <div className="af-episode-load-more">
+          <p className="af-meta af-tabular">Showing {visibleEpisodes.length} of {filteredEpisodes.length} episodes</p>
+          <button type="button" className="af-button af-secondary" onClick={onLoadMore}>
+            Load more
+          </button>
+        </div>
+      )}
+    </>;
+  }
 
   return <section className="af-section" aria-label="Episodes">
-    <header className="af-section-head">
+    <header className="af-section-head af-episodes-head">
       <div>
         <h2>Episodes</h2>
-        {airedInSeason.length > 0 && <p className="af-meta af-tabular">{seasonNamePrefix}{watchedInSeason} of {airedInSeason.length} watched</p>}
+        {seasonMeta && <p className="af-meta af-tabular">{seasonMeta}</p>}
       </div>
-      {rangeCount > 1 && <div className="af-episode-pickers">
-        <AfSelect size="compact"
-          ariaLabel="Episode range"
-          value={String(clampedRange)}
-          options={buildEpisodeRangeOptions(seasonEpisodes, rangeCount)}
-          onChange={value => onSelectRange(Number(value))}
-        />
+      {seasonEpisodes.length > 1 && <div className="af-episode-pickers">
+        <label className="af-sr-field">
+          <span className="sr-only">Search episodes</span>
+          <input
+            type="search"
+            className="af-input af-control-compact af-episode-search"
+            placeholder="Search episode # or name"
+            value={episodeQuery}
+            onChange={event => onEpisodeQueryChange(event.target.value)}
+          />
+        </label>
       </div>}
     </header>
     {orderedSeasons.length > 1 && <div className="af-season-tabs" role="tablist" tabIndex={0} aria-label="Seasons" onKeyDown={event => onSeasonTabKey(event, 'af-player-season')}>
@@ -696,22 +758,7 @@ function CatalogEpisodesSection({
         </button>
       ))}
     </div>}
-    {seasonError
-      ? <p className="af-state" role="alert">{seasonError} <button type="button" className="af-text-link" onClick={onRetrySeason}>Retry</button></p>
-      : <div className={`af-episode-grid ${controls.library.preferences.compact ? 'af-compact' : ''}`}>
-        {seasonEpisodes.slice(rangeStart, rangeStart + playerEpisodeRangeSize).map(ep => {
-          const epKey = episodeKey(hydratedItem, ep);
-          return <PlayerEpisodeRow
-            key={epKey}
-            item={hydratedItem}
-            episode={ep}
-            current={loaded.episode?.season === ep.season_number && loaded.episode?.number === ep.episode_number}
-            backHref={originBack}
-            controls={controls}
-            historyDurationSec={historyDurations.get(epKey)}
-          />;
-        })}
-      </div>}
+    {episodesContent}
   </section>;
 }
 
@@ -750,15 +797,17 @@ function useDrawerAccessibility(
   }, [episodesOpen, onClose]);
 }
 
-function usePlayerPreconnect(routeKind: PlayerRoute['kind']) {
+function usePlayerPreconnect(media: ActiveMedia | null) {
+  const needsProvider = Boolean(media?.embed && !isAnimeTitle(media.item));
   useEffect(() => {
-    if (routeKind !== 'catalog' || document.querySelector('link[data-video-preconnect]')) return;
+    if (!needsProvider || document.querySelector('link[data-video-preconnect]')) return;
     const link = document.createElement('link');
     link.rel = 'preconnect';
     link.href = cineSrcOrigin;
     link.dataset.videoPreconnect = '';
     document.head.append(link);
-  }, [routeKind]);
+    return () => link.remove();
+  }, [needsProvider]);
 }
 
 function isSameCatalogEpisodeLoaded(loaded: ActiveMedia | null, extracted: ExtractedRoute): boolean {
@@ -881,7 +930,8 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
   const [nextEpisodeStill, setNextEpisodeStill] = useState<string | null>(null);
   const [seasonNumber, setSeasonNumber] = useState<number>(extracted.season ?? 1);
   const [seasonEpisodes, setSeasonEpisodes] = useState<Episode[]>([]);
-  const [seasonRange, setSeasonRange] = useState(0);
+  const [visibleEpisodeCount, setVisibleEpisodeCount] = useState(playerEpisodeBatchSize);
+  const [episodeQuery, setEpisodeQuery] = useState('');
   const [seasonError, setSeasonError] = useState('');
   const [seasonAttempt, setSeasonAttempt] = useState(0);
   const [adjacent, setAdjacent] = useState<{ previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string }; ready: boolean }>({ ready: false });
@@ -929,7 +979,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
     editionEp: routeEditionEp,
   } = extracted;
 
-  usePlayerPreconnect(routeKind);
+  usePlayerPreconnect(loaded);
 
   useEffect(() => {
     if (!libraryResolved && routeKind === 'edition' && routeWatch) return;
@@ -1000,7 +1050,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
   const loadedEpisodeSeason = loaded?.episode?.season;
   const loadedEpisodeNumber = loaded?.episode?.number;
   const loadedEpisodeKey = loaded?.episode?.key;
-  const animeTitle = Boolean(loaded?.item && loadedItemType === 'tv' && isAnime(loaded.item.originalLanguage, loaded.item.genreIds));
+  const animeTitle = Boolean(loaded?.item && loadedItemType === 'tv' && isAnimeTitle(loaded.item));
   const filler = useFillerGuide(loadedItemId, animeTitle);
   const skipFiller = animeTitle && controls.library.preferences.skipFiller === true;
 
@@ -1025,11 +1075,15 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
         if (!active) return;
         setSeasonEpisodes(episodes);
         if (loadedEpisodeSeason !== seasonNumber || loadedEpisodeNumber === undefined) {
-          setSeasonRange(0);
+          setVisibleEpisodeCount(playerEpisodeBatchSize);
           return;
         }
         const idx = episodes.findIndex(ep => ep.episode_number === loadedEpisodeNumber);
-        setSeasonRange(idx >= 0 ? Math.floor(idx / playerEpisodeRangeSize) : 0);
+        setVisibleEpisodeCount(
+          idx >= 0
+            ? Math.max(playerEpisodeBatchSize, Math.ceil((idx + 1) / playerEpisodeBatchSize) * playerEpisodeBatchSize)
+            : playerEpisodeBatchSize,
+        );
         const currentEp = idx >= 0 ? episodes[idx] : undefined;
         if (currentEp) {
           setEpisodeTitle(currentEp.name);
@@ -1089,7 +1143,9 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
     return () => { active = false; };
   }, [loadedItemKey, loadedItemId, loadedItemType, loadedItemTitle, loadedArchive, loadedEpisodeSeason, loadedEpisodeNumber, loadedEpisodeKey, details, readSeason, skipFiller]);
 
+  const partyControlsLockedRef = useRef(false);
   const navigateEpisode = useCallback((target: EpisodePosition & { key?: string }) => {
+    if (partyControlsLockedRef.current) return;
     const current = loadedRef.current;
     if (!current) return;
     setEpisodesOpen(false);
@@ -1126,6 +1182,8 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
     mediaPath: partyMediaPath,
     defaultName: controls.account?.username || 'Viewer',
   });
+  const partyControlsLocked = Boolean(watchParty.room && !watchParty.canControl);
+  partyControlsLockedRef.current = partyControlsLocked;
 
   if (error) {
     return <PlayerErrorView route={route} error={error} originBack={originBack} onRetry={() => setAttempt(v => v + 1)} />;
@@ -1159,7 +1217,13 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
 
   const selectSeason = (nextSeason: number) => {
     setSeasonNumber(nextSeason);
-    setSeasonRange(0);
+    setVisibleEpisodeCount(playerEpisodeBatchSize);
+    setEpisodeQuery('');
+  };
+
+  const handleEpisodeQueryChange = (query: string) => {
+    setEpisodeQuery(query);
+    setVisibleEpisodeCount(playerEpisodeBatchSize);
   };
 
   const handleSeasonTabKey = (event: ReactKeyboardEvent<HTMLDivElement>, prefix: string) => {
@@ -1181,6 +1245,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       controls={controls}
       onSelectSeason={selectSeason}
       onSeasonTabKey={handleSeasonTabKey}
+      partyControlsLocked={partyControlsLocked}
       onNavigateEpisode={navigateEpisode}
     />
   );
@@ -1204,6 +1269,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       adjacent={adjacent}
       theatreMode={theatreMode}
       watchPartySlot={<WatchPartyTrigger party={watchParty} />}
+      partyControlsLocked={partyControlsLocked}
       onToggleEpisodes={toggleEpisodesDrawer}
       onNavigateEpisode={navigateEpisode}
       onToggleTheatre={() => setTheatreMode(v => !v)}
@@ -1238,6 +1304,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
           episodesOpen={episodesOpen}
           onToggleEpisodes={toggleEpisodesDrawer}
           episodesDrawer={episodesDrawerNode}
+          watchParty={watchParty.stageControl}
         />
       </div>
       <WatchPartyPanel party={watchParty} />
@@ -1267,13 +1334,15 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
         orderedSeasons={orderedSeasons}
         seasonNumber={seasonNumber}
         seasonEpisodes={seasonEpisodes}
-        seasonRange={seasonRange}
+        visibleEpisodeCount={visibleEpisodeCount}
+        episodeQuery={episodeQuery}
         seasonError={seasonError}
         originBack={originBack}
         controls={controls}
         historyDurations={historyDurations}
         onSelectSeason={selectSeason}
-        onSelectRange={setSeasonRange}
+        onLoadMore={() => setVisibleEpisodeCount(current => current + playerEpisodeBatchSize)}
+        onEpisodeQueryChange={handleEpisodeQueryChange}
         onSeasonTabKey={handleSeasonTabKey}
         onRetrySeason={() => setSeasonAttempt(v => v + 1)}
       />

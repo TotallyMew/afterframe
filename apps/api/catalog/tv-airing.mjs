@@ -1,6 +1,6 @@
 import { cacheMetadata } from './metadata.mjs';
 import { fetchWithRetry } from '../http-client.mjs';
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnimeTitle } from '@afterframe/shared/discover';
 
 const day = 86400;
 
@@ -66,7 +66,7 @@ export async function tvCatalogMatch(show, tmdb) {
         () => tmdb(`/tv/${matches[0].id}`, { language: 'en-US' }));
       // Provider category mistakes must not put anime, reality, or news back on this board.
       if (details.adult || details.type !== 'Scripted'
-        || isAnime(details.original_language, details.genres?.map(genre => genre.id))) return null;
+        || isAnimeTitle(details)) return null;
       return { catalog: `tv/${matches[0].id}`, seasons: details.seasons || [], poster: details.poster_path ? `https://image.tmdb.org/t/p/w185${details.poster_path}` : undefined };
     }
     return null;

@@ -78,6 +78,34 @@ describe('useLibrary and ConfirmProvider', () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/season/0'))).toBe(false);
   });
 
+  it('completes without prompting when all aired episodes are already watched and only counts unwatched episodes in the prompt', async () => {
+    localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: 'watching' } }));
+    localStorage.setItem('afterframe.watched', JSON.stringify({
+      'tv-99/cinesrc-s1e1': { item: sampleSeries, updated: 1 },
+      'tv-99/cinesrc-s1e2': { item: sampleSeries, updated: 1 },
+    }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(String(input) === '/api/account'
+      ? { account: null, library: null }
+      : { episodes: [1, 2].map(number => ({ season_number: 1, episode_number: number, name: `Episode ${number}`, air_date: '2020-01-01' })) }));
+    const { unmount } = render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('guest'));
+    fireEvent.click(screen.getByRole('button', { name: 'Complete series' }));
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('completed'));
+    expect(screen.queryByRole('button', { name: 'Mark completed' })).toBeNull();
+    unmount();
+
+    localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: 'watching' } }));
+    localStorage.setItem('afterframe.watched', JSON.stringify({
+      'tv-99/cinesrc-s1e1': { item: sampleSeries, updated: 1 },
+    }));
+    render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('guest'));
+    fireEvent.click(screen.getByRole('button', { name: 'Complete series' }));
+    expect(await screen.findByText(/Mark 1 aired episode of “Severance” as watched\?/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Mark completed' }));
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('completed'));
+  });
+
   it('excludes legacy and current specials from episode counts and partial series coverage', () => {
     const item = { ...sampleSeries, totalEpisodes: 2 };
     const library = { saved: {}, watched: {

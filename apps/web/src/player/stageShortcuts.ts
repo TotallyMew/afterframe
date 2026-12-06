@@ -6,6 +6,7 @@ import type { VideoWithAudioTracks } from './types';
 
 export interface KeyboardShortcutContext {
   singleKeyEnabled: boolean;
+  partyLocked?: boolean;
   activeSegment: SkipSegment | undefined;
   activeCues: { url: string; cues: SubtitleCue[] } | null;
   nativeCaptionsOn: boolean;
@@ -44,6 +45,10 @@ export function isShortcutBlocked(event: KeyboardEvent): boolean {
 
 function handleSpaceShortcut(event: KeyboardEvent, ctx: KeyboardShortcutContext) {
   event.preventDefault();
+  if (ctx.partyLocked) {
+    ctx.showFeedback('Host-only controls');
+    return;
+  }
   const playing = !(ctx.positionRef.current.paused || ctx.endedRef.current);
   ctx.sendCommand(playing ? 'pause' : 'play');
   ctx.showFeedback(playing ? 'Paused' : 'Playing');
@@ -51,6 +56,10 @@ function handleSpaceShortcut(event: KeyboardEvent, ctx: KeyboardShortcutContext)
 
 function handleSeekArrowShortcut(event: KeyboardEvent, key: string, ctx: KeyboardShortcutContext) {
   event.preventDefault();
+  if (ctx.partyLocked) {
+    ctx.showFeedback('Host-only controls');
+    return;
+  }
   const delta = key === 'arrowleft' ? -10 : 10;
   ctx.jumpPlayback(delta);
   ctx.showFeedback(delta < 0 ? '−10s' : '+10s');
@@ -69,11 +78,19 @@ function handleShiftEpisodeShortcut(event: KeyboardEvent, key: string, ctx: Keyb
   if (!event.shiftKey) return false;
   if (key === 'n' && ctx.adjacentRef.current.next) {
     event.preventDefault();
+    if (ctx.partyLocked) {
+      ctx.showFeedback('Host-only controls');
+      return true;
+    }
     ctx.onNavigateEpisodeRef.current(ctx.adjacentRef.current.next);
     return true;
   }
   if (key === 'p' && ctx.adjacentRef.current.previous) {
     event.preventDefault();
+    if (ctx.partyLocked) {
+      ctx.showFeedback('Host-only controls');
+      return true;
+    }
     ctx.onNavigateEpisodeRef.current(ctx.adjacentRef.current.previous);
     return true;
   }
@@ -119,6 +136,10 @@ function toggleCaptionShortcut(ctx: KeyboardShortcutContext) {
 function handleSingleKeyToggle(event: KeyboardEvent, key: string, ctx: KeyboardShortcutContext): boolean {
   if (key === 's' && ctx.activeSegment) {
     event.preventDefault();
+    if (ctx.partyLocked) {
+      ctx.showFeedback('Host-only controls');
+      return true;
+    }
     ctx.skipSegment(ctx.activeSegment);
     return true;
   }
@@ -158,6 +179,10 @@ export function handleSingleKeyShortcut(event: KeyboardEvent, key: string, ctx: 
   if (ctx.positionRef.current.duration <= 0) return;
   if (key === 'j' || key === 'l') {
     event.preventDefault();
+    if (ctx.partyLocked) {
+      ctx.showFeedback('Host-only controls');
+      return;
+    }
     const delta = key === 'j' ? -10 : 10;
     ctx.jumpPlayback(delta);
     ctx.showFeedback(delta < 0 ? '−10s' : '+10s');
@@ -165,6 +190,10 @@ export function handleSingleKeyShortcut(event: KeyboardEvent, key: string, ctx: 
   }
   if (/^\d$/.test(key)) {
     event.preventDefault();
+    if (ctx.partyLocked) {
+      ctx.showFeedback('Host-only controls');
+      return;
+    }
     const target = (Number(key) / 10) * ctx.positionRef.current.duration;
     ctx.sendCommand('seek', target);
     ctx.showFeedback(`${Number(key) * 10}%`);

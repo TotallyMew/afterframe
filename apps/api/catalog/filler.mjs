@@ -1,4 +1,4 @@
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnimeTitle } from '@afterframe/shared/discover';
 import { animeMalSource } from './anime.mjs';
 import { cacheMetadata } from './metadata.mjs';
 
@@ -56,7 +56,7 @@ export function matchFillerByAirDate(episode, records) {
 }
 
 export async function animeFillerGuide(id, details, { resolveSource = animeMalSource, loadEpisodes = malFillerEpisodes, loadSeason = undefined } = {}) {
-  if (!isAnime(details?.original_language, details?.genres?.map(genre => genre.id))) return { status: 'unavailable', episodes: {}, total: 0, classified: 0, fillerCount: 0, source };
+  if (!isAnimeTitle(details)) return { status: 'unavailable', episodes: {}, total: 0, classified: 0, fillerCount: 0, source };
   const entries = (details.seasons ?? []).filter(season => Number.isSafeInteger(season.season_number) && season.season_number > 0
     && Number.isSafeInteger(season.episode_count) && season.episode_count > 0);
   const total = entries.reduce((sum, season) => sum + season.episode_count, 0);

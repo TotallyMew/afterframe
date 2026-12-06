@@ -1,4 +1,4 @@
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnimeTitle } from '@afterframe/shared/discover';
 import {
   mergeRanges, movieDurationMismatch, preferenceDefaults, viewingSession,
   type PlaybackPosition, type SkipSegment, type ViewingSession,
@@ -36,13 +36,14 @@ export function buildCineSrcEmbedUrl(opts: {
   providerControls: boolean;
   quality: string;
   autoPlayEpisode?: boolean;
+  disableResume?: boolean;
   restore: CineRestoreState | null;
   saved: LibraryControls['library']['progress'][string] | undefined;
   initPrefs: LibraryControls['library']['preferences'];
 }): string {
-  const { item, epSeason, epNumber, providerControls, quality, autoPlayEpisode, restore, saved, initPrefs } = opts;
+  const { item, epSeason, epNumber, providerControls, quality, autoPlayEpisode, disableResume, restore, saved, initPrefs } = opts;
   const allowVolume = initPrefs.volume ?? preferenceDefaults.volume;
-  const resumeTime = resolveCineResumeTime(restore, saved, initPrefs, item);
+  const resumeTime = disableResume ? (restore?.time ?? 0) : resolveCineResumeTime(restore, saved, initPrefs, item);
 
   const url = new URL(`/embed/${item.type}/${item.id}`, cineSrcOrigin);
   url.searchParams.set('color', getComputedStyle(document.documentElement).getPropertyValue('--af-selection').trim());
@@ -265,7 +266,7 @@ function handleCineNextEpisode(data: Record<string, unknown>, ctx: CineMessageCo
   const valid = Number.isSafeInteger(nextS) && nextS >= 0 && Number.isSafeInteger(nextE) && nextE > 0;
   if (valid && (nextS !== ctx.epSeason || nextE !== ctx.epNumber)) {
     const item = ctx.displayItemRef.current;
-    if (ctx.controlsRef.current.library.preferences.skipFiller === true && isAnime(item.originalLanguage, item.genreIds) && ctx.adjacentRef.current.ready) {
+    if (ctx.controlsRef.current.library.preferences.skipFiller === true && isAnimeTitle(item) && ctx.adjacentRef.current.ready) {
       if (ctx.adjacentRef.current.next) ctx.onNavigateEpisodeRef.current(ctx.adjacentRef.current.next);
       return;
     }

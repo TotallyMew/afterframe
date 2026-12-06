@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { navigate, post, request, webHref } from '../catalog';
 import { Icon } from '../components';
 import { ModalToastHost, useToast } from '../Toast';
@@ -18,6 +18,7 @@ export interface PartyPlayback {
   paused: boolean;
   playbackRate: number;
   actorId: string;
+  revision?: number;
   updatedAt: number;
 }
 
@@ -37,17 +38,48 @@ export interface PartyRoom {
   playback: PartyPlayback;
   members: PartyMember[];
   messages: PartyMessage[];
+  updatedAt?: number;
+  serverNow?: number;
 }
 
 export interface StoredPartySession {
   code: string;
   memberId: string;
+  memberToken: string;
   name: string;
+}
+
+export interface PartyUserControlIntent {
+  action: 'play' | 'pause' | 'seek' | 'rate';
+  currentTime: number;
+  paused: boolean;
+  playbackRate: number;
+}
+
+export interface VideoStagePartyControl {
+  active: boolean;
+  isHost: boolean;
+  hostOnly: boolean;
+  canControl: boolean;
+  hostName: string;
+  roomPaused: boolean;
+  roomTime: number;
+  onUserControl: (intent: PartyUserControlIntent) => void;
+  onResyncRequest: () => void;
 }
 
 interface FloatingReaction {
   id: string;
   label: string;
+}
+
+interface LivePlaybackSnapshot {
+  currentTime: number;
+  paused: boolean;
+  playbackRate: number;
+  ready: boolean;
+  buffering?: boolean;
+  settlingRemote?: boolean;
 }
 
 const SESSION_KEY = 'afterframe.partySession';
@@ -80,13 +112,52 @@ export function formatChatClock(timestamp: number): string {
   }
 }
 
+export async function copyPartyLinkText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to legacy textarea fallback on non-HTTPS LAN origins
+  }
+  try {
+    if (typeof document === 'undefined') return false;
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    area.style.pointerEvents = 'none';
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
 export function readStoredPartySession(): StoredPartySession | null {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredPartySession>;
-    if (typeof parsed.code === 'string' && typeof parsed.memberId === 'string' && parsed.code.length === 6) {
-      return { code: parsed.code, memberId: parsed.memberId, name: parsed.name || 'Viewer' };
+    if (
+      typeof parsed.code === 'string'
+      && parsed.code.length === 6
+      && typeof parsed.memberId === 'string'
+      && parsed.memberId.length > 0
+      && typeof parsed.memberToken === 'string'
+      && parsed.memberToken.length > 0
+    ) {
+      return {
+        code: parsed.code,
+        memberId: parsed.memberId,
+        memberToken: parsed.memberToken,
+        name: parsed.name || 'Viewer',
+      };
     }
   } catch { /* ignore */ }
   return null;
@@ -105,13 +176,15 @@ export function writeStoredPartySession(session: StoredPartySession | null) {
 const readStoredSession = readStoredPartySession;
 const writeStoredSession = writeStoredPartySession;
 
-function queryLivePlayback(fallback: { currentTime: number; paused: boolean; playbackRate: number }) {
+function queryLivePlayback(fallback: { currentTime: number; paused: boolean; playbackRate: number }): LivePlaybackSnapshot {
   const video = typeof document !== 'undefined' ? document.querySelector<HTMLVideoElement>('video') : null;
-  const snapshot = {
+  const snapshot: LivePlaybackSnapshot = {
     currentTime: video && Number.isFinite(video.currentTime) ? video.currentTime : fallback.currentTime,
     paused: video ? video.paused : fallback.paused,
     playbackRate: video?.playbackRate || fallback.playbackRate || 1,
     ready: video ? video.readyState >= 1 && Number.isFinite(video.duration) && video.duration > 0 : false,
+    buffering: false,
+    settlingRemote: false,
   };
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('afterframe-query-playback', { detail: snapshot }));
@@ -119,11 +192,17 @@ function queryLivePlayback(fallback: { currentTime: number; paused: boolean; pla
   return snapshot;
 }
 
+function memberDisplayName(room: PartyRoom | null, memberId: string, fallback = 'Party'): string {
+  if (!room || !memberId) return fallback;
+  return room.members.find(m => m.id === memberId)?.name || fallback;
+}
+
 export interface WatchPartyController {
   room: PartyRoom | null;
   memberId: string;
   isHost: boolean;
   canControl: boolean;
+  connectionState: 'connected' | 'reconnecting';
   setupOpen: boolean;
   setSetupOpen: (open: boolean) => void;
   panelOpen: boolean;
@@ -140,10 +219,11 @@ export interface WatchPartyController {
   busy: boolean;
   syncStatus: string;
   liveTimeLabel: string;
+  stageControl: VideoStagePartyControl;
   createRoom: () => Promise<void>;
   joinRoom: (event?: FormEvent, explicitCode?: string) => Promise<void>;
   resyncToRoom: () => Promise<void>;
-  pushManualSync: (paused: boolean) => Promise<void>;
+  sendUserControl: (intent: PartyUserControlIntent) => void;
   toggleHostOnly: () => Promise<void>;
   sendChat: (event: FormEvent) => Promise<void>;
   sendReaction: (reaction: string) => Promise<void>;
@@ -164,13 +244,20 @@ export function useWatchParty({
   const initialPartyCode = typeof window !== 'undefined'
     ? (new URLSearchParams(window.location.search).get('party') || '').trim().toUpperCase()
     : '';
-  const [setupOpen, setSetupOpen] = useState(Boolean(initialPartyCode));
+  const [setupOpen, setSetupOpen] = useState(() => {
+    if (!initialPartyCode) return false;
+    const stored = readStoredSession();
+    return !stored || stored.code !== initialPartyCode;
+  });
   const [panelOpen, setPanelOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [displayName, setDisplayName] = useState(defaultName || 'Viewer');
+  const [displayName, setDisplayNameState] = useState(defaultName || 'Viewer');
+  const displayNameEditedRef = useRef(false);
   const [joinCode, setJoinCode] = useState(initialPartyCode);
   const [room, setRoom] = useState<PartyRoom | null>(null);
   const [memberId, setMemberId] = useState('');
+  const [memberToken, setMemberToken] = useState('');
+  const [connectionState, setConnectionState] = useState<'connected' | 'reconnecting'>('connected');
   const [chatText, setChatText] = useState('');
   const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([]);
   const [error, setError] = useState('');
@@ -180,15 +267,41 @@ export function useWatchParty({
 
   const memberIdRef = useRef('');
   memberIdRef.current = memberId;
+  const memberTokenRef = useRef('');
+  memberTokenRef.current = memberToken;
   const panelOpenRef = useRef(panelOpen);
   panelOpenRef.current = panelOpen;
   const roomRef = useRef<PartyRoom | null>(room);
   roomRef.current = room;
   const titleRef = useRef(title);
   titleRef.current = title;
+  const mediaPathRef = useRef(mediaPath);
+  mediaPathRef.current = mediaPath;
   const lastMediaPathRef = useRef(mediaPath);
+  const navigatedByPartyPathRef = useRef('');
   const pushTimerRef = useRef<number | undefined>(undefined);
   const pendingInitialSyncRef = useRef(false);
+  const resyncFallbackRef = useRef<number | undefined>(undefined);
+  const clockOffsetRef = useRef(0);
+
+  const setDisplayName = useCallback((name: string) => {
+    displayNameEditedRef.current = true;
+    setDisplayNameState(name);
+  }, []);
+
+  useEffect(() => {
+    if (!displayNameEditedRef.current && defaultName && defaultName !== 'Viewer' && !roomRef.current) {
+      setDisplayNameState(defaultName);
+    }
+  }, [defaultName]);
+
+  const updateClockOffset = useCallback((serverNow?: number) => {
+    if (typeof serverNow === 'number' && Number.isFinite(serverNow)) {
+      clockOffsetRef.current = serverNow - Date.now();
+    }
+  }, []);
+
+  const serverNowMs = useCallback(() => Date.now() + clockOffsetRef.current, []);
 
   const isHost = Boolean(room && memberId && room.hostId === memberId);
   const canControl = Boolean(room && memberId && (!room.hostOnly || isHost));
@@ -209,10 +322,11 @@ export function useWatchParty({
     const { force = false, forceSync = false, heartbeat = false } = options;
     if (!force && playback.actorId === memberIdRef.current) return;
     if (playback.mediaPath && playback.mediaPath !== window.location.pathname) {
+      navigatedByPartyPathRef.current = playback.mediaPath;
       navigate(`${playback.mediaPath}?party=${code}`);
       return;
     }
-    const targetTime = effectivePlaybackTime(playback);
+    const targetTime = effectivePlaybackTime(playback, serverNowMs());
     window.dispatchEvent(new CustomEvent('afterframe-party-sync', {
       detail: {
         currentTime: targetTime,
@@ -222,34 +336,52 @@ export function useWatchParty({
         heartbeat,
       },
     }));
-  }, []);
+  }, [serverNowMs]);
 
-  // Reattach active party session across navigations (e.g., from Lobby -> Player or Ep 1 -> Ep 2)
+  // Reattach active party session on mount (or when URL ?party= points to a room)
   useEffect(() => {
     const stored = readStoredSession();
-    if (!stored) return;
+    if (!stored) {
+      if (initialPartyCode) {
+        setJoinCode(initialPartyCode);
+        setSetupOpen(true);
+      }
+      return;
+    }
+    if (initialPartyCode && stored.code !== initialPartyCode) {
+      setJoinCode(initialPartyCode);
+      setSetupOpen(true);
+      return;
+    }
     let active = true;
     void request<{ room: PartyRoom }>(`/api/party/${stored.code}`).then(({ room: existing }) => {
       if (!active || !existing) return;
       const stillMember = existing.members.some(m => m.id === stored.memberId);
       if (!stillMember) {
         writeStoredSession(null);
+        if (initialPartyCode) {
+          setJoinCode(initialPartyCode);
+          setSetupOpen(true);
+        }
         return;
       }
+      updateClockOffset(existing.serverNow);
       setMemberId(stored.memberId);
-      setDisplayName(stored.name);
+      setMemberToken(stored.memberToken);
+      setDisplayNameState(stored.name);
       setRoom(existing);
       setSetupOpen(false);
       setPanelOpen(true);
 
+      const currentPath = mediaPathRef.current;
       const allowed = !existing.hostOnly || existing.hostId === stored.memberId;
       const arrivedViaSync = Boolean(initialPartyCode);
-      if (allowed && mediaPath && mediaPath !== '/' && existing.playback.mediaPath !== mediaPath && !arrivedViaSync) {
-        // Host picked a movie/episode while browsing Afterframe -> bring everyone here, starting paused until player actually loads!
+      if (allowed && currentPath && currentPath !== '/' && existing.playback.mediaPath !== currentPath && !arrivedViaSync) {
+        // Controller picked a movie/episode while browsing Afterframe -> bring everyone here
         const live = queryLivePlayback({ currentTime: 0, paused: true, playbackRate: 1 });
         void post<{ room: PartyRoom }>(`/api/party/${existing.code}/state`, {
-          memberId: stored.memberId,
-          mediaPath,
+          memberToken: stored.memberToken,
+          mediaPath: currentPath,
           title: titleRef.current,
           currentTime: live.ready ? live.currentTime : 0,
           paused: live.ready ? live.paused : true,
@@ -257,46 +389,78 @@ export function useWatchParty({
           forceSync: true,
         }).then(res => {
           if (active) {
+            updateClockOffset(res.room.serverNow);
             setRoom(res.room);
             setSyncStatus(live.ready && !live.paused ? 'Now playing for party' : 'Waiting for video to load…');
           }
         }).catch(() => {});
-      } else if (existing.playback.mediaPath === mediaPath) {
+      } else if (existing.playback.mediaPath === currentPath) {
         pendingInitialSyncRef.current = true;
         if (existing.hostId !== stored.memberId) {
           // Ask the host's live player for its authoritative current timestamp
-          void post(`/api/party/${existing.code}/resync`, { memberId: stored.memberId }).catch(() => {});
+          void post(`/api/party/${existing.code}/resync`, { memberToken: stored.memberToken }).catch(() => {});
         }
       }
     }).catch(() => {
-      if (active) writeStoredSession(null);
+      if (active) {
+        writeStoredSession(null);
+        if (initialPartyCode) {
+          setJoinCode(initialPartyCode);
+          setSetupOpen(true);
+        }
+      }
     });
     return () => { active = false; };
-  }, [mediaPath, initialPartyCode]);
+  }, [initialPartyCode, updateClockOffset]);
 
   // Update the room's displayed title once PlayerPage finishes hydrating the episode/movie metadata
   useEffect(() => {
     const currentRoom = roomRef.current;
-    if (!currentRoom || !memberId || !title || title === 'Watch Party') return;
-    const allowed = !currentRoom.hostOnly || currentRoom.hostId === memberId;
+    if (!currentRoom || !memberToken || !title || title === 'Watch Party') return;
+    const allowed = !currentRoom.hostOnly || currentRoom.hostId === memberIdRef.current;
     if (!allowed || currentRoom.playback.mediaPath !== mediaPath || currentRoom.playback.title === title) return;
     void post<{ room: PartyRoom }>(`/api/party/${currentRoom.code}/state`, {
-      memberId,
+      memberToken,
       title,
-    }).then(res => setRoom(res.room)).catch(() => {});
-  }, [title, mediaPath, memberId]);
+    }).then(res => {
+      updateClockOffset(res.room.serverNow);
+      setRoom(res.room);
+    }).catch(() => {});
+  }, [title, mediaPath, memberToken, updateClockOffset]);
 
-  const resyncFallbackRef = useRef<number | undefined>(undefined);
-
-  // Live SSE room subscription
+  // Live SSE room subscription — stays connected across episode switches
   useEffect(() => {
-    if (!room?.code || typeof EventSource === 'undefined') return;
+    if (!room?.code || !memberToken || typeof EventSource === 'undefined') return;
     const code = room.code;
-    const source = new EventSource(`/api/party/${code}/events`);
+    const source = new EventSource(`/api/party/${code}/events?token=${encodeURIComponent(memberToken)}`);
+
+    source.onopen = () => {
+      setConnectionState('connected');
+      setError('');
+    };
+
+    source.onerror = () => {
+      setConnectionState('reconnecting');
+      void request<{ room: PartyRoom }>(`/api/party/${code}`).then(({ room: fresh }) => {
+        if (!fresh || !fresh.members.some(m => m.id === memberIdRef.current)) {
+          source.close();
+          writeStoredSession(null);
+          setRoom(null);
+          setMemberId('');
+          setMemberToken('');
+          setPanelOpen(false);
+          notify({ message: 'Watch Party room ended.', tone: 'default' });
+        }
+      }).catch(() => {
+        // Transient network hiccup — EventSource will keep trying to reconnect
+      });
+    };
 
     source.addEventListener('snapshot', event => {
       try {
         const next = JSON.parse((event as MessageEvent).data) as PartyRoom;
+        updateClockOffset(next.serverNow);
+        setConnectionState('connected');
         setRoom(next);
         if (pendingInitialSyncRef.current) {
           pendingInitialSyncRef.current = false;
@@ -304,6 +468,31 @@ export function useWatchParty({
         }
       } catch { /* ignore */ }
     });
+
+    source.addEventListener('settings', event => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data) as {
+          hostOnly: boolean;
+          title: string;
+          actorId: string;
+          serverNow?: number;
+        };
+        updateClockOffset(payload.serverNow);
+        const prevHostOnly = roomRef.current?.hostOnly;
+        setRoom(curr => curr ? {
+          ...curr,
+          hostOnly: payload.hostOnly,
+          playback: { ...curr.playback, title: payload.title || curr.playback.title },
+        } : curr);
+        if (payload.actorId !== memberIdRef.current && prevHostOnly !== undefined && prevHostOnly !== payload.hostOnly) {
+          notify({
+            message: payload.hostOnly ? 'Host enabled Host-only controls.' : 'Everyone can control playback now.',
+            tone: 'default',
+          });
+        }
+      } catch { /* ignore */ }
+    });
+
     source.addEventListener('playback', event => {
       try {
         const payload = JSON.parse((event as MessageEvent).data) as {
@@ -311,7 +500,9 @@ export function useWatchParty({
           hostOnly: boolean;
           forceSync?: boolean;
           heartbeat?: boolean;
+          serverNow?: number;
         };
+        updateClockOffset(payload.serverNow);
         setRoom(curr => curr ? { ...curr, playback: payload.playback, hostOnly: payload.hostOnly } : curr);
         if (payload.playback.actorId !== memberIdRef.current) {
           window.clearTimeout(resyncFallbackRef.current);
@@ -321,16 +512,19 @@ export function useWatchParty({
             heartbeat: Boolean(payload.heartbeat),
           });
           if (!payload.heartbeat) {
-            setSyncStatus(payload.playback.paused ? 'Paused by party' : 'Synced to host');
+            const actor = memberDisplayName(roomRef.current, payload.playback.actorId, 'Party');
+            setSyncStatus(payload.playback.paused ? `Paused by ${actor}` : `Playing · ${actor}`);
           }
         }
       } catch { /* ignore */ }
     });
+
     source.addEventListener('resync-request', event => {
       try {
-        const payload = JSON.parse((event as MessageEvent).data) as { requesterId?: string; hostId?: string };
+        const payload = JSON.parse((event as MessageEvent).data) as { requesterId?: string; hostId?: string; serverNow?: number };
+        updateClockOffset(payload.serverNow);
         const currentRoom = roomRef.current;
-        if (!currentRoom || !memberIdRef.current) return;
+        if (!currentRoom || !memberIdRef.current || !memberTokenRef.current) return;
         // Host responds authoritatively with its REAL live playback position & play/pause state
         if (currentRoom.hostId === memberIdRef.current && payload.requesterId !== memberIdRef.current) {
           const live = queryLivePlayback({
@@ -339,23 +533,33 @@ export function useWatchParty({
             playbackRate: currentRoom.playback.playbackRate,
           });
           void post<{ room: PartyRoom }>(`/api/party/${currentRoom.code}/state`, {
-            memberId: memberIdRef.current,
-            mediaPath,
+            memberToken: memberTokenRef.current,
+            mediaPath: mediaPathRef.current,
             title: titleRef.current,
             currentTime: live.ready ? live.currentTime : currentRoom.playback.currentTime,
             paused: live.ready ? live.paused : currentRoom.playback.paused,
             playbackRate: live.playbackRate,
             forceSync: true,
-          }).then(res => setRoom(res.room)).catch(() => {});
+          }).then(res => {
+            updateClockOffset(res.room.serverNow);
+            setRoom(res.room);
+          }).catch(() => {});
         }
       } catch { /* ignore */ }
     });
+
     source.addEventListener('members', event => {
       try {
-        const payload = JSON.parse((event as MessageEvent).data) as { members: PartyMember[]; hostId?: string };
+        const payload = JSON.parse((event as MessageEvent).data) as { members: PartyMember[]; hostId?: string; serverNow?: number };
+        updateClockOffset(payload.serverNow);
+        const prevHostId = roomRef.current?.hostId;
         setRoom(curr => curr ? { ...curr, members: payload.members, hostId: payload.hostId ?? curr.hostId } : curr);
+        if (payload.hostId && payload.hostId === memberIdRef.current && prevHostId && prevHostId !== memberIdRef.current) {
+          notify({ message: 'You are now the Watch Party host.', tone: 'success' });
+        }
       } catch { /* ignore */ }
     });
+
     source.addEventListener('chat', event => {
       try {
         const msg = JSON.parse((event as MessageEvent).data) as PartyMessage;
@@ -365,6 +569,7 @@ export function useWatchParty({
         }
       } catch { /* ignore */ }
     });
+
     source.addEventListener('reaction', event => {
       try {
         const msg = JSON.parse((event as MessageEvent).data) as PartyMessage;
@@ -376,31 +581,35 @@ export function useWatchParty({
       window.clearTimeout(resyncFallbackRef.current);
       source.close();
     };
-  }, [room?.code, mediaPath, applyRoomPlayback, pushFloatingReaction]);
+  }, [room?.code, memberToken, applyRoomPlayback, pushFloatingReaction, updateClockOffset, notify]);
 
-  // Host 6-second authoritative heartbeat so server clock & guests never drift from the host
+  // Host 6-second drift heartbeat (only while playing, never while paused or settling a remote command)
   useEffect(() => {
-    if (!room?.code || !isHost || !memberId) return;
+    if (!room?.code || !isHost || !memberToken) return;
     const code = room.code;
     const timer = window.setInterval(() => {
       const currentRoom = roomRef.current;
       if (!currentRoom || currentRoom.hostId !== memberIdRef.current) return;
+      if (currentRoom.playback.paused) return;
       const live = queryLivePlayback({
         currentTime: currentRoom.playback.currentTime,
         paused: currentRoom.playback.paused,
         playbackRate: currentRoom.playback.playbackRate,
       });
-      if (!live.ready) return;
+      if (!live.ready || live.paused || live.buffering || live.settlingRemote) return;
       void post<{ room: PartyRoom }>(`/api/party/${code}/state`, {
-        memberId: memberIdRef.current,
+        memberToken: memberTokenRef.current,
         currentTime: live.currentTime,
-        paused: live.paused,
         playbackRate: live.playbackRate,
         heartbeat: true,
-      }).then(res => setRoom(res.room)).catch(() => {});
+        baseRevision: currentRoom.playback.revision,
+      }).then(res => {
+        updateClockOffset(res.room.serverNow);
+        setRoom(res.room);
+      }).catch(() => {});
     }, 6000);
     return () => window.clearInterval(timer);
-  }, [room?.code, isHost, memberId]);
+  }, [room?.code, isHost, memberToken, updateClockOffset]);
 
   // Clear unread count when opening panel
   useEffect(() => {
@@ -408,65 +617,92 @@ export function useWatchParty({
   }, [panelOpen]);
 
   // Update displayed room clock every second while playing
+  const hasRoom = Boolean(room);
+  const roomPaused = room?.playback.paused ?? true;
   useEffect(() => {
-    if (!room || room.playback.paused) return;
+    if (!hasRoom || roomPaused) return;
     const timer = window.setInterval(() => setTick(t => t + 1), 1000);
     return () => window.clearInterval(timer);
-  }, [room]);
+  }, [hasRoom, roomPaused]);
 
-  // Automatic local play/pause/seek/rate -> room sync
-  useEffect(() => {
-    if (!room?.code || !memberId) return;
-    const onLocalPlayback = (event: Event) => {
-      const currentRoom = roomRef.current;
-      if (!currentRoom) return;
-      const allowed = !currentRoom.hostOnly || currentRoom.hostId === memberIdRef.current;
-      if (!allowed) return;
-      const detail = (event as CustomEvent<{ currentTime: number; paused: boolean; playbackRate: number; ready?: boolean }>).detail;
-      if (!detail || detail.ready === false) return;
-      clearTimeout(pushTimerRef.current);
-      pushTimerRef.current = window.setTimeout(() => {
-        void post<{ room: PartyRoom }>(`/api/party/${currentRoom.code}/state`, {
-          memberId: memberIdRef.current,
-          mediaPath,
-          title,
-          currentTime: detail.currentTime,
-          paused: detail.paused,
-          playbackRate: detail.playbackRate,
-        }).then(res => {
-          setRoom(res.room);
-          setSyncStatus(detail.paused ? 'Auto-sync · Paused' : 'Auto-sync · Playing');
-        }).catch(() => {});
-      }, 160);
-    };
-    window.addEventListener('afterframe-local-playback', onLocalPlayback);
-    return () => {
-      clearTimeout(pushTimerRef.current);
-      window.removeEventListener('afterframe-local-playback', onLocalPlayback);
-    };
-  }, [room?.code, memberId, mediaPath, title]);
+  // Cleanup debounce timer on unmount
+  useEffect(() => () => {
+    window.clearTimeout(pushTimerRef.current);
+  }, []);
 
-  // Automatically follow episode/media change when host or controller switches episodes
+  // Direct intent-driven user playback control -> room sync
+  const sendUserControl = useCallback((intent: PartyUserControlIntent) => {
+    const currentRoom = roomRef.current;
+    const token = memberTokenRef.current;
+    if (!currentRoom || !token) return;
+    const allowed = !currentRoom.hostOnly || currentRoom.hostId === memberIdRef.current;
+    if (!allowed) return;
+
+    const dispatchState = () => {
+      const latestRoom = roomRef.current;
+      if (!latestRoom || !memberTokenRef.current) return;
+      void post<{ room: PartyRoom }>(`/api/party/${latestRoom.code}/state`, {
+        memberToken: memberTokenRef.current,
+        mediaPath: mediaPathRef.current,
+        title: titleRef.current,
+        currentTime: intent.currentTime,
+        paused: intent.paused,
+        playbackRate: intent.playbackRate,
+      }).then(res => {
+        updateClockOffset(res.room.serverNow);
+        setRoom(res.room);
+        setError('');
+        setSyncStatus(intent.paused ? 'Auto-sync · Paused' : 'Auto-sync · Playing');
+      }).catch(err => {
+        const msg = err instanceof Error ? err.message : 'Could not sync playback.';
+        setError(msg);
+      });
+    };
+
+    window.clearTimeout(pushTimerRef.current);
+    // Play and pause go immediately with zero debounce so toggles never race or drop
+    if (intent.action === 'play' || intent.action === 'pause') {
+      dispatchState();
+    } else {
+      pushTimerRef.current = window.setTimeout(dispatchState, 120);
+    }
+  }, [updateClockOffset]);
+
+  // Automatically follow episode/media change when controller switches episodes
   useEffect(() => {
     if (lastMediaPathRef.current === mediaPath) return;
     lastMediaPathRef.current = mediaPath;
+    if (navigatedByPartyPathRef.current === mediaPath) {
+      navigatedByPartyPathRef.current = '';
+      return;
+    }
     const currentRoom = roomRef.current;
-    if (!currentRoom || !memberIdRef.current) return;
+    if (!currentRoom || !memberTokenRef.current) return;
     const allowed = !currentRoom.hostOnly || currentRoom.hostId === memberIdRef.current;
     if (!allowed || currentRoom.playback.mediaPath === mediaPath) return;
     void post<{ room: PartyRoom }>(`/api/party/${currentRoom.code}/state`, {
-      memberId: memberIdRef.current,
+      memberToken: memberTokenRef.current,
       mediaPath,
-      title,
+      title: titleRef.current,
       currentTime: 0,
       paused: true,
       playbackRate: 1,
       forceSync: true,
     }).then(res => {
+      updateClockOffset(res.room.serverNow);
       setRoom(res.room);
       setSyncStatus('Synced new episode');
-    }).catch(() => {});
-  }, [mediaPath, title]);
+    }).catch(err => {
+      setError(err instanceof Error ? err.message : 'Could not switch episode for party.');
+    });
+  }, [mediaPath, updateClockOffset]);
+
+  const leavePreviousSessionIfDifferent = useCallback((nextCode?: string) => {
+    const previous = readStoredSession();
+    if (previous && previous.code !== nextCode) {
+      void post(`/api/party/${previous.code}/leave`, { memberToken: previous.memberToken }).catch(() => {});
+    }
+  }, []);
 
   async function createRoom() {
     setBusy(true);
@@ -474,20 +710,23 @@ export function useWatchParty({
     try {
       const live = queryLivePlayback({ currentTime: 0, paused: true, playbackRate: 1 });
       const cleanName = displayName.trim() || 'Host';
-      const res = await post<{ code: string; memberId: string; room: PartyRoom }>('/api/party', {
+      const res = await post<{ code: string; memberId: string; memberToken: string; room: PartyRoom }>('/api/party', {
         hostName: cleanName,
-        mediaPath,
-        title,
+        mediaPath: mediaPathRef.current,
+        title: titleRef.current,
         currentTime: live.currentTime,
         paused: live.paused,
         playbackRate: live.playbackRate,
       });
+      leavePreviousSessionIfDifferent(res.code);
+      updateClockOffset(res.room.serverNow);
       setMemberId(res.memberId);
+      setMemberToken(res.memberToken);
       setRoom(res.room);
       setSetupOpen(false);
       setPanelOpen(true);
       setSyncStatus('Auto-sync active');
-      writeStoredSession({ code: res.code, memberId: res.memberId, name: cleanName });
+      writeStoredSession({ code: res.code, memberId: res.memberId, memberToken: res.memberToken, name: cleanName });
       notify({ message: `Watch Party ${res.code} is live. Play, pause, or seek syncs automatically.`, tone: 'success' });
     } catch (error_) {
       setError(error_ instanceof Error ? error_.message : 'Could not create room.');
@@ -507,18 +746,27 @@ export function useWatchParty({
     setError('');
     try {
       const cleanName = displayName.trim() || 'Guest';
-      const res = await post<{ code: string; memberId: string; room: PartyRoom }>(`/api/party/${code}/join`, {
+      const res = await post<{ code: string; memberId: string; memberToken: string; room: PartyRoom }>(`/api/party/${code}/join`, {
         name: cleanName,
       });
+      leavePreviousSessionIfDifferent(res.code);
+      updateClockOffset(res.room.serverNow);
       setMemberId(res.memberId);
+      setMemberToken(res.memberToken);
       setRoom(res.room);
       setSetupOpen(false);
       setPanelOpen(true);
       setSyncStatus('Syncing to host…');
-      pendingInitialSyncRef.current = true;
-      writeStoredSession({ code: res.code, memberId: res.memberId, name: cleanName });
-      applyRoomPlayback(res.room.playback, res.code, { force: true, forceSync: true });
-      void post(`/api/party/${res.code}/resync`, { memberId: res.memberId }).catch(() => {});
+      writeStoredSession({ code: res.code, memberId: res.memberId, memberToken: res.memberToken, name: cleanName });
+      const switchingMedia = Boolean(res.room.playback.mediaPath && res.room.playback.mediaPath !== window.location.pathname);
+      if (switchingMedia) {
+        // Navigating to the room's mediaPath will remount/reattach and request resync on arrival
+        applyRoomPlayback(res.room.playback, res.code, { force: true, forceSync: true });
+      } else {
+        pendingInitialSyncRef.current = false;
+        applyRoomPlayback(res.room.playback, res.code, { force: true, forceSync: true });
+        void post(`/api/party/${res.code}/resync`, { memberToken: res.memberToken }).catch(() => {});
+      }
       notify({ message: `Joined Watch Party ${res.code}. Syncing to host…`, tone: 'success' });
     } catch (error_) {
       setError(error_ instanceof Error ? error_.message : 'Room not found.');
@@ -527,26 +775,30 @@ export function useWatchParty({
     }
   }
 
-  async function resyncToRoom() {
-    if (!room || !memberId) return;
-    if (isHost) {
+  const resyncToRoom = useCallback(async () => {
+    const currentRoom = roomRef.current;
+    const token = memberTokenRef.current;
+    if (!currentRoom || !memberIdRef.current || !token) return;
+    if (currentRoom.hostId === memberIdRef.current) {
       // Host pushes its authoritative live playback state to pull everyone to the host's exact timestamp
       const live = queryLivePlayback({
-        currentTime: room.playback.currentTime,
-        paused: room.playback.paused,
-        playbackRate: room.playback.playbackRate,
+        currentTime: currentRoom.playback.currentTime,
+        paused: currentRoom.playback.paused,
+        playbackRate: currentRoom.playback.playbackRate,
       });
       try {
-        const res = await post<{ room: PartyRoom }>(`/api/party/${room.code}/state`, {
-          memberId,
-          mediaPath,
+        const res = await post<{ room: PartyRoom }>(`/api/party/${currentRoom.code}/state`, {
+          memberToken: token,
+          mediaPath: mediaPathRef.current,
           title: titleRef.current,
-          currentTime: live.ready ? live.currentTime : room.playback.currentTime,
-          paused: live.ready ? live.paused : room.playback.paused,
+          currentTime: live.ready ? live.currentTime : currentRoom.playback.currentTime,
+          paused: live.ready ? live.paused : currentRoom.playback.paused,
           playbackRate: live.playbackRate,
           forceSync: true,
         });
+        updateClockOffset(res.room.serverNow);
         setRoom(res.room);
+        setError('');
         setSyncStatus('Synced everyone to you');
         notify({ message: `Synced room to your playback (${formatPartyTime(res.room.playback.currentTime)}).`, tone: 'success' });
       } catch (error_) {
@@ -558,104 +810,110 @@ export function useWatchParty({
     // Guest requests a fresh authoritative timestamp directly from the host's live player
     setSyncStatus('Syncing to host…');
     try {
-      await post(`/api/party/${room.code}/resync`, { memberId });
+      await post(`/api/party/${currentRoom.code}/resync`, { memberToken: token });
       window.clearTimeout(resyncFallbackRef.current);
       resyncFallbackRef.current = window.setTimeout(() => {
-        void request<{ room: PartyRoom }>(`/api/party/${room.code}`).then(({ room: fresh }) => {
+        void request<{ room: PartyRoom }>(`/api/party/${currentRoom.code}`).then(({ room: fresh }) => {
           if (!fresh) return;
+          updateClockOffset(fresh.serverNow);
           setRoom(fresh);
           applyRoomPlayback(fresh.playback, fresh.code, { force: true, forceSync: true });
           setSyncStatus('Synced to host');
-          notify({ message: `Resynced to host (${formatPartyTime(effectivePlaybackTime(fresh.playback))}).`, tone: 'default' });
+          notify({ message: `Resynced to host (${formatPartyTime(effectivePlaybackTime(fresh.playback, serverNowMs()))}).`, tone: 'default' });
         }).catch(() => {});
       }, 1500);
     } catch {
-      applyRoomPlayback(room.playback, room.code, { force: true, forceSync: true });
+      applyRoomPlayback(currentRoom.playback, currentRoom.code, { force: true, forceSync: true });
       setSyncStatus('Synced to host');
     }
-  }
-
-  async function pushManualSync(paused: boolean) {
-    if (!room || !memberId) return;
-    try {
-      const snapshot = queryLivePlayback({
-        currentTime: room.playback.currentTime,
-        paused,
-        playbackRate: room.playback.playbackRate,
-      });
-      const res = await post<{ room: PartyRoom }>(`/api/party/${room.code}/state`, {
-        memberId,
-        mediaPath,
-        title,
-        currentTime: snapshot.currentTime,
-        paused,
-        playbackRate: snapshot.playbackRate,
-      });
-      setRoom(res.room);
-      setSyncStatus(paused ? 'Auto-sync · Paused' : 'Auto-sync · Playing');
-      window.dispatchEvent(new CustomEvent('afterframe-party-sync', {
-        detail: { currentTime: snapshot.currentTime, paused, playbackRate: snapshot.playbackRate },
-      }));
-    } catch (error_) {
-      setError(error_ instanceof Error ? error_.message : 'Could not sync playback.');
-    }
-  }
+  }, [applyRoomPlayback, notify, serverNowMs, updateClockOffset]);
 
   async function toggleHostOnly() {
-    if (!room || !isHost) return;
+    if (!room || !isHost || !memberToken) return;
     try {
       const res = await post<{ room: PartyRoom }>(`/api/party/${room.code}/state`, {
-        memberId,
+        memberToken,
         hostOnly: !room.hostOnly,
       });
+      updateClockOffset(res.room.serverNow);
       setRoom(res.room);
-    } catch { /* ignore */ }
+      setError('');
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : 'Could not update control mode.');
+    }
   }
 
   async function sendChat(event: FormEvent) {
     event.preventDefault();
-    if (!room || !memberId || !chatText.trim()) return;
+    if (!room || !memberToken || !chatText.trim()) return;
     const text = chatText.trim();
     setChatText('');
     try {
-      await post(`/api/party/${room.code}/chat`, { memberId, text });
-    } catch { /* ignore */ }
+      await post(`/api/party/${room.code}/chat`, { memberToken, text });
+      setError('');
+    } catch (error_) {
+      setChatText(text);
+      setError(error_ instanceof Error ? error_.message : 'Could not send message.');
+    }
   }
 
   async function sendReaction(reaction: string) {
-    if (!room || !memberId) return;
+    if (!room || !memberToken) return;
     try {
-      await post(`/api/party/${room.code}/chat`, { memberId, reaction });
-    } catch { /* ignore */ }
+      await post(`/api/party/${room.code}/chat`, { memberToken, reaction });
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : 'Could not send reaction.');
+    }
   }
 
   async function leaveRoom() {
-    if (room && memberId) {
-      await post(`/api/party/${room.code}/leave`, { memberId }).catch(() => {});
+    if (room && memberToken) {
+      await post(`/api/party/${room.code}/leave`, { memberToken }).catch(() => {});
     }
     writeStoredSession(null);
     setRoom(null);
     setMemberId('');
+    setMemberToken('');
     setPanelOpen(false);
     setUnreadCount(0);
+    setError('');
   }
 
   function copyInviteLink() {
     if (!room) return;
     const url = `${window.location.origin}${webHref(`party/${room.code}`)}`;
-    void navigator.clipboard?.writeText(url).then(() => {
-      notify({ message: `Copied invite link for room ${room.code}.`, tone: 'success' });
-    }).catch(() => {});
+    void copyPartyLinkText(url).then(ok => {
+      if (ok) notify({ message: `Copied invite link for room ${room.code}.`, tone: 'success' });
+      else notify({ message: `Copy failed — share room code ${room.code} manually.`, tone: 'error' });
+    });
   }
 
   // `tick` forces liveTimeLabel recomputation once per second while playing
-  const liveTimeLabel = room && tick >= 0 ? formatPartyTime(effectivePlaybackTime(room.playback)) : '0:00';
+  const roomTime = room && tick >= 0 ? effectivePlaybackTime(room.playback, serverNowMs()) : 0;
+  const liveTimeLabel = room ? formatPartyTime(roomTime) : '0:00';
+  const hostName = useMemo(
+    () => room?.members.find(m => m.isHost)?.name || 'Host',
+    [room],
+  );
+
+  const stageControl: VideoStagePartyControl = useMemo(() => ({
+    active: Boolean(room),
+    isHost,
+    hostOnly: Boolean(room?.hostOnly),
+    canControl: !room || canControl,
+    hostName,
+    roomPaused: room?.playback.paused ?? true,
+    roomTime,
+    onUserControl: sendUserControl,
+    onResyncRequest: () => { void resyncToRoom(); },
+  }), [room, isHost, canControl, hostName, roomTime, sendUserControl, resyncToRoom]);
 
   return {
     room,
     memberId,
     isHost,
     canControl,
+    connectionState,
     setupOpen,
     setSetupOpen,
     panelOpen,
@@ -672,10 +930,11 @@ export function useWatchParty({
     busy,
     syncStatus,
     liveTimeLabel,
+    stageControl,
     createRoom,
     joinRoom,
     resyncToRoom,
-    pushManualSync,
+    sendUserControl,
     toggleHostOnly,
     sendChat,
     sendReaction,
@@ -700,7 +959,7 @@ export function WatchPartyTrigger({ party }: Readonly<{ party: WatchPartyControl
       {party.room ? (
         <button
           type="button"
-          className={`af-button af-secondary af-control-compact af-topbar-btn is-active`}
+          className="af-button af-secondary af-control-compact af-topbar-btn is-active"
           aria-pressed={party.panelOpen}
           onClick={() => party.setPanelOpen(!party.panelOpen)}
         >
@@ -797,10 +1056,12 @@ export function WatchPartyPanel({ party }: Readonly<{ party: WatchPartyControlle
         <div className="af-party-panel-heading">
           <div className="af-party-title-row">
             <h2>{`Party · ${party.room.code}`}</h2>
-            <span className={`af-party-live-dot ${party.room.playback.paused ? 'is-paused' : ''}`} aria-hidden="true" />
+            <span className={`af-party-live-dot ${party.room.playback.paused || party.connectionState === 'reconnecting' ? 'is-paused' : ''}`} aria-hidden="true" />
           </div>
           <p className="af-meta af-party-sync-line">
-            {`${party.syncStatus} · ${party.liveTimeLabel} · ${party.room.members.length} watching`}
+            {party.connectionState === 'reconnecting'
+              ? 'Reconnecting to Watch Party…'
+              : `${party.syncStatus} · ${party.liveTimeLabel} · ${party.room.members.length} watching`}
           </p>
         </div>
         <button
@@ -823,7 +1084,7 @@ export function WatchPartyPanel({ party }: Readonly<{ party: WatchPartyControlle
         <a className="af-button af-secondary af-control-compact" href={webHref(`party/${party.room.code}`)}>
           Lobby
         </a>
-        {party.isHost && (
+        {party.isHost ? (
           <button
             type="button"
             className="af-button af-secondary af-control-compact"
@@ -832,6 +1093,8 @@ export function WatchPartyPanel({ party }: Readonly<{ party: WatchPartyControlle
           >
             {party.room.hostOnly ? 'Host-only' : 'All control'}
           </button>
+        ) : party.room.hostOnly && (
+          <span className="af-party-member-chip is-host">Host-only controls</span>
         )}
         <button type="button" className="af-button af-secondary af-control-compact af-danger-link" onClick={() => void party.leaveRoom()}>
           Leave

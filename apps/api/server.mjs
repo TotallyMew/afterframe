@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { catalogFilters, isAnime, matchesCatalog } from '@afterframe/shared/discover';
+import { catalogFilters, isAnimeTitle, matchesCatalog } from '@afterframe/shared/discover';
 import { archiveEdition, archiveIdPattern } from './catalog/archive.mjs';
 import { accountApi, accountStorageHealth, clientAddress, closeAccountStorage, currentAccount, readLibrary, saveProviderCredential } from './accounts/accounts.mjs';
 import { recommendations, seasonalAnime, seededRecommendations } from './catalog/discovery.mjs';
@@ -107,6 +107,9 @@ function enforceApiRateLimit(request, response, pathname) {
   }
   if (pathname === '/api/account/import' && request.method === 'POST') {
     return enforceRateLimit(request, response, 'account-import', { limit: 5, windowMs: 15 * 60_000 });
+  }
+  if (pathname.startsWith('/api/party/')) {
+    return enforceRateLimit(request, response, 'party-api', { limit: 360, windowMs: 60_000 });
   }
   return enforceRateLimit(request, response, 'api', { limit: 120, windowMs: 60_000 });
 }
@@ -255,7 +258,7 @@ async function handleRealtimeRoutes(request, response, pathname, send) {
         return joined ? send(200, joined, { 'cache-control': 'no-store' }) : send(404, { error: 'Watch Party room not found.' });
       }
       if (action === 'leave') {
-        realtimeHub.leaveParty(code, parsed.value?.memberId);
+        realtimeHub.leaveParty(code, parsed.value?.memberToken || parsed.value?.memberId);
         return send(200, { ok: true }, { 'cache-control': 'no-store' });
       }
       if (action === 'state') {
@@ -378,7 +381,7 @@ async function handleAnimeSourceRoute(match, searchParams, send) {
   }
   if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings.' });
   const title = await titleMetadata(type, id);
-  if (!isAnime(title.original_language, title.genres?.map(genre => genre.id))) {
+  if (!isAnimeTitle(title)) {
     return send(200, { source: null, emnex: hasEmnexKey() });
   }
   try {
@@ -472,12 +475,12 @@ async function handleSearchRoute(searchParams, page, send) {
   const results = data.results.filter(item => !item.adult && (endpoint !== 'multi' || ['movie', 'tv'].includes(item.media_type)))
     .map(item => ({ ...item, media_type: endpoint === 'multi' ? item.media_type : endpoint }))
     .filter(item => {
-      const anime = isAnime(item.original_language, item.genre_ids);
+      const anime = isAnimeTitle(item);
       if (type === 'anime') return anime;
       if ((type === 'tv' || type === 'movie') && filters.category !== 'Anime' && anime) return false;
       return true;
     })
-    .filter(item => matchesCatalog({ year: (item.release_date || item.first_air_date || '').slice(0, 4), genreIds: item.genre_ids, originalLanguage: item.original_language }, filters));
+    .filter(item => matchesCatalog({ year: (item.release_date || item.first_air_date || '').slice(0, 4), genreIds: item.genre_ids, originalLanguage: item.original_language, originCountries: item.origin_country }, filters));
   return send(200, { results, nextPage: page < Math.min(data.total_pages, 500) ? page + 1 : null }, publicCatalogCache);
 }
 
@@ -523,7 +526,7 @@ async function handleTrendingRoute(searchParams, page, send) {
       ...allData.results.filter(entry => !entry.adult && ['movie', 'tv'].includes(entry.media_type)),
       ...tvData.results.filter(entry => !entry.adult).map(entry => ({ ...entry, media_type: 'tv' })),
     ]) {
-      if (!isAnime(item.original_language, item.genre_ids)) continue;
+      if (!isAnimeTitle(item)) continue;
       const key = `${item.media_type}:${item.id}`;
       if (!merged.has(key)) merged.set(key, item);
     }
@@ -534,7 +537,7 @@ async function handleTrendingRoute(searchParams, page, send) {
   const data = await cacheMetadata(`trending:${endpoint}:${page}`, 15 * 60000, () => tmdb(`/trending/${endpoint}/week`, { language: 'en-US', page }));
   const results = data.results
     .filter(item => !item.adult && (endpoint !== 'all' || ['movie', 'tv'].includes(item.media_type)))
-    .filter(item => endpoint === 'all' || !isAnime(item.original_language, item.genre_ids))
+    .filter(item => endpoint === 'all' || !isAnimeTitle(item))
     .map(item => ({ ...item, media_type: endpoint === 'all' ? item.media_type : endpoint }));
   return send(200, { results, nextPage: page < Math.min(data.total_pages, 500) ? page + 1 : null }, publicCatalogCache);
 }
@@ -586,7 +589,8 @@ export async function handleApi(request, response, url) {
   if (request.method === 'GET') {
     const partyEvents = /^\/api\/party\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
     if (partyEvents) {
-      if (!realtimeHub.subscribeParty(partyEvents[1], request, response)) return send(404, { error: 'Watch Party room not found.' });
+      const token = searchParams.get('token') || '';
+      if (!realtimeHub.subscribeParty(partyEvents[1], request, response, token)) return send(404, { error: 'Watch Party room not found.' });
       return;
     }
     const pairEvents = /^\/api\/pair\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
@@ -749,7 +753,7 @@ export async function startApiServer() {
   const stopReleases = monitorReleases(
     async id => {
       const details = await cacheMetadata(`release:${id}`, 10 * 60000, () => tmdb(`/tv/${id}`, { language: 'en-US' }));
-      if (!isAnime(details?.original_language, details?.genres?.map(genre => genre.id))) return details;
+      if (!isAnimeTitle(details)) return details;
       return enrichAnimeDetails(id, details, season => rawTitleMetadata('tv', id, String(season))).catch(() => details);
     },
     hasTmdbCredential,

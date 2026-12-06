@@ -1,22 +1,23 @@
 import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
-import { isAnime, videoKindLabel } from '@afterframe/shared/discover';
+import { isAnimeTitle, videoKindLabel } from '@afterframe/shared/discover';
 import { isSpecialEpisodeKey, regularSeriesCounts } from '@afterframe/shared/library';
 import { samePlaybackLanguage } from '@afterframe/shared/subtitles';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  episodeKey, episodeLabel, episodePosition, formatDate, imagePath, isAired, normalizeTitle,
+  episodeKey, episodeLabel, episodePosition, filterEpisodes, formatDate, imagePath, isAired, normalizeTitle,
   normalizeTitles, playHref, previousBrowse, request, timeCode, today, webHref,
   type CatalogRating, type Details as TitleDetails, type DetailsImage, type DetailsVideo,
   type Episode, type MediaType, type Season, type Title, type TitleResults,
 } from './catalog';
 import { Artwork, HeroBackdrop, Icon, Loading, MediaCard, MutationStatus, RatingProblem, ReleaseStatus, SaveButton, Score, Shelf, useOptionalRating } from './components';
+import { EmptyState } from './EmptyState';
 import { effectiveWatchStatus, getSeason, progressPercent, resumeFor, savedRating, watchStatuses, type Library, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
 import { buildRatingComparisonCandidates, HeadToHeadModal } from './library/HeadToHeadModal';
 import { PersonalNoteCard } from './library/PersonalNoteCard';
 import { RewatchCard } from './library/RewatchCard';
-import { SeriesPacingEstimator } from './PacingEstimator';
+import { normalizeEpisodeKey, SeriesPacingEstimator } from './PacingEstimator';
 import { readAnimeAudioPreference, writeAnimeAudioPreference } from './player/types';
 import { currentSearchParams } from './router';
 import { AfSelect, SwitchField } from './UiControls';
@@ -30,8 +31,7 @@ function personInitials(name: string): string {
   return (parts.length === 1 ? parts[0].slice(0, 2) : `${parts[0][0]}${lastPart[0]}`).toUpperCase();
 }
 
-const episodeRangeSize = 24;
-const mobileInitialEpisodes = 6;
+const episodeBatchSize = 24;
 const ratingOptions = [
   { value: '0', label: 'Choose 1–10' },
   ...Array.from({ length: 10 }, (_, index) => ({ value: String(index + 1), label: `${index + 1} / 10` })),
@@ -471,15 +471,6 @@ function formatSeasonWatchedFact(airedCount: number, watchedCount: number, total
   return totalCount > 0 ? `${totalCount} episodes` : '';
 }
 
-function buildEpisodeRangeOptions(episodes: Episode[], count: number) {
-  return Array.from({ length: count }, (_, index) => {
-    const first = episodes[index * episodeRangeSize].episode_number;
-    const last = episodes[Math.min(episodes.length, (index + 1) * episodeRangeSize) - 1].episode_number;
-    const suffix = first === last ? '' : `–${last}`;
-    return { value: String(index), label: `Episodes ${first}${suffix}` };
-  });
-}
-
 function SeasonTabs({
   seasons,
   season,
@@ -527,34 +518,38 @@ function EpisodesBody({
   error,
   loadedSeason,
   episodes,
-  pageEpisodes,
+  filteredEpisodes,
+  visibleEpisodes,
+  searchQuery,
   isDubView,
   seasonHasDub,
   seasonName,
-  showAllMobile,
   resumeEpisode,
   effectiveAudio,
   controls,
   onRetry,
   onSwitchToSub,
-  onShowAllMobile,
+  onLoadMore,
+  onClearSearch,
 }: Readonly<{
   item: Title;
   season: number | undefined;
   error: string;
   loadedSeason: number | undefined;
   episodes: Episode[];
-  pageEpisodes: Episode[];
+  filteredEpisodes: Episode[];
+  visibleEpisodes: Episode[];
+  searchQuery: string;
   isDubView: boolean;
   seasonHasDub: boolean;
   seasonName: string | undefined;
-  showAllMobile: boolean;
   resumeEpisode?: { season: number; number: number };
   effectiveAudio?: 'sub' | 'dub';
   controls: LibraryControls;
   onRetry: () => void;
   onSwitchToSub: () => void;
-  onShowAllMobile: () => void;
+  onLoadMore: () => void;
+  onClearSearch: () => void;
 }>) {
   if (season == null) return <p className="af-state">No seasons are listed.</p>;
   if (error) {
@@ -574,11 +569,22 @@ function EpisodesBody({
       </output>
     );
   }
+  if (filteredEpisodes.length === 0) {
+    return (
+      <EmptyState
+        compact
+        icon="search"
+        title="No matching episodes"
+        description={`No episodes match “${searchQuery.trim()}”.`}
+        actions={<button type="button" className="af-button af-secondary" onClick={onClearSearch}>Clear search</button>}
+      />
+    );
+  }
   return (
     <>
-      <div className={`af-episode-grid ${controls.library.preferences.compact ? 'af-compact' : ''} ${showAllMobile ? 'is-mobile-expanded' : ''}`}>
-        {pageEpisodes.map((episode, index) => (
-          <div className={index >= mobileInitialEpisodes && !showAllMobile ? 'af-episode-mobile-extra' : undefined} key={episodeKey(item, episode)}>
+      <div className={`af-episode-grid ${controls.library.preferences.compact ? 'af-compact' : ''}`}>
+        {visibleEpisodes.map(episode => (
+          <div key={episodeKey(item, episode)}>
             <EpisodeRow
               item={item}
               episode={episode}
@@ -590,10 +596,11 @@ function EpisodesBody({
           </div>
         ))}
       </div>
-      {pageEpisodes.length > mobileInitialEpisodes && !showAllMobile && (
-        <div className="af-mobile-show-all">
-          <button type="button" className="af-button af-secondary" onClick={onShowAllMobile}>
-            Show all {pageEpisodes.length} episodes
+      {visibleEpisodes.length < filteredEpisodes.length && (
+        <div className="af-episode-load-more">
+          <p className="af-meta af-tabular">Showing {visibleEpisodes.length} of {filteredEpisodes.length} episodes</p>
+          <button type="button" className="af-button af-secondary" onClick={onLoadMore}>
+            Load more
           </button>
         </div>
       )}
@@ -618,10 +625,10 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
   const season = selected ?? initialSeason ?? seasons[0]?.season_number;
   const [results, setResults] = useState<{ season: number; episodes: Episode[] }>();
   const [error, setError] = useState('');
-  const [range, setRange] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(episodeBatchSize);
+  const [episodeQuery, setEpisodeQuery] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [markingSeason, setMarkingSeason] = useState(false);
-  const [showAllMobile, setShowAllMobile] = useState(false);
   const [audioMode, setAudioMode] = useState<'sub' | 'dub'>(() => {
     if (!isAnimeTitle) return 'sub';
     const saved = readAnimeAudioPreference(item.key);
@@ -639,7 +646,7 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
   }, [season, readSeason, attempt]);
 
   const currentSeasonObj = seasons.find(entry => entry.season_number === season);
-  const episodes = results?.season === season ? (results?.episodes ?? []) : [];
+  const episodes = useMemo(() => (results?.season === season ? (results?.episodes ?? []) : []), [results, season]);
   const seasonHasDub = episodes.some(ep => ep.dub_aired !== undefined || Boolean(ep.dub_air_date));
   const dubAvailable = isAnimeTitle && (showHasDub || seasonHasDub);
   const effectiveAudio = resolveEffectiveAudio(isAnimeTitle, dubAvailable, audioMode);
@@ -647,16 +654,16 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
   const aired = isDubView ? episodes.filter(ep => ep.dub_aired === true) : episodes.filter(isAired);
   const watched = aired.filter(episode => controls.library.watched[episodeKey(item, episode)]).length;
   const unwatchedAired = aired.filter(episode => !controls.library.watched[episodeKey(item, episode)]);
-  const count = Math.ceil(episodes.length / episodeRangeSize);
-  const currentRange = Math.min(range, Math.max(0, count - 1));
-  const rangeStart = currentRange * episodeRangeSize;
-  const pageEpisodes = episodes.slice(rangeStart, rangeStart + episodeRangeSize);
+  const trimmedQuery = episodeQuery.trim();
+  const filteredEpisodes = useMemo(() => filterEpisodes(episodes, episodeQuery), [episodes, episodeQuery]);
+  const visibleEpisodes = filteredEpisodes.slice(0, visibleCount);
   const seasonYear = currentSeasonObj?.air_date?.slice(0, 4);
   const seasonFacts = [
     currentSeasonObj?.name,
     seasonYear,
     isDubView && seasonHasDub ? `${aired.length} of ${episodes.length} dubbed` : '',
     formatSeasonWatchedFact(aired.length, watched, episodes.length),
+    trimmedQuery ? `${filteredEpisodes.length} matching` : '',
   ].filter(Boolean).join(' · ');
 
   function handleAudioMode(next: 'sub' | 'dub') {
@@ -666,9 +673,14 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
 
   function selectSeason(seasonNumber: number) {
     setSelected(seasonNumber);
-    setRange(0);
-    setShowAllMobile(false);
+    setVisibleCount(episodeBatchSize);
+    setEpisodeQuery('');
     setError('');
+  }
+
+  function clearSearch() {
+    setEpisodeQuery('');
+    setVisibleCount(episodeBatchSize);
   }
 
   async function handleMarkSeasonWatched() {
@@ -689,17 +701,19 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
       error={error}
       loadedSeason={results?.season}
       episodes={episodes}
-      pageEpisodes={pageEpisodes}
+      filteredEpisodes={filteredEpisodes}
+      visibleEpisodes={visibleEpisodes}
+      searchQuery={episodeQuery}
       isDubView={isDubView}
       seasonHasDub={seasonHasDub}
       seasonName={currentSeasonObj?.name}
-      showAllMobile={showAllMobile}
       resumeEpisode={resumeEpisode}
       effectiveAudio={effectiveAudio}
       controls={controls}
       onRetry={() => { setError(''); setAttempt(value => value + 1); }}
       onSwitchToSub={() => handleAudioMode('sub')}
-      onShowAllMobile={() => setShowAllMobile(true)}
+      onLoadMore={() => setVisibleCount(current => current + episodeBatchSize)}
+      onClearSearch={clearSearch}
     />
   );
 
@@ -727,12 +741,16 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
         {unwatchedAired.length > 0 && <button type="button" className="af-button af-secondary af-control-compact af-tool-btn" disabled={!controls.ready || markingSeason} onClick={() => void handleMarkSeasonWatched()}>
           <Icon name="check" /><span>{markingSeason ? 'Marking…' : season === 0 ? 'Mark specials watched' : 'Mark season watched'}</span>
         </button>}
-        {count > 1 && <AfSelect size="compact"
-          ariaLabel="Episode range"
-          value={String(currentRange)}
-          options={buildEpisodeRangeOptions(episodes, count)}
-          onChange={value => { setRange(Number(value)); setShowAllMobile(false); }}
-        />}
+        {episodes.length > 1 && <label className="af-sr-field">
+          <span className="sr-only">Search episodes</span>
+          <input
+            type="search"
+            className="af-input af-control-compact af-episode-search"
+            placeholder="Search episode # or name"
+            value={episodeQuery}
+            onChange={event => { setEpisodeQuery(event.target.value); setVisibleCount(episodeBatchSize); }}
+          />
+        </label>}
       </div>
     </header>
 
@@ -859,7 +877,7 @@ function DetailsHeroSection({
     <section className={`af-hero af-details-hero af-cinema-hero ${item.backdrop ? '' : 'af-no-backdrop'}`}>
       {item.backdrop && <HeroBackdrop src={item.backdrop} sizes="100vw" />}
       <div className="af-wrap af-hero-inner">
-        <a className="af-text-link af-back" href={previousBrowse(isAnime(item.originalLanguage, item.genreIds) ? 'anime' : (type === 'movie' ? 'movies' : 'tv'))}><Icon name="left" /> Back to browse</a>
+        <a className="af-text-link af-back" href={previousBrowse(isAnimeTitle(item) ? 'anime' : (type === 'movie' ? 'movies' : 'tv'))}><Icon name="left" /> Back to browse</a>
         <div className="af-details-main af-hero-split">
           {!item.backdrop && item.poster && <Artwork className="af-fallback-poster" src={item.poster} fallback={<span className="af-fallback-poster af-art-fallback"><Icon name="film" /></span>} />}
           <div className="af-copy">
@@ -1092,7 +1110,7 @@ function useTitleDetailsData(type: MediaType, id: number) {
   const item = useMemo(() => details && { ...normalizeTitle(details, type), totalEpisodes: regularSeriesCounts(details).episodes }, [details, type]);
 
   useEffect(() => {
-    if (item && isAnime(item.originalLanguage, item.genreIds)) {
+    if (item && isAnimeTitle(item)) {
       window.dispatchEvent(new CustomEvent('afterframe-section', { detail: 'anime' }));
     }
   }, [item]);
@@ -1137,7 +1155,11 @@ function buildDetailsViewModel(options: {
     type === 'tv' ? status : '',
   ].filter((value): value is string => Boolean(value));
 
-  const count = Object.keys(watched).filter(key => key.startsWith(`${item.key}/`) && !isSpecialEpisodeKey(key)).length;
+  const count = new Set(
+    Object.keys(watched)
+      .filter(key => key.startsWith(`${item.key}/`) && !isSpecialEpisodeKey(key))
+      .map(normalizeEpisodeKey),
+  ).size;
   const resumeEpisode = resume?.episode;
   const canShowOptimistic = !selectionResolved && regular.length > 0 && (!item.date || item.date <= today());
   const optimisticEpisode = canShowOptimistic ? { season: regular[0].season_number, number: 1, title: 'Episode 1' } : undefined;
@@ -1156,7 +1178,7 @@ function buildDetailsViewModel(options: {
 
 export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; id: number; controls: LibraryControls }>) {
   const { details, item, error, related, relatedError, imdb, mal, retryDetails, retryRelated } = useTitleDetailsData(type, id);
-  const animeTitle = Boolean(item && type === 'tv' && isAnime(item.originalLanguage, item.genreIds));
+  const animeTitle = Boolean(item && type === 'tv' && isAnimeTitle(item));
   const filler = useFillerGuide(id, animeTitle);
   const [logoFailed, setLogoFailed] = useState(false);
   const [trailerOpen, setTrailerOpen] = useState(false);
@@ -1269,6 +1291,9 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
           watchedCount={view.count}
           totalEpisodes={item.totalEpisodes}
           library={controls.library}
+          ready={controls.ready}
+          fillerGuide={filler.guide}
+          skipFiller={animeTitle && controls.library.preferences.skipFiller === true}
         />
       )}
       {type === 'tv' && <Episodes
@@ -1278,7 +1303,7 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
         resumeEpisode={view.resumeEpisode}
         controls={controls}
         readSeason={readSeason}
-        isAnimeTitle={isAnime(item.originalLanguage, item.genreIds)}
+        isAnimeTitle={isAnimeTitle(item)}
         showHasDub={Boolean(details.anime_dub?.available)}
         fillerGuide={filler.guide}
         fillerLoading={filler.loading}

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { playbackLanguage } from '@afterframe/shared/subtitles';
@@ -321,5 +323,103 @@ describe('DetailsPage & ComicDetailsPage regressions', () => {
     await waitFor(() => expect(screen.getByText('Premiere')).toBeTruthy());
     expect(screen.getByRole('button', { name: 'Dub' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByRole('link', { name: /Play S1 E1/i })).toBeNull();
+  });
+
+  it('replaces episode range pagination with Load more and searches episodes by number or name across the season', async () => {
+    window.history.replaceState(null, '', '/tv/73223');
+    const episodes = Array.from({ length: 120 }, (_, index) => {
+      const number = index + 1;
+      let name = `Black Clover Chapter ${number}`;
+      if (number === 100) name = "We Won't Lose to You";
+      if (number === 105) name = 'Smiles, Tears';
+      return { season_number: 1, episode_number: number, name, air_date: '2019-01-01', runtime: 24 };
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/tv/73223') {
+        return new Response(JSON.stringify({
+          id: 73223,
+          name: 'Black Clover',
+          original_language: 'ja',
+          first_air_date: '2017-10-03',
+          status: 'Returning Series',
+          number_of_seasons: 1,
+          number_of_episodes: 120,
+          genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 120, air_date: '2017-10-03' }],
+        }), { status: 200 });
+      }
+      if (url === '/api/tv/73223/season/1') return new Response(JSON.stringify({ episodes }), { status: 200 });
+      if (url === '/api/tv/73223/related') return new Response(JSON.stringify({ results: [] }), { status: 200 });
+      if (url === '/api/tv/73223/ratings-map') return new Response(JSON.stringify({ seasons: [] }), { status: 200 });
+      if (url === '/api/anime/tv/73223/filler') return new Response(JSON.stringify({ status: 'unavailable' }), { status: 200 });
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const { container } = render(<DetailsPage type="tv" id={73223} controls={makeControls()} />);
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Black Clover Chapter 1' })).toBeTruthy());
+    expect(screen.queryByRole('combobox', { name: 'Episode range' })).toBeNull();
+    expect(container.querySelectorAll('.af-episode-card')).toHaveLength(24);
+    expect(screen.getByText('Showing 24 of 120 episodes')).toBeTruthy();
+
+    // Progressive Load more reveals the next 24 episodes
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(container.querySelectorAll('.af-episode-card')).toHaveLength(48);
+    expect(screen.getByRole('link', { name: 'Black Clover Chapter 25' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Black Clover Chapter 48' })).toBeTruthy();
+
+    // Search by episode number finds episodes beyond the currently loaded batch
+    const searchInput = screen.getByRole('searchbox', { name: 'Search episodes' });
+    fireEvent.change(searchInput, { target: { value: '105' } });
+    expect(screen.getByRole('link', { name: 'Smiles, Tears' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Black Clover Chapter 1' })).toBeNull();
+
+    // Search with prefixed format like "ep 100" ranks exact episode match first
+    fireEvent.change(searchInput, { target: { value: 'ep 100' } });
+    const cards = container.querySelectorAll('.af-episode-card .af-episode-title');
+    expect(cards[0]?.textContent).toBe("We Won't Lose to You");
+
+    // Search by episode title
+    fireEvent.change(searchInput, { target: { value: 'smiles' } });
+    expect(screen.getByRole('link', { name: 'Smiles, Tears' })).toBeTruthy();
+
+    // No-match state offers Clear search
+    fireEvent.change(searchInput, { target: { value: 'no-such-episode-xyz' } });
+    expect(screen.getByText('No matching episodes')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(container.querySelectorAll('.af-episode-card')).toHaveLength(24);
+  });
+
+  it('renders the full Details hero description without CSS line-clamping', async () => {
+    const longOverview = "Matt Hagen's meteoric rise from Gotham street kid to Hollywood leading man is tragically cut short when a local crime boss's actions leave him horribly disfigured. Abandoned by his team and with nothing left, Matt seeks out a mysterious scientist who promises to restore his face at a terrifying cost.";
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/movie/555101') {
+        return new Response(JSON.stringify({
+          id: 555101,
+          title: 'Clayface',
+          release_date: '2026-10-19',
+          runtime: 109,
+          overview: longOverview,
+          genres: [{ id: 27, name: 'Horror' }],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    });
+
+    const { container } = render(<DetailsPage type="movie" id={555101} controls={makeControls()} />);
+    const overviewEl = await waitFor(() => {
+      const el = container.querySelector('.af-hero-split .af-overview');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(overviewEl.textContent).toBe(longOverview);
+
+    const css = readFileSync(resolve(__dirname, '../styles.css'), 'utf8');
+    const ruleMatch = css.match(/\.af-hero-split\s+\.af-overview\s*\{([^}]*)\}/);
+    expect(ruleMatch).not.toBeNull();
+    expect(ruleMatch![1]).not.toMatch(/line-clamp/);
+    expect(ruleMatch![1]).not.toMatch(/overflow\s*:\s*hidden/);
   });
 });

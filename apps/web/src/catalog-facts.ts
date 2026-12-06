@@ -1,4 +1,4 @@
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnimeTitle } from '@afterframe/shared/discover';
 import { useEffect, useRef, useState } from 'react';
 import { request, today, type CatalogFact, type CatalogRating, type Title } from './catalog';
 
@@ -39,12 +39,12 @@ export function applyCatalogFact(item: Title, fact?: CatalogFact): Title {
   };
 }
 
-type FactCandidate = Pick<Title, 'key' | 'type' | 'date' | 'status' | 'genreIds' | 'originalLanguage' | 'mal'>;
+type FactCandidate = Pick<Title, 'key' | 'type' | 'date' | 'status' | 'genreIds' | 'originalLanguage' | 'originCountries' | 'mal'>;
 
 export function needsLiveCatalogFact(item: FactCandidate | undefined, cached?: CatalogFact): boolean {
   if (!cached?.rating && cached?.ratingStatus !== 'unrated') return true;
   if (!item) return false;
-  if (isAnime(item.originalLanguage, item.genreIds) && cached.mal == null && item.mal == null) return true;
+  if (isAnimeTitle(item) && cached.mal == null && item.mal == null) return true;
   if (item.type === 'movie' && !cached.status && !item.status && (!item.date || item.date > today())) return true;
   return false;
 }

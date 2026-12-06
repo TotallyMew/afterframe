@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { isAnime, matchesVideoCategory, videoKindLabel } from '@afterframe/shared/discover';
+import { isAnimeTitle, matchesVideoCategory, videoKindLabel } from '@afterframe/shared/discover';
 import { useMemo, useRef, useState } from 'react';
 import { comicCover, libraryItemHref, playHref, type Comic, type Title } from '../catalog';
 import { Artwork, Icon, tmdbImageSet } from '../components';
@@ -47,7 +47,7 @@ export function estimatedSessionMinutes(item: SavedTitle): number | null {
   if (item.type === 'comic') return null;
   if (item.type === 'movie') return item.duration && item.duration > 0 ? item.duration : null;
   if (item.duration && item.duration > 0) return item.duration;
-  return isAnime(item.originalLanguage, item.genreIds) ? 24 : 45;
+  return isAnimeTitle(item) ? 24 : 45;
 }
 
 export function filterPickCandidates(

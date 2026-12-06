@@ -110,6 +110,38 @@ test('preview uses two workers, shares title requests, preserves order, and isol
   assert.equal(results.filter(result => result.item).length, 9);
 });
 
+test('preview retries a season after a transient loadTitle failure instead of caching the rejection', async () => {
+  let s2Attempts = 0;
+  const results = await resolveMalImportEntries(
+    [
+      { ...entry, id: 10 },
+      { ...entry, id: 11 },
+      { ...entry, id: 12 },
+    ],
+    {
+      loadTitle: async (_type, _id, season) => {
+        if (!season) return details;
+        if (season === '2') {
+          s2Attempts++;
+          if (s2Attempts === 1) throw new Error('Transient season error');
+        }
+        return { episodes: [1, 2].map(number => ({ season_number: Number(season), episode_number: number, name: `Episode ${number}`, air_date: '2020-01-01' })) };
+      },
+      resolveEntry: (row, { loadTitle, signal }) => resolveMalImportEntry(row, {
+        findCatalog: async () => [{ type: 'tv', id: 1 }],
+        loadTitle,
+        resolveEpisode: async (_type, _id, season, episode) => ({ malId: season === 1 ? 10 : 12, episode }),
+        loadMalEpisodes: async () => ({}),
+        signal,
+      }),
+    },
+  );
+  assert.equal(s2Attempts, 2);
+  assert.equal(results[0].coverageComplete, false);
+  assert.equal(results[2].coverageComplete, true);
+  assert.deepEqual(results[2].watched, ['tv-1/cinesrc-s2e1', 'tv-1/cinesrc-s2e2']);
+});
+
 test('cancelled previews stop scheduling additional titles and seasons', async () => {
   const controller = new AbortController();
   let titleCalls = 0;

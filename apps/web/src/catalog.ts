@@ -28,6 +28,8 @@ export interface RawTitle {
   genre_ids?: number[];
   genres?: { id: number; name: string }[];
   original_language?: string;
+  origin_country?: string[];
+  production_countries?: { iso_3166_1?: string }[];
   runtime?: number;
   imdb_id?: string;
   external_ids?: { imdb_id?: string };
@@ -49,6 +51,7 @@ export interface Title {
   genre?: string;
   genreIds?: number[];
   originalLanguage?: string;
+  originCountries?: string[];
   archiveId?: string;
   duration?: number;
   imdb?: string;
@@ -144,6 +147,7 @@ export interface DetailsVideo {
 
 export interface Details extends RawTitle {
   status?: string;
+  episode_run_time?: number[];
   number_of_seasons?: number;
   number_of_episodes?: number;
   seasons?: Season[];
@@ -264,7 +268,10 @@ export function normalizeTitle(raw: RawTitle, type = raw.media_type): Title {
     year: date?.slice(0, 4), date, status: raw.catalog_facts?.status ?? raw.status, description: raw.overview,
     poster: imagePath(raw.poster_path), backdrop: imagePath(raw.backdrop_path, 'w1280'),
     genre: raw.genres?.[0]?.name || genres[genreIds?.[0] ?? 0], genreIds,
-    originalLanguage: raw.original_language, duration: raw.runtime || undefined,
+    originalLanguage: raw.original_language,
+    originCountries: (raw.origin_country ?? raw.production_countries?.map(country => country.iso_3166_1))
+      ?.filter((country): country is string => typeof country === 'string' && /^[A-Z]{2}$/.test(country)),
+    duration: raw.runtime || undefined,
     imdb: raw.external_ids?.imdb_id || raw.imdb_id, rating: raw.catalog_facts?.rating ?? undefined, mal: raw.catalog_facts?.mal ?? undefined,
     ratingStatus: raw.catalog_facts?.ratingStatus,
   };
@@ -387,6 +394,34 @@ export function episodeLabel(episode: Episode) {
 
 export function episodeKey(item: Pick<Title, 'key'>, episode: Episode) {
   return `${item.key}/cinesrc-s${episode.season_number}e${episode.episode_number}`;
+}
+
+const episodeNumberQueryPattern = /^(?:(?:ep(?:isode)?\.?\s*|e|#)\s*)?(\d+)$/i;
+
+export function filterEpisodes(episodes: readonly Episode[], query: string): Episode[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [...episodes];
+  const numberMatch = episodeNumberQueryPattern.exec(needle);
+  const digits = numberMatch?.[1];
+  const targetNumber = digits ? Number(digits) : null;
+  const matches = episodes.filter(ep => {
+    const epNum = String(ep.episode_number);
+    const title = (ep.name || '').toLowerCase();
+    const code = `s${ep.season_number}e${ep.episode_number}`;
+    const spacedCode = `s${ep.season_number} e${ep.episode_number}`;
+    if (digits && (epNum === digits || epNum.includes(digits))) return true;
+    return title.includes(needle)
+      || `episode ${epNum}`.includes(needle)
+      || `e${epNum}`.includes(needle)
+      || code.includes(needle)
+      || spacedCode.includes(needle);
+  });
+  if (targetNumber === null) return matches;
+  return matches.sort((a, b) => {
+    const aExact = a.episode_number === targetNumber ? 0 : 1;
+    const bExact = b.episode_number === targetNumber ? 0 : 1;
+    return aExact - bExact;
+  });
 }
 
 export function today() {

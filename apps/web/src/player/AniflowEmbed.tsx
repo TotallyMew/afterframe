@@ -90,6 +90,7 @@ export function AniflowEmbed({
     const timeout = window.setTimeout(() => {
       callbacks.current.onStatus({ message: 'AniFlow is taking longer than expected. Reload the player or try another source.', canRetry: true });
     }, 30_000);
+    let lastPaused = false;
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== aniflowOrigin || !frameRef.current || event.source !== frameRef.current.contentWindow) return;
       const parsed = readAniflowEvent(event.data);
@@ -109,7 +110,12 @@ export function AniflowEmbed({
         clearTimeout(timeout);
         callbacks.current.onStatus({ message: '', canRetry: false });
       }
-      const paused = typeof data.paused === 'boolean' ? data.paused : name === 'pause' || name === 'ended' || name === 'complete';
+      let paused: boolean;
+      if (typeof data.paused === 'boolean') paused = data.paused;
+      else if (name === 'pause' || name === 'ended' || name === 'complete') paused = true;
+      else if (name === 'play') paused = false;
+      else paused = lastPaused;
+      lastPaused = paused;
       callbacks.current.onPlayback(validPosition ? { currentTime: Math.min(currentTime, duration), duration, paused } : null, name);
     };
     window.addEventListener('message', onMessage);

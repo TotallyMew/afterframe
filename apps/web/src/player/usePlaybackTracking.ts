@@ -30,6 +30,7 @@ export interface PlaybackTrackingOptions {
   media: ActiveMedia;
   provider: AnimeProvider;
   externalControls: boolean;
+  disableAutoAdvance?: boolean;
   position: PlaybackPosition;
   ended: boolean;
   segments: SkipSegment[];
@@ -60,7 +61,7 @@ export interface PlaybackTrackingOptions {
 
 export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   const {
-    media, provider, externalControls, position, ended, segments, adjacent, pref,
+    media, provider, externalControls, disableAutoAdvance = false, position, ended, segments, adjacent, pref,
     controlsRef, displayItemRef, displayEpisodeRef, positionRef, segmentsRef, providerRef,
     trackingRef, historyRef, completedRef, endedRef, unidentifiedEpisodeRef,
     sourceRevisionRef, segmentDurationRef, autoSkippedRef, skippedToRef,
@@ -240,7 +241,7 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   const autoSkipReady = introAutoSkipReady(activeSegment, position.currentTime);
 
   useEffect(() => {
-    if (!activeSegment || !autoSkipReady || position.paused || position.seeking || autoSkippedRef.current.has(activeSegment)) return;
+    if (disableAutoAdvance || !activeSegment || !autoSkipReady || position.paused || position.seeking || autoSkippedRef.current.has(activeSegment)) return;
     if (activeSegment.autoSkip === false) return;
     const isEndKind = activeSegment.kind === 'credits' || activeSegment.kind === 'preview';
     const reachesEnd = endSegmentReachesEnd(activeSegment, segments, position.duration);
@@ -253,13 +254,13 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
       if (isEndKind && reachesEnd) checkForCompletion(positionRef.current);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSegment, autoSkipReady, segments, position.paused, position.seeking, position.duration, adjacent.next, adjacent.ready, media.episode, allowAutoplay, countdownCancelled, pref, skipSegment, checkForCompletion]);
+  }, [disableAutoAdvance, activeSegment, autoSkipReady, segments, position.paused, position.seeking, position.duration, adjacent.next, adjacent.ready, media.episode, allowAutoplay, countdownCancelled, pref, skipSegment, checkForCompletion]);
 
   const inEndingForNext = endSegmentReachesEnd(activeSegment, segments, position.duration)
     && !position.paused && !position.seeking && !unidentifiedEpisodeRef.current;
 
   useEffect(() => {
-    if (!adjacent.next || (externalControls && provider !== 'aniflow') || !allowAutoplay || countdownCancelled || (!ended && !inEndingForNext)) {
+    if (disableAutoAdvance || !adjacent.next || (externalControls && provider !== 'aniflow') || !allowAutoplay || countdownCancelled || (!ended && !inEndingForNext)) {
       setCountdown(null);
       return;
     }
@@ -278,7 +279,7 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     }, 250);
     return () => clearInterval(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adjacent.next, externalControls, provider, ended, inEndingForNext, countdownCancelled, allowAutoplay, checkForCompletion]);
+  }, [disableAutoAdvance, adjacent.next, externalControls, provider, ended, inEndingForNext, countdownCancelled, allowAutoplay, checkForCompletion]);
 
   return {
     persistPlayback,

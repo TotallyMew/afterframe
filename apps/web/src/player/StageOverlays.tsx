@@ -189,6 +189,8 @@ function PlayerPauseOverlay({
   displayTime,
   ended,
   autoplayBlocked,
+  partyLocked,
+  partyHostName,
   mediaEmbed,
   onPlay,
 }: Readonly<{
@@ -198,13 +200,24 @@ function PlayerPauseOverlay({
   displayTime: number;
   ended: boolean;
   autoplayBlocked: boolean;
+  partyLocked?: boolean;
+  partyHostName?: string;
   mediaEmbed: boolean;
   onPlay: () => void;
 }>) {
-  const showPlayBtn = (position.paused || ended || autoplayBlocked) && (position.duration > 0 || !mediaEmbed);
+  const showPlayBtn = (autoplayBlocked || (!partyLocked && (position.paused || ended))) && (position.duration > 0 || !mediaEmbed);
+  const statusText = autoplayBlocked && partyLocked
+    ? `Synced to ${partyHostName || 'host'} · Tap to resume audio`
+    : ended
+      ? 'Finished'
+      : displayTime <= 0
+        ? 'Ready to play'
+        : partyLocked
+          ? `Paused · ${partyHostName || 'Host'} controls playback`
+          : 'Paused';
   return <div className="af-player-pause">
     <div className="af-player-pause-copy" aria-hidden="true">
-      <p className="af-player-pause-status">Paused</p>
+      <p className="af-player-pause-status">{statusText}</p>
       <p className="af-player-pause-title">{titleText}</p>
       {subTitleText && <p className="af-player-pause-desc">{subTitleText}</p>}
       {position.duration > 0 && <p className="af-player-remaining af-tabular">{formatClock(Math.max(0, position.duration - displayTime))} remaining</p>}
@@ -212,10 +225,10 @@ function PlayerPauseOverlay({
     {showPlayBtn && <button
       type="button"
       className="af-pause-center-play"
-      aria-label={ended ? 'Replay video' : 'Resume playback'}
+      aria-label={autoplayBlocked ? 'Resume synced playback' : ended ? 'Replay video' : 'Resume playback'}
       onClick={onPlay}
     >
-      {ended ? <PlayerGlyph name="replay" /> : <Icon name="play" />}
+      {ended && !autoplayBlocked ? <PlayerGlyph name="replay" /> : <Icon name="play" />}
     </button>}
   </div>;
 }
@@ -224,6 +237,7 @@ function MobileTransportControls({
   adjacent,
   position,
   ended,
+  partyLocked,
   onNavigateEpisode,
   onJumpPlayback,
   onTogglePlay,
@@ -231,10 +245,12 @@ function MobileTransportControls({
   adjacent: { previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string }; ready: boolean };
   position: PlaybackPosition;
   ended: boolean;
+  partyLocked?: boolean;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
   onJumpPlayback: (delta: number) => void;
   onTogglePlay: () => void;
 }>) {
+  if (partyLocked) return null;
   const noDuration = position.duration <= 0;
   const playMeta = mobilePlayMeta(ended, position.paused);
   return <section className="af-mobile-transport" aria-label="Touch playback controls">
@@ -361,10 +377,11 @@ export function StageStatusOverlays({
   return <>
     {showCineLoading && <div className="af-embed-loading">
       {backdrop && <img src={backdrop} alt="" />}
-      <output className="af-embed-loading-pill">
-        <span className="af-spinner" aria-hidden="true" />
-        <span>{embedStatusMessage}</span>
-      </output>
+      <div className="af-player-loading-content">
+        <progress className="af-playback-spinner" aria-label="Loading video" />
+        <p className="af-player-loading-title">Preparing your video</p>
+        <output className="af-player-loading-detail">{embedStatusMessage}</output>
+      </div>
     </div>}
 
     {showCineRecovery && <EmbedRecoveryCard
@@ -393,7 +410,10 @@ export function StageStatusOverlays({
       <span>{tapSeek.side === 'left' ? `« ${tapSeek.seconds}s` : `${tapSeek.seconds}s »`}</span>
     </div>}
 
-    {buffering && <output className="af-video-buffering">Buffering…</output>}
+    {buffering && !showCineLoading && !showCineRecovery && !showVideoError && <div className="af-video-buffering">
+      <progress className="af-playback-spinner" aria-label="Buffering video" />
+      <output>Buffering…</output>
+    </div>}
 
     {showVideoError && <VideoErrorOverlay
       direct={direct}
@@ -418,6 +438,8 @@ export function StagePlayerOverlay({
   displayTime,
   ended,
   autoplayBlocked,
+  partyLocked,
+  partyHostName,
   mediaEmbed,
   adjacent,
   captions,
@@ -445,6 +467,8 @@ export function StagePlayerOverlay({
   displayTime: number;
   ended: boolean;
   autoplayBlocked: boolean;
+  partyLocked?: boolean;
+  partyHostName?: string;
   mediaEmbed: boolean;
   adjacent: { previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string }; ready: boolean };
   captions: ReactNode;
@@ -464,7 +488,7 @@ export function StagePlayerOverlay({
   controlsNode: ReactNode;
 }>) {
   if (!showOverlay) {
-    if (countdown === null || !adjacent.next) return null;
+    if (partyLocked || countdown === null || !adjacent.next) return null;
     return <div className="af-player-lower">
       <NextEpisodeCountdownCard
         nextEpisode={adjacent.next}
@@ -485,6 +509,8 @@ export function StagePlayerOverlay({
       displayTime={displayTime}
       ended={ended}
       autoplayBlocked={autoplayBlocked}
+      partyLocked={partyLocked}
+      partyHostName={partyHostName}
       mediaEmbed={mediaEmbed}
       onPlay={onPlay}
     />
@@ -493,6 +519,7 @@ export function StagePlayerOverlay({
       adjacent={adjacent}
       position={position}
       ended={ended}
+      partyLocked={partyLocked}
       onNavigateEpisode={onNavigateEpisode}
       onJumpPlayback={onJumpPlayback}
       onTogglePlay={onTogglePlay}
@@ -511,7 +538,7 @@ export function StagePlayerOverlay({
     {mediaEmbed && captions}
 
     <div className="af-player-lower">
-      {countdown !== null && adjacent.next && <NextEpisodeCountdownCard
+      {!partyLocked && countdown !== null && adjacent.next && <NextEpisodeCountdownCard
         nextEpisode={adjacent.next}
         countdown={countdown}
         nextStillUrl={nextStillUrl}
@@ -520,12 +547,13 @@ export function StagePlayerOverlay({
         onCancel={onCancelCountdown}
       />}
 
-      {activeSegment && <button type="button" className="af-player-skip" data-kind={activeSegment.kind} onClick={() => onSkipSegment(activeSegment)}>
+      {!partyLocked && activeSegment && <button type="button" className="af-player-skip" data-kind={activeSegment.kind} onClick={() => onSkipSegment(activeSegment)}>
+        <PlayerGlyph name="next" />
         <span>Skip {segmentNames[activeSegment.kind].toLowerCase()}</span>
         <kbd className="af-kbd af-skip-kbd">S</kbd>
       </button>}
 
-      {!activeSegment && undoSkip && <output className="af-player-undo-skip">
+      {!partyLocked && !activeSegment && undoSkip && <output className="af-player-undo-skip">
         <span>Skipped {segmentNames[undoSkip.kind].toLowerCase()}</span>
         <button type="button" className="af-text-link" onClick={onRevertSkip}>Undo</button>
       </output>}

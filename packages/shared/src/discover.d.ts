@@ -11,12 +11,15 @@ export interface ClassifiableMedia {
   media_type?: string;
   originalLanguage?: string;
   original_language?: string;
+  originCountries?: string[];
+  origin_country?: string[];
+  production_countries?: { iso_3166_1?: string }[];
   genreIds?: number[];
   genre_ids?: number[];
   genres?: { id: number | string }[];
 }
 
-export function isAnime(originalLanguage?: string, genreIds?: number[]): boolean;
+export function isAnime(originalLanguage?: string, genreIds?: number[], originCountries?: string[]): boolean;
 export function isAnimeTitle(item?: ClassifiableMedia | null): boolean;
 export function videoCategory(item?: ClassifiableMedia | null): VideoCategory | 'comic';
 export function matchesVideoCategory(item: ClassifiableMedia | null | undefined, filter?: string): boolean;
@@ -36,6 +39,6 @@ export function discoverParams(
   collection?: string,
 ): Record<string, string | number>;
 export function matchesCatalog(
-  item: { year?: string | number; genreIds?: number[]; categories?: string[]; genre?: string; originalLanguage?: string },
+  item: ClassifiableMedia & { year?: string | number; categories?: string[]; genre?: string },
   filters: { category?: string; decade?: number; from?: number; to?: number },
 ): boolean;

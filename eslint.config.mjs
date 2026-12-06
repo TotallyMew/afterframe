@@ -7,7 +7,7 @@ export default tseslint.config(
   { ignores: ['**/dist/**', '**/node_modules/**'] },
   js.configs.recommended,
   {
-    files: ['apps/api/**/*.mjs', 'packages/shared/src/**/*.js'],
+    files: ['apps/api/**/*.mjs', 'apps/anime-api/**/*.mjs', 'packages/shared/src/**/*.js'],
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',

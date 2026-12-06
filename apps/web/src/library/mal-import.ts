@@ -124,12 +124,14 @@ export function buildMalLibraryImport(matches: MalMatch[], library: Library, ove
       if (!alreadyWatched(episode)) watched[episode] = { item, updated: now };
       if (episode.includes('/')) watchedSeries.add(key);
     }
-    const ordered = [...group].sort((a, b) => (b.position ?? 0) - (a.position ?? 0) || b.entry.updated - a.entry.updated);
-    let status = group.some(match => match.entry.status === 'watching') ? 'watching' as const : ordered[0].entry.status;
+    const mainGroup = group.filter(match => !((match.position ?? 0) > 0 && (match.position ?? 0) < 100000));
+    const statusGroup = mainGroup.length ? mainGroup : group;
+    const ordered = [...statusGroup].sort((a, b) => (b.position ?? 0) - (a.position ?? 0) || b.entry.updated - a.entry.updated);
+    let status = statusGroup.some(match => match.entry.status === 'watching') ? 'watching' as const : ordered[0].entry.status;
     const hasHistory = watchedSeries.has(key);
     if (item.type === 'tv' && (status === 'completed' || (status === 'planned' && hasHistory))) {
       const aired = new Set(group.flatMap(match => match.aired ?? []));
-      const allWatched = group.every(match => match.coverageComplete) && aired.size > 0
+      const allWatched = group.some(match => match.coverageComplete) && aired.size > 0
         && [...aired].every(episode => alreadyWatched(episode) || watched[episode]);
       status = allWatched ? 'completed' : 'watching';
     }

@@ -4,16 +4,19 @@
   "workspaces": [
     "packages/shared",
     "apps/api",
+    "apps/anime-api",
     "apps/web",
     "afterframe"
   ],
   "scripts": {
     "build": "npm run build --workspace @afterframe/web",
     "dev:api": "npm start --workspace @afterframe/api",
+    "dev:anime": "npm start --workspace @afterframe/anime-api",
     "dev:web": "npm run dev --workspace @afterframe/web",
     "test": "npm test --workspace @afterframe/api && npm test --workspace @afterframe/web",
+    "test:anime": "npm test --workspace @afterframe/anime-api",
     "typecheck": "npm run typecheck --workspace @afterframe/web && npm run typecheck --workspace @afterframe/api",
-    "lint": "eslint apps/api apps/web/src packages/shared/src"
+    "lint": "eslint apps/api apps/anime-api apps/web/src packages/shared/src"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

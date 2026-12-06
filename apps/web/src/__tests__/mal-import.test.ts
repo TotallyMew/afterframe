@@ -42,6 +42,19 @@ describe('MyAnimeList import', () => {
     const currentSeason = { ...match, aired: match.watched };
     const futureSeason = { ...match, entry: { ...entry, id: 11, status: 'planned' as const, watched: 0 }, watched: [], aired: match.watched, position: 200002 };
     expect(buildMalLibraryImport([currentSeason, futureSeason], empty()).saved?.[item.key].watchStatus).toBe('completed');
+    // A transient coverage miss on one season must not downgrade the series when another season in the same group has complete aired coverage and all episodes are watched.
+    const partialS1: MalMatch = { ...match, coverageComplete: false, aired: ['tv-1/cinesrc-s1e1', 'tv-1/cinesrc-s1e2'] };
+    expect(buildMalLibraryImport([partialS1, second], empty()).saved?.[item.key].watchStatus).toBe('completed');
+    // A Season 0 special/OVA marked Watching must not override a completed main series.
+    const watchingSpecial: MalMatch = {
+      ...match,
+      entry: { ...entry, id: 12, title: 'Final Chapters Special', status: 'watching', watched: 1, total: 2 },
+      watched: ['tv-1/cinesrc-s0e36'],
+      position: 37,
+    };
+    expect(buildMalLibraryImport([match, second, watchingSpecial], empty()).saved?.[item.key].watchStatus).toBe('completed');
+    // A special-only group still stays Watching when regular episodes are unwatched.
+    expect(buildMalLibraryImport([watchingSpecial], empty()).saved?.[item.key].watchStatus).toBe('watching');
   });
 
   it('keeps existing statuses and scores by default and merges episode marks idempotently', () => {

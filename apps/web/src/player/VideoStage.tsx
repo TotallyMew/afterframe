@@ -1,5 +1,5 @@
 import { archiveFileUrl } from '@afterframe/shared/catalog';
-import { isAnime } from '@afterframe/shared/discover';
+import { isAnimeTitle } from '@afterframe/shared/discover';
 import {
   bufferedIntervals, preferenceDefaults, viewingSession,
   type PlaybackPosition, type SkipSegment, type ViewingSession,
@@ -30,6 +30,7 @@ import {
   type ActiveMedia, type AnimeProvider, type CineRestoreState, type VideoWithAudioTracks,
 } from './types';
 import { usePlaybackTracking } from './usePlaybackTracking';
+import type { VideoStagePartyControl } from './WatchParty';
 
 function resolvePreferredSubtitleLang(prefs: LibraryControls['library']['preferences']): string {
   if (!(prefs.subtitles ?? preferenceDefaults.subtitles)) return '';
@@ -68,11 +69,14 @@ function applyNativeVideoCommand(
   command: string,
   args: unknown[],
   tracking: ViewingSession,
+  onAutoplayBlocked?: () => void,
 ) {
   if (!video) return;
   switch (command) {
     case 'play':
-      void video.play().catch(() => {});
+      void video.play().catch(err => {
+        if (err?.name === 'NotAllowedError') onAutoplayBlocked?.();
+      });
       break;
     case 'pause':
       video.pause();
@@ -137,10 +141,11 @@ interface VideoStageProps {
   episodesOpen?: boolean;
   onToggleEpisodes?: () => void;
   episodesDrawer?: ReactNode;
+  watchParty?: VideoStagePartyControl;
 }
 
 function deriveStageMode(media: ActiveMedia, initialProvider: AnimeProvider | null, provider: AnimeProvider, providerControls: boolean) {
-  const animeEligible = Boolean(media.embed && isAnime(media.item.originalLanguage, media.item.genreIds));
+  const animeEligible = Boolean(media.embed && isAnimeTitle(media.item));
   const initialSelectedProvider: AnimeProvider = initialProvider === 'aniflow' ? 'aniflow' : animeEligible ? (initialProvider ?? 'emnex') : 'cinesrc';
   const isEmnex = Boolean(media.embed && provider === 'emnex');
   const isCineSrc = Boolean(media.embed && provider === 'cinesrc');
@@ -165,6 +170,7 @@ export function VideoStage({
   providerControls, onProviderControlsChange,
   preferredQuality, onPreferredQualityChange, onNavigateEpisode,
   theatreMode, onToggleTheatre, hasEpisodesDrawer, episodesOpen, onToggleEpisodes, episodesDrawer,
+  watchParty,
 }: Readonly<VideoStageProps>) {
   const initialMode = deriveStageMode(media, initialProvider, initialProvider ?? 'cinesrc', providerControls);
   const { animeEligible, initialSelectedProvider } = initialMode;
@@ -293,6 +299,22 @@ export function VideoStage({
   subTracksRef.current = subTracks;
   const subLoadingRef = useRef(false);
   const subDownloadRef = useRef<AbortController | null>(null);
+  const watchPartyRef = useRef(watchParty);
+  watchPartyRef.current = watchParty;
+  const bufferingRef = useRef(buffering);
+  bufferingRef.current = buffering;
+  const partyActive = Boolean(watchParty?.active);
+  const partyLocked = Boolean(watchParty?.active && !watchParty.canControl);
+  const joinedViaPartyRef = useRef(
+    typeof window !== 'undefined' && Boolean(new URLSearchParams(window.location.search).get('party')),
+  );
+  const inPartyMode = partyActive || joinedViaPartyRef.current;
+  const inPartyModeRef = useRef(inPartyMode);
+  inPartyModeRef.current = inPartyMode;
+  const suppressAutoplayRef = useRef(false);
+  suppressAutoplayRef.current = Boolean(watchParty?.active && watchParty.roomPaused);
+  const remoteSyncGuardRef = useRef<{ until: number; expectedPaused?: boolean } | null>(null);
+  const lastUserCommandAtRef = useRef(0);
 
   const selectProvider = useCallback((next: AnimeProvider) => {
     if (providerRef.current === next) return;
@@ -322,6 +344,9 @@ export function VideoStage({
     providerRef.current = next;
     setProvider(next);
     onProviderChange(next);
+    if (watchPartyRef.current?.active) {
+      watchPartyRef.current.onResyncRequest();
+    }
   }, [onProviderChange]);
 
   useEffect(() => {
@@ -340,7 +365,7 @@ export function VideoStage({
     const bar = controlsBarRef.current;
     const track = video?.textTracks?.[0];
     if (!video || !box || !bar || !track?.activeCues?.length || !video.videoHeight || !video.clientHeight) return;
-    const raised = box.matches('.controls-active, .is-paused, :has(:focus-visible, .af-player-menu[open])');
+    const raised = box.matches('.controls-active, .is-paused, :has(.af-player-menu[open])');
     const height = Math.min(video.clientHeight, (video.clientWidth * video.videoHeight) / video.videoWidth);
     const letterbox = (video.clientHeight - height) / 2;
     const controlsTop = bar.getBoundingClientRect().top - video.getBoundingClientRect().top;
@@ -366,11 +391,10 @@ export function VideoStage({
         idleTimerRef.current = window.setTimeout(hideWhenIdle, 2500);
         return;
       }
-      // TV remotes leave keyboard focus (and sometimes hover) on the last control.
-      // Park focus on the player so :focus-visible cannot pin the HUD open.
+      // Fullscreen and remote navigation can leave focus on the video, a skip
+      // prompt, or a control. Park it on the player before hiding the HUD.
       const focused = document.activeElement;
-      if (focused instanceof HTMLElement && box?.contains(focused)
-        && focused.closest('.af-player-header, .af-player-controls, .af-mobile-transport')) {
+      if (focused instanceof HTMLElement && focused !== box && box?.contains(focused)) {
         box.focus({ preventScroll: true });
       }
       setControlsActive(false);
@@ -393,9 +417,9 @@ export function VideoStage({
     subDownloadRef.current?.abort();
   }, []);
 
-  const sendCommand = useCallback((command: string, ...args: unknown[]) => {
+  const sendRawCommand = useCallback((command: string, ...args: unknown[]) => {
     if (!media.embed || providerRef.current === 'emnex') {
-      applyNativeVideoCommand(videoRef.current, command, args, trackingRef.current);
+      applyNativeVideoCommand(videoRef.current, command, args, trackingRef.current, () => setAutoplayBlocked(true));
       return;
     }
     const targetWindow = frameRef.current?.contentWindow;
@@ -419,7 +443,48 @@ export function VideoStage({
     targetWindow.postMessage({ type: 'cinesrc:command', command, args }, cineSrcOrigin);
   }, [media.embed]);
 
+  const sendCommand = useCallback((command: string, ...args: unknown[]) => {
+    const party = watchPartyRef.current;
+    const isPlaybackCommand = command === 'play' || command === 'pause' || command === 'seek' || command === 'setPlaybackRate';
+    if (party?.active && !party.canControl && isPlaybackCommand) {
+      showFeedback('Host-only controls');
+      return;
+    }
+    if (isPlaybackCommand) {
+      remoteSyncGuardRef.current = null;
+      lastUserCommandAtRef.current = Date.now();
+    }
+    sendRawCommand(command, ...args);
+
+    if (party?.active && party.canControl && isPlaybackCommand) {
+      const pos = positionRef.current;
+      const liveTime = Number.isFinite(pos.currentTime) ? pos.currentTime : 0;
+      const rate = speedRef.current || 1;
+      if (command === 'play') {
+        party.onUserControl({ action: 'play', currentTime: liveTime, paused: false, playbackRate: rate });
+      } else if (command === 'pause') {
+        party.onUserControl({ action: 'pause', currentTime: liveTime, paused: true, playbackRate: rate });
+      } else if (command === 'seek') {
+        const rawTarget = Number(args[0]);
+        if (Number.isFinite(rawTarget)) {
+          const target = pos.duration > 0 ? Math.max(0, Math.min(pos.duration, rawTarget)) : Math.max(0, rawTarget);
+          party.onUserControl({ action: 'seek', currentTime: target, paused: Boolean(pos.paused), playbackRate: rate });
+        }
+      } else if (command === 'setPlaybackRate') {
+        const nextRate = Number(args[0]);
+        if (Number.isFinite(nextRate) && nextRate > 0) {
+          party.onUserControl({ action: 'rate', currentTime: liveTime, paused: Boolean(pos.paused), playbackRate: nextRate });
+        }
+      }
+    }
+  }, [sendRawCommand, showFeedback]);
+
   const jumpPlayback = useCallback((delta: number) => {
+    const party = watchPartyRef.current;
+    if (party?.active && !party.canControl) {
+      showFeedback('Host-only controls');
+      return;
+    }
     const pos = positionRef.current;
     if (!Number.isFinite(pos.duration) || pos.duration <= 0) return;
     if (media.embed && providerRef.current === 'cinesrc') {
@@ -428,14 +493,18 @@ export function VideoStage({
       if (pending === undefined) {
         const waiting = relativeJumpRef.current !== undefined;
         relativeJumpRef.current = (relativeJumpRef.current ?? 0) + delta;
-        if (!waiting) sendCommand('getCurrentTime');
+        if (!waiting) sendRawCommand('getCurrentTime');
+        if (party?.active && party.canControl) {
+          const estimated = Math.max(0, Math.min(pos.duration, pos.currentTime + (relativeJumpRef.current ?? delta)));
+          party.onUserControl({ action: 'seek', currentTime: estimated, paused: Boolean(pos.paused), playbackRate: speedRef.current || 1 });
+        }
         return;
       }
       sendCommand('seek', Math.max(0, Math.min(pos.duration, pending + delta)));
       return;
     }
     sendCommand('seek', Math.max(0, Math.min(pos.duration, pos.currentTime + delta)));
-  }, [media.embed, sendCommand]);
+  }, [media.embed, sendCommand, sendRawCommand, showFeedback]);
 
   const {
     persistPlayback,
@@ -452,6 +521,7 @@ export function VideoStage({
     media,
     provider,
     externalControls,
+    disableAutoAdvance: Boolean(watchParty?.active && !watchParty.isHost),
     position,
     ended,
     segments,
@@ -523,6 +593,7 @@ export function VideoStage({
     subDownloadRef,
     subTracksRef,
     emnexResumeTimeRef,
+    suppressAutoplayRef,
     emnexTimingsRef,
     selectProvider,
     setSegments,
@@ -555,11 +626,12 @@ export function VideoStage({
       providerControls,
       quality,
       autoPlayEpisode,
+      disableResume: inPartyMode,
       restore: restoreStateRef.current,
       saved: initialProgressRef.current,
       initPrefs: initialPrefsRef.current,
     });
-  }, [isCineSrc, media.item, epSeason, epNumber, providerControls, quality, reloadNonce, autoPlayEpisode]);
+  }, [isCineSrc, media.item, epSeason, epNumber, providerControls, quality, reloadNonce, autoPlayEpisode, inPartyMode]);
 
   const reloadCineWithState = useCallback((nextProviderControls: boolean, nextQuality: string) => {
     const pos = positionRef.current;
@@ -634,7 +706,7 @@ export function VideoStage({
     onNavigateEpisodeRef,
     backHrefRef,
     activeCuesRef,
-    sendCommand,
+    sendCommand: sendRawCommand,
     persistPlayback,
     handleSample,
     checkForCompletion,
@@ -658,10 +730,12 @@ export function VideoStage({
   const nativeSrc = resolveNativeSrc(media, direct);
 
   useEffect(() => {
-    if (media.embed || !nativeSrc) return;
+    if (media.embed || !nativeSrc || suppressAutoplayRef.current) return;
     const video = videoRef.current;
     if (!video) return;
-    void video.play().catch(() => { /* Play button remains available if autoplay is blocked. */ });
+    void video.play().catch(err => {
+      if (err?.name === 'NotAllowedError') setAutoplayBlocked(true);
+    });
   }, [media.embed, nativeSrc]);
 
   // Sync native video textTracks cuechange / change / ResizeObserver & audioTracks
@@ -819,6 +893,7 @@ export function VideoStage({
   useEffect(() => {
     const ctx: KeyboardShortcutContext = {
       singleKeyEnabled,
+      partyLocked,
       activeSegment,
       activeCues,
       nativeCaptionsOn,
@@ -856,25 +931,31 @@ export function VideoStage({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [singleKeyEnabled, activeSegment, skipSegment, toggleFullscreen, onToggleTheatre, hasEpisodesDrawer, onToggleEpisodes, updateAudio, sendCommand, jumpPlayback, showFeedback, activeCues, nativeCaptionsOn, media.embed, media.nativeMedia, loadEmbedSubtitles, preferredSubtitleLang, revealControls]);
+  }, [singleKeyEnabled, partyLocked, activeSegment, skipSegment, toggleFullscreen, onToggleTheatre, hasEpisodesDrawer, onToggleEpisodes, updateAudio, sendCommand, jumpPlayback, showFeedback, activeCues, nativeCaptionsOn, media.embed, media.nativeMedia, loadEmbedSubtitles, preferredSubtitleLang, revealControls]);
 
-  // Commit seek if pointer is released anywhere while dragging
+  // Commit a released seek; abandon interrupted gestures so they cannot pin the HUD.
   useEffect(() => {
-    const finishScrub = () => {
+    const endScrub = (commit: boolean) => {
       if (!pointerScrubbingRef.current) return;
       pointerScrubbingRef.current = false;
       const target = scrubTimeRef.current;
       scrubTimeRef.current = null;
       setScrubTime(null);
       setSeekPreview(null);
-      if (target !== null) sendCommand('seek', target);
+      if (commit && target !== null) sendCommand('seek', target);
       revealControls();
     };
+    const finishScrub = () => endScrub(true);
+    const cancelScrub = () => endScrub(false);
     window.addEventListener('pointerup', finishScrub);
-    window.addEventListener('pointercancel', finishScrub);
+    window.addEventListener('pointercancel', cancelScrub);
+    window.addEventListener('lostpointercapture', cancelScrub);
+    window.addEventListener('blur', cancelScrub);
     return () => {
       window.removeEventListener('pointerup', finishScrub);
-      window.removeEventListener('pointercancel', finishScrub);
+      window.removeEventListener('pointercancel', cancelScrub);
+      window.removeEventListener('lostpointercapture', cancelScrub);
+      window.removeEventListener('blur', cancelScrub);
     };
   }, [sendCommand, revealControls]);
 
@@ -910,10 +991,25 @@ export function VideoStage({
   };
 
   const togglePlayOrPause = () => {
+    if (watchPartyRef.current?.active && !watchPartyRef.current.canControl) {
+      revealControls();
+      showFeedback('Host-only controls');
+      return;
+    }
     const playing = !(positionRef.current.paused || endedRef.current);
     sendCommand(playing ? 'pause' : 'play');
     revealControls();
   };
+
+  const handleOverlayPlay = useCallback(() => {
+    if (autoplayBlocked && watchPartyRef.current?.active && !watchPartyRef.current.canControl) {
+      setAutoplayBlocked(false);
+      sendRawCommand('play');
+      watchPartyRef.current.onResyncRequest();
+      return;
+    }
+    sendCommand('play');
+  }, [autoplayBlocked, sendCommand, sendRawCommand]);
 
   useEffect(() => {
     const titleLabel = displayEpisode
@@ -930,10 +1026,6 @@ export function VideoStage({
     }));
   }, [displayItem.key, displayItem.title, displayEpisode, position.paused]);
 
-  const joinedViaPartyRef = useRef(
-    typeof window !== 'undefined' && Boolean(new URLSearchParams(window.location.search).get('party')),
-  );
-  const ignorePartyBroadcastUntilRef = useRef(joinedViaPartyRef.current ? Date.now() + 5000 : 0);
   const pendingPartySyncRef = useRef<{
     currentTime?: number;
     paused?: boolean;
@@ -945,10 +1037,11 @@ export function VideoStage({
   const isPlayerReadyRef = useRef(false);
   isPlayerReadyRef.current = position.duration > 0;
   const lastPositionUpdatedAtRef = useRef(Date.now());
-  const lastPartyStateRef = useRef<{ paused: boolean; time: number; rate: number; initialized: boolean }>({
+  const lastObservedExternalRef = useRef<{ paused: boolean; time: number; rate: number; wallAt: number; initialized: boolean }>({
     paused: true,
     time: 0,
     rate: 1,
+    wallAt: Date.now(),
     initialized: false,
   });
 
@@ -964,7 +1057,6 @@ export function VideoStage({
     heartbeat?: boolean;
     receivedAt?: number;
   }) => {
-    ignorePartyBroadcastUntilRef.current = Date.now() + 2200;
     const rate = typeof detail.playbackRate === 'number' && Number.isFinite(detail.playbackRate) && detail.playbackRate > 0
       ? detail.playbackRate
       : speedRef.current || 1;
@@ -974,31 +1066,43 @@ export function VideoStage({
     const targetTime = typeof detail.currentTime === 'number' && Number.isFinite(detail.currentTime)
       ? Math.max(0, detail.currentTime + elapsedSec * rate)
       : undefined;
-    const driftThreshold = detail.forceSync ? 0.6 : (detail.heartbeat ? 2.2 : 1.4);
+    const driftThreshold = detail.forceSync ? 0.6 : (detail.heartbeat ? 2.2 : 1.2);
 
-    if (targetTime !== undefined) {
+    let didCommand = false;
+    let expectedPaused: boolean | undefined;
+
+    if (targetTime !== undefined && !(detail.heartbeat && pointerScrubbingRef.current)) {
       const clampedTarget = positionRef.current.duration > 0
-        ? Math.min(positionRef.current.duration - 0.5, targetTime)
-        : targetTime;
+        ? Math.max(0, Math.min(positionRef.current.duration - 0.5, targetTime))
+        : Math.max(0, targetTime);
       if (Math.abs(positionRef.current.currentTime - clampedTarget) > driftThreshold) {
-        lastPartyStateRef.current.time = clampedTarget;
-        sendCommand('seek', clampedTarget);
+        didCommand = true;
+        sendRawCommand('seek', clampedTarget);
       }
     }
     if (typeof detail.playbackRate === 'number' && Number.isFinite(detail.playbackRate) && detail.playbackRate > 0) {
       if (Math.abs(speedRef.current - detail.playbackRate) > 0.01) {
-        lastPartyStateRef.current.rate = detail.playbackRate;
+        didCommand = true;
         setSpeed(detail.playbackRate);
-        sendCommand('setPlaybackRate', detail.playbackRate);
+        sendRawCommand('setPlaybackRate', detail.playbackRate);
       }
     }
     if (typeof detail.paused === 'boolean') {
-      if (!detail.heartbeat || Boolean(positionRef.current.paused) !== detail.paused) {
-        lastPartyStateRef.current.paused = detail.paused;
-        sendCommand(detail.paused ? 'pause' : 'play');
+      const currentlyPaused = Boolean(positionRef.current.paused);
+      if (!detail.heartbeat || currentlyPaused !== detail.paused) {
+        if (currentlyPaused !== detail.paused || detail.forceSync) {
+          didCommand = true;
+          expectedPaused = detail.paused;
+          sendRawCommand(detail.paused ? 'pause' : 'play');
+        }
       }
     }
-  }, [sendCommand]);
+
+    // Only suppress external echo events when an inbound command was actually executed (never on no-op heartbeats)
+    if (didCommand) {
+      remoteSyncGuardRef.current = { until: Date.now() + 1800, expectedPaused };
+    }
+  }, [sendRawCommand]);
 
   // Flush any queued initial Watch Party sync the moment the player finishes loading (including after AniFlow fallback)
   useEffect(() => {
@@ -1009,43 +1113,49 @@ export function VideoStage({
     applyPartySyncNow(pending);
   }, [position.duration, provider, applyPartySyncNow]);
 
+  // Fallback detector ONLY for external iframe controls (AniFlow or CineSrc fallback controls) where clicks stay inside the iframe
   useEffect(() => {
-    const prev = lastPartyStateRef.current;
+    if (!externalControls) {
+      lastObservedExternalRef.current.initialized = false;
+      return;
+    }
+    const prev = lastObservedExternalRef.current;
     const nowTime = Number.isFinite(position.currentTime) ? position.currentTime : 0;
     const nowPaused = Boolean(position.paused);
     const nowRate = Number.isFinite(speed) && speed > 0 ? speed : 1;
     const ready = position.duration > 0;
+    const now = Date.now();
 
     if (!ready) return;
 
     if (!prev.initialized) {
-      lastPartyStateRef.current = { paused: nowPaused, time: nowTime, rate: nowRate, initialized: true };
-      // Guests joining via ?party= must never overwrite the host's room state when their player finishes loading
-      if (!joinedViaPartyRef.current && !pendingPartySyncRef.current && Date.now() >= ignorePartyBroadcastUntilRef.current && !nowPaused) {
-        window.dispatchEvent(new CustomEvent('afterframe-local-playback', {
-          detail: { currentTime: nowTime, paused: nowPaused, playbackRate: nowRate, ready: true },
-        }));
-      }
+      lastObservedExternalRef.current = { paused: nowPaused, time: nowTime, rate: nowRate, wallAt: now, initialized: true };
       return;
     }
 
+    const dtSec = Math.max(0, (now - prev.wallAt) / 1000);
+    const expectedTime = prev.time + (nowPaused || prev.paused ? 0 : dtSec * prev.rate);
     const pausedChanged = nowPaused !== prev.paused;
     const rateChanged = Math.abs(nowRate - prev.rate) > 0.01;
-    const jumped = Math.abs(nowTime - prev.time) >= 2.5;
-    lastPartyStateRef.current = { paused: nowPaused, time: nowTime, rate: nowRate, initialized: true };
+    const jumped = Math.abs(nowTime - expectedTime) >= 2.0;
+    lastObservedExternalRef.current = { paused: nowPaused, time: nowTime, rate: nowRate, wallAt: now, initialized: true };
 
-    if (pendingPartySyncRef.current || Date.now() < ignorePartyBroadcastUntilRef.current) return;
+    const party = watchPartyRef.current;
+    if (!party?.active || !party.canControl) return;
+    if (pendingPartySyncRef.current) return;
+    const guard = remoteSyncGuardRef.current;
+    if (guard && now < guard.until) return;
+    if (now - lastUserCommandAtRef.current < 350) return;
     if (!pausedChanged && !rateChanged && !jumped) return;
 
-    window.dispatchEvent(new CustomEvent('afterframe-local-playback', {
-      detail: {
-        currentTime: nowTime,
-        paused: nowPaused,
-        playbackRate: nowRate,
-        ready: true,
-      },
-    }));
-  }, [position.paused, position.currentTime, position.duration, speed]);
+    const action = pausedChanged ? (nowPaused ? 'pause' : 'play') : (rateChanged ? 'rate' : 'seek');
+    party.onUserControl({
+      action,
+      currentTime: nowTime,
+      paused: nowPaused,
+      playbackRate: nowRate,
+    });
+  }, [externalControls, position.paused, position.currentTime, position.duration, speed]);
 
   useEffect(() => {
     const onPartySync = (event: Event) => {
@@ -1060,7 +1170,6 @@ export function VideoStage({
       const stamped = { ...detail, receivedAt: Date.now() };
       if (!isPlayerReadyRef.current) {
         pendingPartySyncRef.current = stamped;
-        ignorePartyBroadcastUntilRef.current = Date.now() + 4000;
         return;
       }
       applyPartySyncNow(stamped);
@@ -1101,7 +1210,14 @@ export function VideoStage({
     };
 
     const onQueryPlayback = (event: Event) => {
-      const detail = (event as CustomEvent<{ currentTime: number; paused: boolean; playbackRate: number; ready?: boolean }>).detail;
+      const detail = (event as CustomEvent<{
+        currentTime: number;
+        paused: boolean;
+        playbackRate: number;
+        ready?: boolean;
+        buffering?: boolean;
+        settlingRemote?: boolean;
+      }>).detail;
       if (!detail) return;
       if (providerRef.current === 'aniflow') {
         frameRef.current?.contentWindow?.postMessage({ source: 'aniembed', version: 1, type: 'command', name: 'getStatus' }, aniflowOrigin);
@@ -1109,7 +1225,7 @@ export function VideoStage({
       const pos = positionRef.current;
       const rate = speedRef.current || 1;
       const ready = pos.duration > 0;
-      const elapsedSinceSample = ready && !pos.paused
+      const elapsedSinceSample = ready && !pos.paused && !bufferingRef.current
         ? Math.min(4, Math.max(0, (Date.now() - lastPositionUpdatedAtRef.current) / 1000))
         : 0;
       const projected = ready
@@ -1119,6 +1235,8 @@ export function VideoStage({
       detail.paused = Boolean(pos.paused);
       detail.playbackRate = rate;
       detail.ready = ready;
+      detail.buffering = bufferingRef.current;
+      detail.settlingRemote = Boolean(remoteSyncGuardRef.current && Date.now() < remoteSyncGuardRef.current.until);
     };
 
     window.addEventListener('afterframe-party-sync', onPartySync);
@@ -1138,6 +1256,10 @@ export function VideoStage({
     const now = Date.now();
     const previous = lastTapRef.current;
     if (side !== 'center' && previous && previous.side === side && now - previous.time < 320) {
+      if (watchPartyRef.current?.active && !watchPartyRef.current.canControl) {
+        showFeedback('Host-only controls');
+        return;
+      }
       lastTapRef.current = { time: now, side, count: previous.count + 1 };
       triggerTapSeek(side, side === 'left' ? -10 : 10);
       return;
@@ -1328,6 +1450,9 @@ export function VideoStage({
       onToggleEpisodes={onToggleEpisodes}
       onToggleFullscreen={toggleFullscreen}
       onNavigateEpisode={onNavigateEpisode}
+      partyLocked={partyLocked}
+      partyHostName={watchParty?.hostName}
+      onPartyResync={watchParty?.onResyncRequest}
     />
   );
 
@@ -1370,7 +1495,7 @@ export function VideoStage({
           emnexResumeTimeRef.current = null;
           if (emnexResume !== null && emnexResume > 2 && emnexResume < video.duration - 2) {
             video.currentTime = emnexResume;
-          } else if (pref('resume') && savedMatches && saved && saved.time > 5 && saved.time < video.duration - 2) {
+          } else if (!inPartyModeRef.current && pref('resume') && savedMatches && saved && saved.time > 5 && saved.time < video.duration - 2) {
             video.currentTime = saved.time;
           }
           if (pref('volume')) {
@@ -1435,6 +1560,23 @@ export function VideoStage({
             return next;
           });
           revealControls();
+          {
+            const party = watchPartyRef.current;
+            const now = Date.now();
+            const guard = remoteSyncGuardRef.current;
+            if (party?.active && (!guard || now >= guard.until) && now - lastUserCommandAtRef.current > 350) {
+              if (!party.canControl && party.roomPaused) {
+                sendRawCommand('pause');
+              } else if (party.canControl && videoRef.current && videoRef.current.duration > 0) {
+                party.onUserControl({
+                  action: 'play',
+                  currentTime: videoRef.current.currentTime,
+                  paused: false,
+                  playbackRate: videoRef.current.playbackRate || speedRef.current || 1,
+                });
+              }
+            }
+          }
         }}
         onPause={event => {
           const video = event.currentTarget;
@@ -1447,6 +1589,23 @@ export function VideoStage({
           setPosition(pos);
           persistPlayback(pos, true);
           revealControls();
+          {
+            const party = watchPartyRef.current;
+            const now = Date.now();
+            const guard = remoteSyncGuardRef.current;
+            if (party?.active && (!guard || now >= guard.until) && now - lastUserCommandAtRef.current > 350 && !video.ended) {
+              if (!party.canControl && !party.roomPaused) {
+                sendRawCommand('play');
+              } else if (party.canControl && video.duration > 0) {
+                party.onUserControl({
+                  action: 'pause',
+                  currentTime: video.currentTime,
+                  paused: true,
+                  playbackRate: video.playbackRate || speedRef.current || 1,
+                });
+              }
+            }
+          }
         }}
         onWaiting={event => {
           const video = event.currentTarget;
@@ -1521,7 +1680,7 @@ export function VideoStage({
         startAt={
           pendingPartySyncRef.current?.currentTime
           ?? restoreStateRef.current?.time
-          ?? (joinedViaPartyRef.current ? 0 : (pref('resume') ? initialProgressRef.current?.time ?? 0 : 0))
+          ?? (inPartyMode ? 0 : (pref('resume') ? initialProgressRef.current?.time ?? 0 : 0))
         }
         skipIntro={pref('intro')}
         skipOutro={pref('credits')}
@@ -1552,8 +1711,19 @@ export function VideoStage({
           } else if (event === 'pause') {
             trackingRef.current.sample = null;
             pausedRef.current = true;
-            setPosition(previous => ({ ...previous, paused: true }));
+            setPosition(previous => {
+              const next = { ...previous, paused: true };
+              positionRef.current = next;
+              return next;
+            });
             persistPlayback(positionRef.current, true);
+          } else if (event === 'play') {
+            pausedRef.current = false;
+            setPosition(previous => {
+              const next = { ...previous, paused: false };
+              positionRef.current = next;
+              return next;
+            });
           }
         }}
       />}
@@ -1597,6 +1767,8 @@ export function VideoStage({
         displayTime={displayTime}
         ended={ended}
         autoplayBlocked={autoplayBlocked}
+        partyLocked={partyLocked}
+        partyHostName={watchParty?.hostName}
         mediaEmbed={media.embed}
         adjacent={adjacent}
         captions={activeCues && (isCineSrc || isEmnex) && <SubtitleOverlay cues={activeCues.cues} position={position} playbackRate={speed} style={captionStyle} videoRef={isEmnex ? videoRef : undefined} />}
@@ -1605,7 +1777,7 @@ export function VideoStage({
         blurNextStill={blurNextStill}
         activeSegment={activeSegment}
         undoSkip={undoSkip}
-        onPlay={() => sendCommand('play')}
+        onPlay={handleOverlayPlay}
         onTogglePlay={() => sendCommand(ended || position.paused ? 'play' : 'pause')}
         onNavigateEpisode={onNavigateEpisode}
         onJumpPlayback={jumpPlayback}

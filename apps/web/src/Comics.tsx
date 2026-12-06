@@ -862,7 +862,14 @@ export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string;
     />
     <div className="af-wrap af-content">
       <PersonalNoteCard itemKey={item.key} title={item.title} controls={controls} />
-      <MangaPacingEstimator item={item} totalChapters={chapterTotal} library={controls.library} />
+      <MangaPacingEstimator
+        item={item}
+        totalChapters={chapterTotal}
+        groupedChapters={groupedChapters}
+        library={controls.library}
+        ready={controls.ready}
+        isPreview={Boolean(chapters?.preview && chapterPending)}
+      />
       <ComicOfflineBar item={item} chapters={chapters} recentChapterId={recent?.chapter} />
       <ComicChaptersSection
         item={item}
