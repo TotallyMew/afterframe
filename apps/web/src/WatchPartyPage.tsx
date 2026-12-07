@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { navigate, post, request, webHref } from './catalog';
 import { PageHeading } from './Catalogue';
 import { Icon } from './components';
-import type { LibraryControls } from './library';
+import { accountDisplayName, type LibraryControls } from './library';
 import {
   copyPartyLinkText,
   formatChatClock,
@@ -37,7 +37,8 @@ export function WatchPartyPage({
 }>) {
   const { notify } = useToast();
   const normalizedInitial = initialCode.trim().toUpperCase();
-  const [displayName, setDisplayNameState] = useState(controls.account?.username || 'Viewer');
+  const accountLabel = accountDisplayName(controls.account);
+  const [displayName, setDisplayNameState] = useState(accountLabel || 'Viewer');
   const displayNameEditedRef = useRef(false);
   const [joinCode, setJoinCode] = useState(normalizedInitial);
   const [room, setRoom] = useState<PartyRoom | null>(null);
@@ -61,10 +62,10 @@ export function WatchPartyPage({
   };
 
   useEffect(() => {
-    if (!displayNameEditedRef.current && controls.account?.username && !roomRef.current) {
-      setDisplayNameState(controls.account.username);
+    if (!displayNameEditedRef.current && accountLabel && !roomRef.current) {
+      setDisplayNameState(accountLabel);
     }
-  }, [controls.account?.username]);
+  }, [accountLabel]);
 
   useEffect(() => () => {
     window.clearTimeout(reactionTimerRef.current);

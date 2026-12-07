@@ -9,10 +9,10 @@ if (!file || !process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL) {
 }
 
 const tables = [
-  ['accounts', ['id', 'username', 'salt', 'password_hash'], 'id'],
+  ['accounts', ['id', 'username', 'salt', 'password_hash', 'created_at', 'display_name', 'avatar_color'], 'id'],
   ['library', ['account_id', 'kind', 'key', 'value'], 'rowid'],
   ['playback_versions', ['account_id', 'kind', 'key', 'updated']],
-  ['recovery_codes', ['account_id', 'code_hash']],
+  ['recovery_codes', ['account_id', 'code_hash', 'expires']],
   ['release_snapshots', ['series_id', 'value']],
 ];
 
@@ -37,11 +37,14 @@ async function runBatchedInserts(insert, iterator, table, columns, legacyRatings
 
 async function importTable(source, target, tableExists, [table, columns, order], legacyRatings) {
   if (!tableExists.get(table)) return 0;
-  const fields = columns.join(', ');
+  const available = new Set(source.prepare(`PRAGMA table_info(${table})`).all().map(col => col.name));
+  const selected = columns.filter(col => available.has(col));
+  if (!selected.length) return 0;
+  const fields = selected.join(', ');
   const orderClause = order ? ` ORDER BY ${order}` : '';
   const select = source.prepare(`SELECT ${fields} FROM ${table}${orderClause}`);
-  const insert = target.prepare(`INSERT INTO ${table} (${fields}) VALUES (${columns.map(() => '?').join(', ')})`);
-  return runBatchedInserts(insert, select.iterate(), table, columns, legacyRatings);
+  const insert = target.prepare(`INSERT INTO ${table} (${fields}) VALUES (${selected.map(() => '?').join(', ')})`);
+  return runBatchedInserts(insert, select.iterate(), table, selected, legacyRatings);
 }
 
 async function importAllTables(source, target, tableExists, legacyRatings, index, counts) {

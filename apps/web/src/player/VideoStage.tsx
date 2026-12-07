@@ -258,7 +258,24 @@ export function VideoStage({
   const activeCuesRef = useRef(activeCues);
   activeCuesRef.current = activeCues;
   const [nativeCaptionsOn, setNativeCaptionsOn] = useState(false);
-  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>(() => readCaptionStyle());
+  const syncedCaptionSize = controls.library.preferences.captionSize;
+  const syncedCaptionBg = controls.library.preferences.captionBg;
+  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>(() => {
+    const local = readCaptionStyle();
+    return {
+      ...local,
+      ...(syncedCaptionSize ? { size: syncedCaptionSize } : {}),
+      ...(syncedCaptionBg ? { bg: syncedCaptionBg } : {}),
+    };
+  });
+  useEffect(() => {
+    if (!syncedCaptionSize && !syncedCaptionBg) return;
+    setCaptionStyle(current => ({
+      ...current,
+      ...(syncedCaptionSize ? { size: syncedCaptionSize } : {}),
+      ...(syncedCaptionBg ? { bg: syncedCaptionBg } : {}),
+    }));
+  }, [syncedCaptionSize, syncedCaptionBg]);
   const [actionFeedback, setActionFeedback] = useState<{ label: string; nonce: number } | null>(null);
   const actionFeedbackTimerRef = useRef<number | undefined>(undefined);
   const [tapSeek, setTapSeek] = useState<{ side: 'left' | 'right'; seconds: number; nonce: number } | null>(null);
@@ -611,10 +628,18 @@ export function VideoStage({
   const handleCaptionStyleChange = useCallback((next: CaptionStyle) => {
     setCaptionStyle(next);
     writeCaptionStyle(next);
+    if (controls.account && controls.ready && typeof controls.setPreference === 'function') {
+      if (next.size !== controls.library.preferences.captionSize) {
+        void controls.setPreference('captionSize', next.size, 'Caption size');
+      }
+      if (next.bg !== controls.library.preferences.captionBg) {
+        void controls.setPreference('captionBg', next.bg, 'Caption background');
+      }
+    }
     const track = activeCues?.url;
     const source = provider === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
     if (track) writeCaptionTiming(JSON.stringify([media.progressKey, provider, source, track]), next);
-  }, [activeCues?.url, media.progressKey, provider, emnexStream?.provider]);
+  }, [activeCues?.url, media.progressKey, provider, emnexStream?.provider, controls]);
 
   // Compute iframe src ONLY when CineSrc config/source intentionally changes
   const embedSrc = useMemo(() => {

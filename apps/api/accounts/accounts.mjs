@@ -100,10 +100,44 @@ async function derivePasswordHash(password, salt, ip = 'unknown') {
   }
 }
 
+const ALLOWED_AVATAR_COLORS = new Set(['ember', 'gold', 'sage', 'steel', 'slate']);
+const sessionTouchIntervalMs = 60 * 60 * 1000;
+const sessionCookieRefreshThresholdMs = 24 * 60 * 60 * 1000;
+
+function parseSessionDevice(request) {
+  const ua = typeof request?.headers?.['user-agent'] === 'string' ? request.headers['user-agent'].slice(0, 300) : '';
+  if (!ua) return 'Browser session';
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Chrome\/|CriOS\//i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua)) browser = 'Safari';
+  let os = '';
+  if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macOS';
+  else if (/CrOS/i.test(ua)) os = 'ChromeOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+  return os ? `${browser} on ${os}` : browser;
+}
+
 const accountByName = db.prepare('SELECT * FROM accounts WHERE username = ?', 'SELECT * FROM accounts WHERE lower(username) = lower(?)');
 const accountById = db.prepare('SELECT * FROM accounts WHERE id = ?');
-const addAccount = db.prepare('INSERT INTO accounts (username, salt, password_hash) VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING id');
-const addSession = db.prepare('INSERT INTO sessions (token_hash, account_id, expires) VALUES (?, ?, ?)');
+const addAccount = db.prepare('INSERT INTO accounts (username, salt, password_hash, created_at, avatar_color) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id');
+const addSession = db.prepare('INSERT INTO sessions (token_hash, account_id, expires, id, created_at, last_seen, device) VALUES (?, ?, ?, ?, ?, ?, ?)');
+const touchSession = db.prepare('UPDATE sessions SET last_seen = ?, expires = ? WHERE token_hash = ?');
+const listAccountSessions = db.prepare('SELECT id, device, created_at, last_seen, expires, token_hash FROM sessions WHERE account_id = ? AND expires > ? ORDER BY COALESCE(last_seen, created_at, 0) DESC');
+const countAccountSessions = db.prepare('SELECT COUNT(*) AS total FROM sessions WHERE account_id = ? AND expires > ?');
+const removeSessionById = db.prepare('DELETE FROM sessions WHERE account_id = ? AND id = ?');
+const updateAccountProfile = db.prepare('UPDATE accounts SET display_name = ?, avatar_color = ? WHERE id = ?');
+const updateAccountUsername = db.prepare('UPDATE accounts SET username = ? WHERE id = ?');
+const getRecoveryMeta = db.prepare('SELECT expires FROM recovery_codes WHERE account_id = ?');
+const clearAccountLibraryAll = db.prepare('DELETE FROM library WHERE account_id = ?');
+const clearAccountLibraryKeepPrefs = db.prepare("DELETE FROM library WHERE account_id = ? AND kind <> 'preferences'");
+const clearAccountVersionsAll = db.prepare('DELETE FROM playback_versions WHERE account_id = ?');
+const clearAccountVersionsKeepPrefs = db.prepare("DELETE FROM playback_versions WHERE account_id = ? AND kind <> 'preferences'");
 const pruneSessions = db.prepare(
   `DELETE FROM sessions WHERE account_id = ? AND token_hash NOT IN (
     SELECT token_hash FROM sessions WHERE account_id = ? ORDER BY expires DESC LIMIT ?
@@ -118,7 +152,11 @@ const hasRecovery = db.prepare('SELECT 1 AS ok FROM recovery_codes WHERE account
 const consumeRecovery = db.prepare('DELETE FROM recovery_codes WHERE account_id = ? AND code_hash = ? AND (expires IS NULL OR expires > ?)');
 const deleteRecovery = db.prepare('DELETE FROM recovery_codes WHERE account_id = ?');
 const expireSessions = db.prepare('DELETE FROM sessions WHERE expires <= ?');
-const sessionAccount = db.prepare('SELECT accounts.id, accounts.username FROM sessions JOIN accounts ON accounts.id = sessions.account_id WHERE token_hash = ? AND expires > ?');
+const sessionAccount = db.prepare(
+  `SELECT accounts.id, accounts.username, accounts.created_at, accounts.display_name, accounts.avatar_color,
+    sessions.id AS session_id, sessions.expires AS session_expires, sessions.last_seen AS session_last_seen
+   FROM sessions JOIN accounts ON accounts.id = sessions.account_id
+   WHERE token_hash = ? AND expires > ?`);
 const listLibrary = db.prepare('SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY rowid',
   'SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY sequence');
 const listVersions = db.prepare('SELECT kind, key, updated FROM playback_versions WHERE account_id = ?');
@@ -221,9 +259,62 @@ function sessionToken(request) {
   return /(?:^|;\s*)afterframe_session=([a-f0-9]{64})(?:;|$)/.exec(header)?.[1];
 }
 
-export async function currentAccount(request) {
+export async function currentAccount(request, response = null) {
   const token = sessionToken(request);
-  return token ? (await sessionAccount.get(hashToken(token), Date.now())) ?? null : null;
+  if (!token) return null;
+  const now = Date.now();
+  const tokenHash = hashToken(token);
+  const row = await sessionAccount.get(tokenHash, now);
+  if (!row) return null;
+  const lastSeen = Number(row.session_last_seen) || 0;
+  const currentExpires = Number(row.session_expires) || 0;
+  if (now - lastSeen >= sessionTouchIntervalMs) {
+    const nextExpires = now + maxAge * 1000;
+    await touchSession.run(now, nextExpires, tokenHash);
+    if (response && typeof response.setHeader === 'function' && nextExpires - currentExpires >= sessionCookieRefreshThresholdMs) {
+      response.setHeader('Set-Cookie', `${cookie}=${token}; ${cookieFlags}; Max-Age=${maxAge}`);
+    }
+  }
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name || null,
+    avatarColor: ALLOWED_AVATAR_COLORS.has(row.avatar_color) ? row.avatar_color : 'ember',
+    createdAt: row.created_at != null ? Number(row.created_at) : null,
+    sessionId: row.session_id || null,
+  };
+}
+
+async function buildAccountPayload(accountRow) {
+  const now = Date.now();
+  const [usage, recovery, sessionsCount] = await Promise.all([
+    libraryUsage.get(accountRow.id),
+    getRecoveryMeta.get(accountRow.id),
+    countAccountSessions.get(accountRow.id, now),
+  ]);
+  const recoveryExpiresAt = recovery?.expires != null ? Number(recovery.expires) : null;
+  const recoveryActive = Boolean(recovery && (recoveryExpiresAt === null || recoveryExpiresAt > now));
+  const rawDisplay = accountRow.displayName ?? accountRow.display_name ?? null;
+  const rawAvatar = accountRow.avatarColor ?? accountRow.avatar_color;
+  const rawCreated = accountRow.createdAt ?? accountRow.created_at;
+  return {
+    id: accountRow.id,
+    username: accountRow.username,
+    displayName: rawDisplay || null,
+    avatarColor: ALLOWED_AVATAR_COLORS.has(rawAvatar) ? rawAvatar : 'ember',
+    createdAt: rawCreated != null ? Number(rawCreated) : null,
+    recoveryCode: {
+      active: recoveryActive,
+      expiresAt: recoveryActive ? recoveryExpiresAt : null,
+    },
+    sessionCount: Math.max(1, Number(sessionsCount?.total || 1)),
+    storage: {
+      rows: Number(usage?.total || 0),
+      maxRows: maxLibraryRowsPerAccount,
+      bytes: Number(usage?.bytes || 0),
+      maxBytes: maxLibraryBytesPerAccount,
+    },
+  };
 }
 
 export async function readLibrary(id) {
@@ -558,8 +649,16 @@ function sanitizeItem(raw) {
 function sanitizePreferenceValue(value, key) {
   if (Object.hasOwn(preferenceDefaults, key) && typeof value === 'boolean') return value;
   if (key === 'level' && Number.isFinite(value) && value >= 0 && value <= 1) return value;
-  if (['muted', 'captions'].includes(key) && typeof value === 'boolean') return value;
+  if (['muted', 'captions', 'readerGrayscale', 'readerOled'].includes(key) && typeof value === 'boolean') return value;
   if (key === 'quality' && ['', '1080', '720', '480'].includes(value)) return value;
+  if (key === 'readerLayout' && ['single', 'double', 'scroll'].includes(value)) return value;
+  if (key === 'readerDirection' && ['rtl', 'ltr'].includes(value)) return value;
+  if (key === 'readerFit' && ['page', 'width', 'height', 'original'].includes(value)) return value;
+  if (key === 'readerProgress' && ['left', 'bottom', 'right', 'off'].includes(value)) return value;
+  if (key === 'readerDim' && Number.isFinite(value) && value >= 0 && value <= 60) return Math.round(value);
+  if (key === 'captionSize' && ['small', 'medium', 'large'].includes(value)) return value;
+  if (key === 'captionBg' && ['box', 'shadow', 'translucent'].includes(value)) return value;
+  if (key === 'libraryViewMode' && ['grid', 'list'].includes(value)) return value;
   if (['subtitleLanguage', 'audioLanguage'].includes(key) && typeof value === 'string' && value.length <= 60 && !/[\x00-\x1f\x7f]/.test(value)) return value;
   return undefined;
 }
@@ -884,21 +983,175 @@ async function computeAccountEtag(account) {
     versionEtagStats.get(account.id),
     listAccountNotifications.all(account.id),
   ]);
+  const recMeta = `${account.recoveryCode?.active ? 1 : 0}:${account.recoveryCode?.expiresAt ?? 0}`;
   const hash = createHash('sha256')
-    .update(`${account.id}:${account.username}:${libStats?.total || 0}:${libStats?.bytes || 0}:${libStats?.max_seq || 0}:${verStats?.total || 0}:${verStats?.max_upd || 0}`);
+    .update(`${account.id}:${account.username}:${account.displayName ?? ''}:${account.avatarColor ?? ''}:${account.sessionCount ?? 1}:${recMeta}:${libStats?.total || 0}:${libStats?.bytes || 0}:${libStats?.max_seq || 0}:${verStats?.total || 0}:${verStats?.max_upd || 0}`);
   for (const row of notifRows) hash.update(`|${row.key}:${row.value}`);
   return `W/"${hash.digest('hex').slice(0, 16)}"`;
 }
 
 async function handleGetAccount(request, account) {
   if (!account) return { code: 200, body: { account: null, library: null } };
-  const etag = await computeAccountEtag(account);
+  const payload = await buildAccountPayload(account);
+  const etag = await computeAccountEtag(payload);
   const validators = request.headers?.['if-none-match']?.split(',').map(v => v.trim().replace(/^W\//, ''));
   const headers = { etag, 'cache-control': 'private, no-cache' };
   if (validators?.includes('*') || validators?.includes(etag.slice(2))) {
     return { code: 304, body: null, headers };
   }
-  return { code: 200, body: { account, library: await readLibrary(account.id) }, headers };
+  return { code: 200, body: { account: payload, library: await readLibrary(account.id) }, headers };
+}
+
+async function handleGetSessions(request, account) {
+  if (!account) return status(401, 'Sign in first.');
+  const now = Date.now();
+  const currentHash = hashToken(sessionToken(request) || '');
+  const rows = await listAccountSessions.all(account.id, now);
+  const sessions = rows.map(row => ({
+    id: row.id || createHash('sha256').update(`${row.token_hash}:public`).digest('hex').slice(0, 32),
+    device: row.device || 'Browser session',
+    createdAt: row.created_at != null ? Number(row.created_at) : null,
+    lastSeen: row.last_seen != null ? Number(row.last_seen) : (row.created_at != null ? Number(row.created_at) : null),
+    expires: Number(row.expires),
+    current: row.token_hash === currentHash,
+  }));
+  sessions.sort((a, b) => (a.current === b.current ? (b.lastSeen || 0) - (a.lastSeen || 0) : a.current ? -1 : 1));
+  return { code: 200, body: { sessions } };
+}
+
+async function handleRevokeSession(request, account, body) {
+  if (!account) return status(401, 'Sign in first.');
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+  if (!/^[a-f0-9-]{16,64}$/i.test(sessionId)) {
+    return status(400, 'Choose a valid session to revoke.');
+  }
+  if (account.sessionId && sessionId === account.sessionId) {
+    return status(400, 'Use Sign out to end your current session.');
+  }
+  const result = await removeSessionById.run(account.id, sessionId);
+  if (result?.changes) {
+    logSecurityEvent('session_revoked', { ip: clientAddress(request), accountId: account.id });
+  }
+  return { code: 200, body: { ok: true, revoked: Boolean(result?.changes) } };
+}
+
+async function handleUpdateProfile(request, account, body) {
+  if (!account) return status(401, 'Sign in first.');
+  const hasDisplayName = body && Object.hasOwn(body, 'displayName');
+  const hasAvatarColor = body && Object.hasOwn(body, 'avatarColor');
+  const hasUsername = body && typeof body.username === 'string' && body.username.trim().length > 0;
+
+  let nextDisplayName = account.displayName ?? null;
+  if (hasDisplayName) {
+    if (body.displayName === null || body.displayName === '') {
+      nextDisplayName = null;
+    } else if (typeof body.displayName === 'string') {
+      const trimmed = body.displayName.trim();
+      if (trimmed.length > 40 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+        return status(400, 'Display name must be 40 characters or fewer.');
+      }
+      nextDisplayName = trimmed || null;
+    } else {
+      return status(400, 'Invalid display name.');
+    }
+  }
+
+  let nextAvatarColor = account.avatarColor || 'ember';
+  if (hasAvatarColor) {
+    if (typeof body.avatarColor !== 'string' || !ALLOWED_AVATAR_COLORS.has(body.avatarColor)) {
+      return status(400, 'Choose a supported avatar color.');
+    }
+    nextAvatarColor = body.avatarColor;
+  }
+
+  let nextUsername = account.username;
+  const renamingUsername = hasUsername && body.username.trim() !== account.username;
+  if (renamingUsername) {
+    const candidate = body.username.trim();
+    if (!/^[a-z0-9][a-z0-9_-]{2,29}$/i.test(candidate)) {
+      return status(400, 'Use 3–30 letters, numbers, underscores, or hyphens for your username.');
+    }
+    const password = body?.password;
+    if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+      return status(400, 'Enter your current password to change your username.');
+    }
+    const now = Date.now();
+    const ip = clientAddress(request);
+    const limitKey = `change-username:${ip}:${account.id}`;
+    if (getAttemptCount(limitKey, now) >= 8) {
+      logSecurityEvent('auth_rate_limited', { scope: 'change-username', ip, accountId: account.id });
+      return status(429, 'Too many attempts. Try again in 15 minutes.');
+    }
+    recordAttemptKey(limitKey, now);
+    const record = await accountById.get(account.id);
+    if (!record) return status(401, 'Sign in first.');
+    const derived = await derivePasswordHash(password, record.salt, ip);
+    if (!derived) return status(429, 'Too many account requests are in progress. Try again in a moment.');
+    if (!timingSafeEqual(derived, Buffer.from(record.password_hash, 'hex'))) {
+      logSecurityEvent('auth_failed', { action: 'change-username', ip, accountId: account.id });
+      return status(401, 'Current password is incorrect.');
+    }
+    attempts.delete(limitKey);
+    nextUsername = candidate;
+  }
+
+  const conflict = await db.transaction(async () => {
+    await db.lockAccount(account.id);
+    if (renamingUsername) {
+      const existing = await accountByName.get(nextUsername);
+      if (existing && existing.id !== account.id) return true;
+      await updateAccountUsername.run(nextUsername, account.id);
+    }
+    if (hasDisplayName || hasAvatarColor) {
+      await updateAccountProfile.run(nextDisplayName, nextAvatarColor, account.id);
+    }
+    return false;
+  });
+
+  if (conflict) return status(409, 'That username is already in use.');
+  if (renamingUsername) {
+    logSecurityEvent('username_changed', { ip: clientAddress(request), accountId: account.id });
+  }
+  const updated = await accountById.get(account.id);
+  return { code: 200, body: { ok: true, account: await buildAccountPayload(updated) } };
+}
+
+async function handleClearLibrary(request, account, body) {
+  if (!account) return status(401, 'Sign in first.');
+  const password = body?.password;
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+    return status(400, 'Enter your password to clear your synced library.');
+  }
+  const now = Date.now();
+  const ip = clientAddress(request);
+  const limitKey = `clear-library:${ip}:${account.id}`;
+  if (getAttemptCount(limitKey, now) >= 5) {
+    logSecurityEvent('auth_rate_limited', { scope: 'clear-library', ip, accountId: account.id });
+    return status(429, 'Too many attempts. Try again in 15 minutes.');
+  }
+  recordAttemptKey(limitKey, now);
+  const record = await accountById.get(account.id);
+  if (!record) return status(401, 'Sign in first.');
+  const derived = await derivePasswordHash(password, record.salt, ip);
+  if (!derived) return status(429, 'Too many account requests are in progress. Try again in a moment.');
+  if (!timingSafeEqual(derived, Buffer.from(record.password_hash, 'hex'))) {
+    logSecurityEvent('auth_failed', { action: 'clear-library', ip, accountId: account.id });
+    return status(401, 'Password is incorrect.');
+  }
+  const keepPreferences = body?.keepPreferences !== false;
+  await db.transaction(async () => {
+    await db.lockAccount(account.id);
+    if (keepPreferences) {
+      await clearAccountLibraryKeepPrefs.run(account.id);
+      await clearAccountVersionsKeepPrefs.run(account.id);
+    } else {
+      await clearAccountLibraryAll.run(account.id);
+      await clearAccountVersionsAll.run(account.id);
+    }
+  });
+  attempts.delete(limitKey);
+  logSecurityEvent('library_cleared', { ip, accountId: account.id, keepPreferences });
+  return { code: 200, body: { ok: true, account: await buildAccountPayload(record), library: await readLibrary(account.id) } };
 }
 
 function clearSessionCookies(response) {
@@ -979,11 +1232,13 @@ async function handleChangePassword(request, response, account, body) {
   const nextHash = await derivePasswordHash(newPassword, salt, ip);
   if (!nextHash) return status(429, 'Too many account requests are in progress. Try again in a moment.');
   const nextToken = randomBytes(32).toString('hex');
+  const device = parseSessionDevice(request);
+  const changedAt = Date.now();
   await db.transaction(async () => {
     await db.lockAccount(account.id);
     await updatePassword.run(salt, nextHash.toString('hex'), account.id);
     await removeAccountSessions.run(account.id);
-    await addSession.run(hashToken(nextToken), account.id, Date.now() + maxAge * 1000);
+    await addSession.run(hashToken(nextToken), account.id, changedAt + maxAge * 1000, randomBytes(16).toString('hex'), changedAt, changedAt, device);
   });
   attempts.delete(limitKey);
   response.setHeader('Set-Cookie', `${cookie}=${nextToken}; ${cookieFlags}; Max-Age=${maxAge}`);
@@ -1429,22 +1684,29 @@ async function handlePasswordReset({ existing, resetCode, salt, passwordHash, li
   return { code: 200, body: { ok: true } };
 }
 
-function commitAuthSession({ creating, existing, username, salt, passwordHash, previous, token }) {
+function commitAuthSession({ creating, existing, username, salt, passwordHash, previous, token, device, recoveryCodeHash = null, recoveryExpiresAt = null }) {
   return db.transaction(async () => {
+    const now = Date.now();
     let record;
     if (creating) {
-      record = await addAccount.get(username, salt, passwordHash.toString('hex'));
+      record = await addAccount.get(username, salt, passwordHash.toString('hex'), now, 'ember');
       if (!record) return null;
       record.username = username;
+      record.created_at = now;
+      record.display_name = null;
+      record.avatar_color = 'ember';
+      if (recoveryCodeHash) {
+        await createRecovery.run(record.id, recoveryCodeHash, recoveryExpiresAt);
+      }
     } else {
       await db.lockAccount(existing.id);
       record = await accountByName.get(username);
       if (record?.password_hash !== existing.password_hash || record?.salt !== existing.salt) return null;
     }
     if (previous) await removeSession.run(hashToken(previous));
-    await addSession.run(hashToken(token), record.id, Date.now() + maxAge * 1000);
+    await addSession.run(hashToken(token), record.id, now + maxAge * 1000, randomBytes(16).toString('hex'), now, now, device);
     await pruneSessions.run(record.id, record.id, maxSessionsPerAccount);
-    return { id: record.id, username: record.username };
+    return record;
   });
 }
 
@@ -1461,30 +1723,50 @@ function isPasswordMatch(existing, passwordHash) {
   return Boolean(existing) && timingSafeEqual(passwordHash, Buffer.from(existing.password_hash, 'hex'));
 }
 
-async function finishSessionAuth(request, response, { creating, existing, username, salt, passwordHash, limitKey, ip }) {
+async function finishSessionAuth(request, response, { creating, existing, username, salt, passwordHash, limitKey, ip, includeRecoveryCode = false }) {
   if (!creating && !isPasswordMatch(existing, passwordHash)) {
     logSecurityEvent('auth_failed', { action: 'signin', ip });
     return status(401, 'Username or password is incorrect.');
   }
   const token = randomBytes(32).toString('hex');
-  await expireSessions.run(Date.now());
+  const now = Date.now();
+  const generatedCode = creating && includeRecoveryCode ? randomBytes(24).toString('hex') : null;
+  const generatedExpiresAt = generatedCode ? now + recoveryCodeTtlMs : null;
+  await expireSessions.run(now);
   const user = await commitAuthSession({
-    creating, existing, username, salt, passwordHash, previous: sessionToken(request), token,
+    creating,
+    existing,
+    username,
+    salt,
+    passwordHash,
+    previous: sessionToken(request),
+    token,
+    device: parseSessionDevice(request),
+    recoveryCodeHash: generatedCode ? hashToken(generatedCode) : null,
+    recoveryExpiresAt: generatedExpiresAt,
   });
   if (!user) {
     return creating ? status(409, 'That username is already in use.') : status(401, 'Username or password is incorrect.');
   }
   if (creating) {
-    const now = Date.now();
     const today = new Date(now).toISOString().slice(0, 10);
     if (today !== signupDay) { signupDay = today; dailySignups = 0; }
     dailySignups++;
     recordAttemptKey(`signup:ip:${ip}`, now, 60 * 60_000);
     logSecurityEvent('account_created', { ip, accountId: user.id });
+    if (generatedCode) logSecurityEvent('recovery_code_generated', { ip, accountId: user.id, source: 'signup' });
   }
   attempts.delete(limitKey);
   response.setHeader('Set-Cookie', `${cookie}=${token}; ${cookieFlags}; Max-Age=${maxAge}`);
-  return { code: creating ? 201 : 200, body: { account: user, library: await readLibrary(user.id) } };
+  const [accountPayload, library] = await Promise.all([buildAccountPayload(user), readLibrary(user.id)]);
+  return {
+    code: creating ? 201 : 200,
+    body: {
+      account: accountPayload,
+      library,
+      ...(generatedCode ? { recoveryCode: generatedCode, recoveryExpiresAt: generatedExpiresAt } : {}),
+    },
+  };
 }
 
 async function handleAuthAction(request, response, path, body) {
@@ -1523,12 +1805,15 @@ async function handleAuthAction(request, response, path, body) {
     return handlePasswordReset({ existing, resetCode: validated.resetCode, salt, passwordHash, limitKey, ip });
   }
   return finishSessionAuth(request, response, {
-    creating, existing, username, salt, passwordHash, limitKey, ip,
+    creating, existing, username, salt, passwordHash, limitKey, ip, includeRecoveryCode: body?.includeRecoveryCode === true,
   });
 }
 
 const POST_ACCOUNT_HANDLERS = {
   '/api/account/signout': (request, response) => handleSignOut(request, response),
+  '/api/account/profile': (request, _response, account, body) => handleUpdateProfile(request, account, body),
+  '/api/account/revoke-session': (request, _response, account, body) => handleRevokeSession(request, account, body),
+  '/api/account/clear-library': (request, _response, account, body) => handleClearLibrary(request, account, body),
   '/api/account/recovery-code': (request, _response, account, body) => handleRecoveryCode(request, account, body),
   '/api/account/revoke-recovery-code': (request, _response, account) => handleRevokeRecoveryCode(request, account),
   '/api/account/change-password': (request, response, account, body) => handleChangePassword(request, response, account, body),
@@ -1548,9 +1833,13 @@ const POST_ACCOUNT_HANDLERS = {
 };
 
 export async function accountApi(request, response, path, body) {
-  const account = await currentAccount(request);
+  const canRefreshCookie = request.method === 'GET';
+  const account = await currentAccount(request, canRefreshCookie ? response : null);
   if (path === '/api/account' && request.method === 'GET') {
     return handleGetAccount(request, account);
+  }
+  if (path === '/api/account/sessions' && request.method === 'GET') {
+    return handleGetSessions(request, account);
   }
   if (request.method !== 'POST') return status(405, 'Method unavailable.');
   if (Object.hasOwn(POST_ACCOUNT_HANDLERS, path)) {

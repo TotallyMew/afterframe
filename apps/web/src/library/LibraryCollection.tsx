@@ -1093,7 +1093,13 @@ export function LibraryCollection({
     return p;
   }, [appliedQuery, forcedStatus]);
 
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>(readViewMode);
+  const syncedViewMode = controls.library.preferences.libraryViewMode;
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => syncedViewMode ?? readViewMode());
+  useEffect(() => {
+    if (syncedViewMode === 'grid' || syncedViewMode === 'list') {
+      setViewMode(syncedViewMode);
+    }
+  }, [syncedViewMode]);
   const [problem, setProblem] = useState('');
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
@@ -1105,6 +1111,9 @@ export function LibraryCollection({
   function updateViewMode(next: 'grid' | 'list') {
     setViewMode(next);
     persistViewMode(next);
+    if (controls.account && controls.ready && typeof controls.setPreference === 'function') {
+      void controls.setPreference('libraryViewMode', next, 'Library layout');
+    }
   }
 
   function applyLiveFilter(form: HTMLFormElement | null, replace = true, overrides?: Record<string, string>) {

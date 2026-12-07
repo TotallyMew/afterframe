@@ -1486,15 +1486,25 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
   const start = bounded(requestedPage || resumePage);
   const [page, setPage] = useState(start);
   const [loaded, setLoaded] = useState<Set<number>>(() => new Set());
-  const [layout, setLayout] = useState<Layout>(() => readInitialLayout(item));
-  const [direction, setDirection] = useState<Direction>(() => readInitialDirection(item));
-  const [fit, setFit] = useState<Fit>(readInitialFit);
+  const prefs = controls.library.preferences;
+  const syncReaderPref = <K extends 'readerLayout' | 'readerDirection' | 'readerFit' | 'readerProgress' | 'readerDim' | 'readerGrayscale' | 'readerOled'>(
+    key: K,
+    val: NonNullable<LibraryControls['library']['preferences'][K]>,
+    label: string,
+  ) => {
+    if (controls.account && controls.ready && typeof controls.setPreference === 'function') {
+      void controls.setPreference(key, val, label);
+    }
+  };
+  const [layout, setLayout] = useState<Layout>(() => prefs.readerLayout ?? readInitialLayout(item));
+  const [direction, setDirection] = useState<Direction>(() => prefs.readerDirection ?? readInitialDirection(item));
+  const [fit, setFit] = useState<Fit>(() => prefs.readerFit ?? readInitialFit());
   const [offsetCover, setOffsetCover] = useState<boolean>(() => readOption('comicOffsetCover', true));
   const [seamlessStrip, setSeamlessStrip] = useState<boolean>(() => readOption('comicSeamless', true));
-  const [progressPos, setProgressPos] = useState<EdgeProgressPos>(readInitialProgressPos);
-  const [oledMode, setOledMode] = useState<boolean>(() => readOption('comicOled', false));
-  const [dimLevel, setDimLevel] = useState<number>(readInitialDimLevel);
-  const [grayscale, setGrayscale] = useState<boolean>(() => readOption('comicGrayscale', false));
+  const [progressPos, setProgressPos] = useState<EdgeProgressPos>(() => prefs.readerProgress ?? readInitialProgressPos());
+  const [oledMode, setOledMode] = useState<boolean>(() => prefs.readerOled ?? readOption('comicOled', false));
+  const [dimLevel, setDimLevel] = useState<number>(() => prefs.readerDim ?? readInitialDimLevel());
+  const [grayscale, setGrayscale] = useState<boolean>(() => prefs.readerGrayscale ?? readOption('comicGrayscale', false));
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const dragStateRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null);
@@ -1826,13 +1836,13 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
         onTabChange={setDrawerTab}
         settingsProps={{
           layout,
-          onLayoutChange: val => { writeOption('comicLayout', val); setLayout(val); },
+          onLayoutChange: val => { writeOption('comicLayout', val); setLayout(val); syncReaderPref('readerLayout', val, 'Reader layout'); },
           direction,
-          onDirectionChange: val => { writeOption('comicDirection', val); setDirection(val); },
+          onDirectionChange: val => { writeOption('comicDirection', val); setDirection(val); syncReaderPref('readerDirection', val, 'Reading direction'); },
           fit,
-          onFitChange: val => { writeOption('comicFit', val); setFit(val); },
+          onFitChange: val => { writeOption('comicFit', val); setFit(val); syncReaderPref('readerFit', val, 'Page fit'); },
           progressPos,
-          onProgressPosChange: val => { writeOption('comicProgressPos', val); setProgressPos(val); },
+          onProgressPosChange: val => { writeOption('comicProgressPos', val); setProgressPos(val); syncReaderPref('readerProgress', val, 'Progress bar'); },
           offsetCover,
           onOffsetCoverChange: checked => { setOffsetCover(checked); writeOption('comicOffsetCover', checked); },
           seamlessStrip,
@@ -1840,11 +1850,11 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
           pinHud,
           onPinHudChange: checked => { setPinHud(checked); setHudVisible(true); writeOption('comicPinHud', checked); },
           dimLevel,
-          onDimLevelChange: next => { setDimLevel(next); writeOption('comicDim', next); },
+          onDimLevelChange: next => { setDimLevel(next); writeOption('comicDim', next); syncReaderPref('readerDim', next, 'Reader dimming'); },
           grayscale,
-          onGrayscaleChange: checked => { setGrayscale(checked); writeOption('comicGrayscale', checked); },
+          onGrayscaleChange: checked => { setGrayscale(checked); writeOption('comicGrayscale', checked); syncReaderPref('readerGrayscale', checked, 'Grayscale mode'); },
           oledMode,
-          onOledModeChange: checked => { setOledMode(checked); writeOption('comicOled', checked); },
+          onOledModeChange: checked => { setOledMode(checked); writeOption('comicOled', checked); syncReaderPref('readerOled', checked, 'OLED canvas'); },
           zoom,
           onAdjustZoom: adjustZoom,
           offlineProps: {

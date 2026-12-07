@@ -1180,7 +1180,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
   const watchParty = useWatchParty({
     title: partyTitle,
     mediaPath: partyMediaPath,
-    defaultName: controls.account?.username || 'Viewer',
+    defaultName: controls.account?.displayName?.trim() || controls.account?.username || 'Viewer',
   });
   const partyControlsLocked = Boolean(watchParty.room && !watchParty.canControl);
   partyControlsLockedRef.current = partyControlsLocked;

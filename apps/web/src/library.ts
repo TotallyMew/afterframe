@@ -102,6 +102,16 @@ export type Preferences = Partial<
     audioLanguage: string;
     quality: string;
     level: number;
+    readerLayout: 'single' | 'double' | 'scroll';
+    readerDirection: 'rtl' | 'ltr';
+    readerFit: 'page' | 'width' | 'height' | 'original';
+    readerProgress: 'left' | 'bottom' | 'right' | 'off';
+    readerDim: number;
+    readerGrayscale: boolean;
+    readerOled: boolean;
+    captionSize: 'small' | 'medium' | 'large';
+    captionBg: 'box' | 'shadow' | 'translucent';
+    libraryViewMode: 'grid' | 'list';
   }
 >;
 export type Reading = {
@@ -163,7 +173,57 @@ export type Library = {
   rewatches?: Record<string, RewatchRecord>;
   smartFolders?: Record<string, SmartFolder>;
 };
-type Account = { id: number; username: string };
+export type AvatarColor = FolderColor;
+export interface AccountRecoveryMeta {
+  active: boolean;
+  expiresAt: number | null;
+}
+export interface AccountStorageUsage {
+  rows: number;
+  maxRows: number;
+  bytes: number;
+  maxBytes: number;
+}
+export interface Account {
+  id: number;
+  username: string;
+  displayName?: string | null;
+  avatarColor?: AvatarColor;
+  createdAt?: number | null;
+  recoveryCode?: AccountRecoveryMeta;
+  sessionCount?: number;
+  storage?: AccountStorageUsage;
+}
+export function accountDisplayName(account: Account | null | undefined): string {
+  const display = account?.displayName?.trim();
+  return display || account?.username || '';
+}
+export function accountInitial(account: Account | null | undefined): string {
+  const label = accountDisplayName(account);
+  return label ? label.slice(0, 1).toUpperCase() : '?';
+}
+export function clearAccountLocalData(previousId?: number | null) {
+  try {
+    if (previousId != null) localStorage.removeItem(`afterframe.pendingPlayback.${previousId}`);
+    for (const key of [
+      'afterframe.recentSearches',
+      'afterframe.animeShowAudio',
+      'afterframe.captionStyle',
+      'afterframe.captionTiming',
+      'afterframe.library.viewMode',
+      'afterframe.pacing.series',
+      'afterframe.pacing.manga',
+    ]) {
+      localStorage.removeItem(key);
+    }
+    const spoilerKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith('afterframe.spoilers.')) spoilerKeys.push(k);
+    }
+    for (const k of spoilerKeys) localStorage.removeItem(k);
+  } catch { /* ignore */ }
+}
 type Session = { account: Account | null; library: Library };
 type ApiAccount = { account: Account | null; library: Partial<Library> | null };
 
@@ -198,6 +258,10 @@ export interface LibraryCounts {
   reading: number;
   history: number;
   folders: number;
+  notes: number;
+  rewatches: number;
+  smartFolders: number;
+  preferences: number;
   total: number;
 }
 
@@ -210,7 +274,12 @@ export function countLibraryEntries(lib: Partial<Library> | null | undefined): L
   const reading = countObj(lib?.reading);
   const history = countObj(lib?.history);
   const folders = countObj(lib?.folders);
-  return { saved, watched, ratings, progress, reading, history, folders, total: saved + watched + ratings + progress + reading + history + folders };
+  const notes = countObj(lib?.notes);
+  const rewatches = countObj(lib?.rewatches);
+  const smartFolders = countObj(lib?.smartFolders);
+  const preferences = countObj(lib?.preferences);
+  const total = saved + watched + ratings + progress + reading + history + folders + notes + rewatches + smartFolders + preferences;
+  return { saved, watched, ratings, progress, reading, history, folders, notes, rewatches, smartFolders, preferences, total };
 }
 
 export function guestSummary(): LibraryCounts {
@@ -611,7 +680,7 @@ function readDeferred(): DeferredEdit[] {
     if (!Array.isArray(entries)) return [];
     return entries.filter(entry => Number.isSafeInteger(entry?.accountId) && typeof entry.key === 'string' &&
       typeof entry.label === 'string' && Number.isSafeInteger(entry.at) && entry.at > Date.now() - 15 * 60_000 &&
-      ['saved', 'watched', 'ratings', 'preferences', 'reading', 'folders', 'complete-series', 'notification', 'notifications-read-all', 'notification-dismiss', 'notifications-clear-read'].includes(entry.kind));
+      ['saved', 'watched', 'ratings', 'preferences', 'reading', 'folders', 'notes', 'rewatches', 'smartFolders', 'complete-series', 'notification', 'notifications-read-all', 'notification-dismiss', 'notifications-clear-read'].includes(entry.kind));
   } catch { return []; }
 }
 
@@ -855,6 +924,12 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     if (account) flushPendingPlayback(account, fullLibrary);
   }, [flushPendingPlayback]);
 
+  function broadcastAccountSync(accountId: number | null) {
+    try {
+      localStorage.setItem('afterframe.account-sync', JSON.stringify({ accountId, at: Date.now() }));
+    } catch { /* Cross-tab broadcast optional. */ }
+  }
+
   function updateAccount(account: ApiAccount['account'], library: ApiAccount['library']) {
     revision.current++;
     applyAccount(account, library);
@@ -862,6 +937,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     setMutationMessage('');
     setRecoveryStatus('');
     setRecoveryError('');
+    broadcastAccountSync(account?.id ?? null);
   }
 
   const refresh = useCallback(async () => {
@@ -892,10 +968,10 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       if (!document.hidden) void refresh();
     };
     const storage = (event: StorageEvent) => {
-      if (event.key === 'afterframe.account-sync' && event.newValue && identity.current !== null) {
+      if (event.key === 'afterframe.account-sync' && event.newValue) {
         try {
-          const parsed = JSON.parse(event.newValue) as { accountId?: number };
-          if (parsed?.accountId === identity.current) void refresh();
+          const parsed = JSON.parse(event.newValue) as { accountId?: number | null };
+          if (parsed?.accountId !== identity.current || identity.current !== null) void refresh();
         } catch { /* Ignore malformed cross-tab signal. */ }
         return;
       }
@@ -944,6 +1020,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     try {
       const update = await operation(owner, edit => { attempted = edit; return deferredPost(edit); });
       if (identity.current === (owner?.id ?? null)) setSession(current => ({ ...current, library: update(current.library) }));
+      if (owner) broadcastAccountSync(owner.id);
       return true;
     } catch (error_) {
       const message = error_ instanceof Error ? error_.message : 'Could not save this change.';
@@ -1211,12 +1288,6 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       await post('/api/account/clear-history', { accountId: account.id });
       return update;
     });
-  }
-
-  function broadcastAccountSync(accountId: number) {
-    try {
-      localStorage.setItem('afterframe.account-sync', JSON.stringify({ accountId, at: Date.now() }));
-    } catch { /* Cross-tab broadcast optional. */ }
   }
 
   function markAllNotificationsRead() {
@@ -1698,6 +1769,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       if (identity.current === owner.id) {
         applyAccount(owner, result.library);
       }
+      broadcastAccountSync(owner.id);
       if (options?.clearGuest) {
         await clearGuestLibrary().catch(() => {});
       }

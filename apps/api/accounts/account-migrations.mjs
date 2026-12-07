@@ -1,5 +1,5 @@
 export function migrateAccounts(db) {
-  const version = db.prepare('PRAGMA user_version').get().user_version;
+  let version = db.prepare('PRAGMA user_version').get().user_version;
   if (version < 1) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -18,7 +18,7 @@ export function migrateAccounts(db) {
         );
         PRAGMA user_version = 2;`);
       db.exec('COMMIT');
-      return;
+      version = 2;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -32,6 +32,34 @@ export function migrateAccounts(db) {
         db.exec('ALTER TABLE recovery_codes ADD COLUMN expires INTEGER;');
       }
       db.exec('PRAGMA user_version = 2;');
+      db.exec('COMMIT');
+      version = 2;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  if (version < 3) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const accountCols = new Set(db.prepare('PRAGMA table_info(accounts)').all().map(col => col.name));
+      if (accountCols.size > 0) {
+        if (!accountCols.has('created_at')) db.exec('ALTER TABLE accounts ADD COLUMN created_at INTEGER;');
+        if (!accountCols.has('display_name')) db.exec('ALTER TABLE accounts ADD COLUMN display_name TEXT;');
+        if (!accountCols.has('avatar_color')) db.exec('ALTER TABLE accounts ADD COLUMN avatar_color TEXT;');
+      }
+
+      const sessionCols = new Set(db.prepare('PRAGMA table_info(sessions)').all().map(col => col.name));
+      if (sessionCols.size > 0) {
+        if (!sessionCols.has('id')) db.exec('ALTER TABLE sessions ADD COLUMN id TEXT;');
+        if (!sessionCols.has('created_at')) db.exec('ALTER TABLE sessions ADD COLUMN created_at INTEGER;');
+        if (!sessionCols.has('last_seen')) db.exec('ALTER TABLE sessions ADD COLUMN last_seen INTEGER;');
+        if (!sessionCols.has('device')) db.exec('ALTER TABLE sessions ADD COLUMN device TEXT;');
+        db.exec(`UPDATE sessions SET id = lower(hex(randomblob(16))) WHERE id IS NULL;`);
+        db.exec('CREATE INDEX IF NOT EXISTS sessions_account_id ON sessions (account_id, id);');
+      }
+
+      db.exec('PRAGMA user_version = 3;');
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');

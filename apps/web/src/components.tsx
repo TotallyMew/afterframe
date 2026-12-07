@@ -8,7 +8,7 @@ import { videoCategory, videoKindLabel } from '@afterframe/shared/discover';
 import { Children, memo, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { comicCover, comicDetailsHref, formatDate, imagePath, isUnreleased, libraryItemHref, navigate, normalizeTitles, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
 import { AccountButton } from './Account';
-import { resumeEntries, type LibraryControls } from './library';
+import { accountDisplayName, accountInitial, resumeEntries, type LibraryControls } from './library';
 import { isComicNotification, notificationDate, notificationHref, notificationMessage, notificationMutationKey } from './notifications';
 import { useSettings } from './settings-context';
 import { hasUnseenWhatsNew } from './whats-new';
@@ -957,7 +957,9 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
     };
   }, [search, singleKeyEnabled]);
   const isLibraryActive = ['watchlist', 'watched', 'insights', 'ratings', 'reading', 'history', 'notifications'].includes(path);
-  const accountName = controls.account?.username;
+  const accountName = accountDisplayName(controls.account);
+  const avatarInitial = accountInitial(controls.account);
+  const avatarColor = controls.account?.avatarColor || 'ember';
   const resolveSearchFinalFocus = () => {
     if (searchNavigated.current) return false;
     return searchReturn.current?.isConnected ? searchReturn.current : searchTrigger.current;
@@ -999,7 +1001,7 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
       </div>
       <AccountButton className={`af-account ${accountName ? 'is-signed-in' : ''}`}>
         {accountName ? <>
-          <span className="af-account-avatar" aria-hidden="true">{accountName.slice(0, 1).toUpperCase()}</span>
+          <span className="af-account-avatar" data-avatar-color={avatarColor} aria-hidden="true">{avatarInitial}</span>
           <span className="af-account-name">{accountName}</span>
         </> : 'Sign in'}
       </AccountButton>
