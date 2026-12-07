@@ -1,7 +1,7 @@
 import { EmptyState } from './EmptyState';
 import { comicEditionCredit, comicLanguage, groupComicEditions } from '@afterframe/shared/comic-display';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { comicCover, navigate, previousBrowse, readBrowseCache, request, routeWithParams, webHref, writeBrowseCache, type Comic } from './catalog';
+import { comicCover, comicCoverSet, navigate, previousBrowse, readBrowseCache, request, routeWithParams, webHref, writeBrowseCache, type Comic } from './catalog';
 import { InputField, PageHeading, ResultsSummary, RouteTabs, SelectField } from './Catalogue';
 import { ComicCard, comicFacts, comicFormatOptions as formats, comicStatusOptions as statuses, readerHref } from './ComicCard';
 import { ActionLink, Icon, Loading, MutationStatus, RatingProblem, Score, Shelf, useOptionalRating } from './components';
@@ -579,7 +579,7 @@ function ComicDetailsHero({
       <div className="af-wrap af-hero-inner">
         <a href={previousBrowse('comics')} className="af-text-link af-back"><Icon name="left" /> Back to browse</a>
         <div className={`af-comic-intro ${cover ? '' : 'af-no-cover'}`}>
-          {cover && <img className="af-comic-cover" src={cover} alt="" fetchPriority="high" onError={onCoverError} />}
+          {cover && <img className="af-comic-cover" src={cover} srcSet={comicCoverSet(cover)} sizes="(max-width: 760px) 155px, 260px" alt="" fetchPriority="high" onError={onCoverError} />}
           <div className="af-copy">
             <h1>{item.title}</h1>
             <div className="af-meta af-details-meta af-title-facts">
@@ -729,6 +729,7 @@ function ComicOfflineBar({
   const [cachedCount, setCachedCount] = useState(0);
   const [cachedBytes, setCachedBytes] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
 
   const reload = () => {
     void listOfflineChapters(item.id).then(list => {
@@ -750,6 +751,7 @@ function ComicOfflineBar({
   async function cacheNextFive() {
     if (busy || !list.length) return;
     setBusy(true);
+    setDownloadError('');
     try {
       const startIndex = recentChapterId ? Math.max(0, list.findIndex(c => c.id === recentChapterId)) : 0;
       const targets = list.slice(startIndex, startIndex + 5);
@@ -763,18 +765,21 @@ function ComicOfflineBar({
             chapterLabel: ch.label,
             language: ch.language,
             pages: res.pages,
+            chapters: list,
           });
         }
       }
       reload();
-    } catch { /* Keep already-cached chapters if network fails partway. */ }
-    finally { setBusy(false); }
+    } catch (error) { setDownloadError(error instanceof Error ? error.message : 'Download interrupted. Already saved chapters are still available.'); }
+    finally { reload(); setBusy(false); }
   }
 
   return (
     <FilterPopover label="Downloads" icon="download">
       <div className="af-chapter-downloads">
         <strong>Read offline</strong>
+        {downloadError && <p className="af-inline-message af-inline-message-error" role="alert">{downloadError}</p>}
+        <a className="af-text-link" href={webHref('downloads')}>Open all downloads</a>
         <span className="af-meta">
           {cachedCount > 0 ? `${cachedCount} downloaded (${formatBytesCompact(cachedBytes)})` : 'Download chapters to read without internet'}
         </span>

@@ -8,9 +8,11 @@ import { LibraryInsights } from './library/LibraryInsights';
 import { LibraryNotifications } from './library/LibraryNotifications';
 import { LibraryRatings } from './library/LibraryRatings';
 import { MalImport } from './library/MalImport';
+import { LibraryDownloads } from './library/LibraryDownloads';
 import './library/library.css';
 
 function renderLibrarySection(path: string, query: string, controls: LibraryControls) {
+  if (path === 'downloads') return <LibraryDownloads controls={controls} />;
   if (controls.state === 'loading') {
     return (
       <Loading shape="rows" label={controls.error ? 'Your library is unavailable.' : 'Loading your library…'} />
@@ -47,6 +49,7 @@ export function LibraryPage({ path, query, controls }: Readonly<{ path: string; 
   const tabs: readonly (readonly [string, string])[] = [
     ['watchlist', videoCount ? `Library (${videoCount})` : 'Library'],
     ['reading', readingCount ? `Reading (${readingCount})` : 'Reading'],
+    ['downloads', 'Downloads'],
     ['insights', 'Insights'],
     ['ratings', ratingCount ? `Ratings (${ratingCount})` : 'Ratings'],
     ['history', historyCount ? `History (${historyCount})` : 'History'],
@@ -56,7 +59,7 @@ export function LibraryPage({ path, query, controls }: Readonly<{ path: string; 
     <div className="af-wrap af-directory">
       <div className="af-section-head">
         <PageHeading title={isNotifications ? 'Notifications' : 'Library'} />
-        {isNotifications ? <ActionLink href={webHref('watchlist')}>Back to Library</ActionLink> : <MalImport controls={controls} />}
+        {isNotifications ? <ActionLink href={webHref('watchlist')}>Back to Library</ActionLink> : path !== 'downloads' && <MalImport controls={controls} />}
       </div>
       {!isNotifications && <RouteTabs label="Library sections" active={activeTab} tabs={tabs} />}
       {renderLibrarySection(path, query, controls)}

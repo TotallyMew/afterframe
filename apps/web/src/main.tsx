@@ -192,7 +192,7 @@ function restoreRoute(locationKey: string, focusOnEntry: boolean) {
 }
 
 const cataloguePaths = new Set(['movies', 'tv', 'new', 'search']);
-const libraryPaths = new Set(['watchlist', 'watched', 'insights', 'ratings', 'reading', 'history', 'notifications']);
+const libraryPaths = new Set(['watchlist', 'watched', 'insights', 'ratings', 'reading', 'downloads', 'history', 'notifications']);
 const titleRoutePattern = /^(movie|tv)\/([1-9]\d{0,9})$/;
 const personRoutePattern = /^person\/([1-9]\d{0,9})$/;
 const studioRoutePattern = /^studio\/([1-9]\d{0,9})$/;
@@ -349,7 +349,11 @@ function AppShell() {
     <a href="#main" className="af-skip" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
     {!isReader && <Header controls={controls} route={route} />}
     {!isReader && <WatchPartyGlobalHost isPlayer={isPlayer} isPartyPage={path === 'party' || path.startsWith('party/')} />}
-    {controls.error && <div className="af-notice" role="alert">{controls.error} {controls.state === 'expired' ? <AccountButton className="af-text-link">Sign in</AccountButton> : <button className="af-text-link" type="button" onClick={() => void controls.refresh()}>Retry connection</button>}</div>}
+    {controls.error && <div className="af-notice" role={controls.state === 'unavailable' && (path === 'downloads' || isReader) ? 'status' : 'alert'}>
+      {controls.state === 'unavailable' && (path === 'downloads' || isReader)
+        ? 'Account connection unavailable. You can read downloaded chapters and save progress on this device.'
+        : controls.error} {controls.state === 'expired' ? <AccountButton className="af-text-link">Sign in</AccountButton> : <button className="af-text-link" type="button" onClick={() => void controls.refresh()}>Retry connection</button>}
+    </div>}
     {(controls.recoverable.length > 0 || controls.recoveryStatus || controls.recoveryError) &&
       <section className="af-wrap af-recovery" aria-label="Library changes to recover">
         {controls.recoverable.map(edit => <div className="af-recovery-row" key={`${edit.kind}/${edit.key}`}>

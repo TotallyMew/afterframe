@@ -352,6 +352,7 @@ const pages = [
 ];
 
 const moreDestinations = [
+  { href: 'downloads', title: 'Downloads', subtitle: 'Read saved manga chapters offline', icon: 'download' as IconName },
   { href: 'new', title: 'New & Upcoming', subtitle: 'Recent and upcoming premieres', icon: 'clock' as IconName },
   { href: 'insights', title: 'Library insights', subtitle: 'Charts and Year in Review', icon: 'list' as IconName },
   { href: 'couch', title: 'TV & Couch Mode', subtitle: 'Living-room controls and screensaver', icon: 'film' as IconName },
@@ -418,7 +419,7 @@ function mapComicResults(results: Comic[]): ComicSearchEntry[] {
     title: item.title,
     subtitle: formatSearchSubtitle(comicFormatNames[item.format || ''] || 'Manga', item.year),
     href: comicDetailsHref(item.id),
-    art: comicCover(item.poster),
+    art: comicCover(item.poster, 256),
     malId: item.malId,
     mal: item.mal,
   }));
@@ -508,6 +509,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
     { kind: 'command', key: 'cmd-party', title: 'Watch Party', subtitle: 'Create or join a room, then pick what to watch together', icon: 'user', run: () => { navigate('party'); close(); } },
     { kind: 'command', key: 'cmd-watchlist', title: 'Library', subtitle: 'Collection, folders, smart folders, and Pick for Me', icon: 'bookmark', run: () => { navigate('watchlist'); close(); } },
     { kind: 'command', key: 'cmd-insights', title: 'Library insights', subtitle: 'Rating charts, activity, and Year in Review', icon: 'list', run: () => { navigate('insights'); close(); } },
+    { kind: 'command', key: 'cmd-downloads', title: 'Downloads', subtitle: 'Read saved manga chapters offline', icon: 'download', run: () => { navigate('downloads'); close(); } },
     { kind: 'command', key: 'cmd-releases', title: 'New & Upcoming', subtitle: 'Recent and upcoming movie, TV, and anime premieres', icon: 'clock', run: () => { navigate('new'); close(); } },
     { kind: 'command', key: 'cmd-couch', title: 'TV & Couch Mode', subtitle: '10-foot living-room navigation, gamepad, and screensaver', icon: 'film', run: () => { navigate('couch'); close(); } },
     { kind: 'command', key: 'cmd-remote', title: 'Phone Remote', subtitle: 'Pair your phone to control Afterframe on a TV', icon: 'play', run: () => { navigate('remote'); close(); } },
@@ -533,7 +535,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
       title: entry.item.title,
       subtitle: `Continue reading · ${entry.label} · Page ${entry.page}`,
       href: webHref(`comic/${encodeURIComponent(entry.item.id)}/read/${encodeURIComponent(entry.chapter)}?lang=${encodeURIComponent(entry.language)}&position=${entry.page}`),
-      art: comicCover(entry.item.poster),
+      art: comicCover(entry.item.poster, 256),
       isComic: true,
     })),
   ] : [];
@@ -548,7 +550,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
         title: item.title,
         subtitle: `In Library · ${videoKindLabel(item)}`,
         href: libraryItemHref(item),
-        art: item.type === 'comic' ? comicCover(item.poster) : item.poster,
+        art: item.type === 'comic' ? comicCover(item.poster, 256) : item.poster,
         isComic: item.type === 'comic',
       }))
     : [];
@@ -1027,7 +1029,7 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
       window.removeEventListener('afterframe-whats-new-seen', onSeenWhatsNew);
     };
   }, [search, singleKeyEnabled]);
-  const isLibraryActive = ['watchlist', 'watched', 'insights', 'ratings', 'reading', 'history', 'notifications'].includes(path);
+  const isLibraryActive = ['watchlist', 'watched', 'insights', 'ratings', 'reading', 'downloads', 'history', 'notifications'].includes(path);
   const accountName = accountDisplayName(controls.account);
   const avatarInitial = accountInitial(controls.account);
   const avatarColor = controls.account?.avatarColor || 'ember';
@@ -1123,7 +1125,7 @@ export function MobileNav({ route }: Readonly<{ route: string }>) {
   const isHome = path === 'home' || path === 'main';
   const isBrowse = ['movies', 'tv', 'anime', 'new', 'recommendations'].includes(path) || path.startsWith('movie/') || path.startsWith('tv/');
   const isComics = path === 'comics' || path === 'manga' || path.startsWith('comic/');
-  const isLibrary = ['watchlist', 'watched', 'insights', 'ratings', 'reading', 'history', 'notifications'].includes(path);
+  const isLibrary = ['watchlist', 'watched', 'insights', 'ratings', 'reading', 'downloads', 'history', 'notifications'].includes(path);
   const [hidden, setHidden] = useState(false);
 
   useEffect(() => {

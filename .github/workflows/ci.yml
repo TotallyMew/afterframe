@@ -45,6 +45,12 @@ jobs:
       - name: Build production web bundle
         run: npm run build
 
+      - name: Install browser for offline acceptance tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Verify offline reading in a real browser
+        run: npm run test:e2e --workspace @afterframe/web
+
       - name: Audit production dependencies (high/critical)
         run: npm audit --omit=dev --audit-level=high
 

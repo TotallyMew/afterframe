@@ -19,13 +19,14 @@ test('rejects invalid or unbounded schedule requests before fetching', async con
 
 test('paginates anime, maps catalog seasons, filters adult entries and excludes the next week', async context => {
   const pages = [];
-  const episode = (id, number, airingAt, isAdult = false) => ({ id, episode: number, airingAt, media: { id: 123, isAdult, countryOfOrigin: 'JP', format: 'TV', title: { english: 'Example anime' } } });
+  const episode = (id, number, airingAt, isAdult = false) => ({ id, episode: number, airingAt, media: { id: 123, isAdult, countryOfOrigin: 'JP', format: 'TV', title: { english: 'Example anime' }, coverImage: { extraLarge: 'https://s4.anilist.co/extra-large.jpg', large: 'https://s4.anilist.co/large.jpg' } } });
   context.mock.method(globalThis, 'fetch', async (url, options) => {
     if (String(url).includes('anibridge')) return json({
       'tmdb_show:456:s2': { 'anilist:123': { '1-12': '1-12' } },
       'tmdb_show:789:s1': { 'tvdb_show:100:s1': { '1-24': '1-24' }, 'tvdb_show:100:s2': { '25-48': '1-24' } },
     });
-    const { variables } = JSON.parse(options.body);
+    const { variables, query } = JSON.parse(options.body);
+    assert.match(query, /coverImage\s*\{\s*extraLarge\s+large\s*\}/);
     pages.push(variables.page);
     assert.equal(variables.from, from - 8 * 86400);
     return json({ data: { Page: { pageInfo: { hasNextPage: variables.page === 1 }, airingSchedules: variables.page === 1
@@ -37,6 +38,7 @@ test('paginates anime, maps catalog seasons, filters adult entries and excludes 
   assert.deepEqual(result.results.map(entry => entry.id), ['anilist-1']);
   assert.equal(result.results[0].catalog, 'tv/456');
   assert.equal(result.results[0].catalogSeason, 2);
+  assert.equal(result.results[0].poster, 'https://s4.anilist.co/extra-large.jpg');
 });
 
 test('only Japanese weekly series are eligible; batch drops, movies, daily series and companion minis are excluded', () => {

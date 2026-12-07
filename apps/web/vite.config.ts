@@ -1,5 +1,6 @@
 import { defineConfig, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
+import { offlineShell } from './offline-shell.ts';
 
 const backend = new URL(process.env.AFTERFRAME_API_URL || 'http://localhost:4173');
 
@@ -25,7 +26,7 @@ const proxy = {
 };
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), offlineShell()],
   build: {
     rolldownOptions: {
       output: {

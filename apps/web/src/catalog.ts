@@ -259,6 +259,10 @@ export function imagePath(path: string | null | undefined, size = 'w500') {
   return /^\/[a-z0-9]+\.(jpg|png|webp)$/i.test(path || '') ? `https://image.tmdb.org/t/p/${size}${path}` : undefined;
 }
 
+export function animeCoverImage(cover?: { extraLarge?: string; large?: string }): string | undefined {
+  return [cover?.extraLarge, cover?.large].find(url => url?.startsWith('https://s4.anilist.co/'));
+}
+
 export function normalizeTitle(raw: RawTitle, type = raw.media_type): Title {
   const mediaType = type ?? (raw.first_air_date || raw.name ? 'tv' : 'movie');
   const date = raw.release_date || raw.first_air_date || undefined;
@@ -368,8 +372,14 @@ export function libraryItemHref(item: Title | Comic) {
   return playerHref(`edition/${encodeURIComponent(item.key)}`);
 }
 
-export function comicCover(poster?: string) {
-  return poster?.replace(/^https:\/\/uploads\.mangadex\.org\/covers\/(.+)\.512\.jpg$/, '/comic-cover/$1.256.jpg');
+export function comicCover(poster?: string, width: 256 | 512 = 512) {
+  return poster?.replace(/^(?:https:\/\/uploads\.mangadex\.org\/covers\/|\/comic-cover\/)(.+)\.(?:256|512)\.jpg$/, `/comic-cover/$1.${width}.jpg`);
+}
+
+export function comicCoverSet(poster?: string) {
+  const small = comicCover(poster, 256);
+  const large = comicCover(poster, 512);
+  return small && large && small !== large ? `${small} 256w, ${large} 512w` : undefined;
 }
 
 export function playHref(item: Pick<Title, 'type' | 'id'>, episode?: EpisodePosition) {

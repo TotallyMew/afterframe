@@ -1,6 +1,6 @@
 import { IconFrame } from './IconFrame';
 import { SwitchField, useMediaQuery } from './UiControls';
-import { ModalToastHost } from './Toast';
+import { ModalToastHost, useToast } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { comicEditionCredit, comicLanguage, groupComicEditions } from '@afterframe/shared/comic-display';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
@@ -12,6 +12,7 @@ import {
   listOfflineChapters, readAutoCacheConfig, runSmartAutoCache, writeAutoCacheConfig,
   type AutoCacheConfig,
 } from './offline-manga';
+import { offlineReadingOwner, readOfflineReading } from './offline-reading';
 import './comic-reader.css';
 
 type ReaderComic = Comic & { longStrip?: boolean };
@@ -19,7 +20,7 @@ type Chapter = { id: string; title?: string; label: string; number?: string | nu
 type ChapterContent = { chapter: Chapter; pages: string[]; transcript?: { pages?: string[]; source?: string } };
 type Neighbor = { entry: Chapter; page: number };
 type ChapterNavigation = { previous: Neighbor | null; next: Neighbor | null };
-type ReaderData = ChapterContent & { item: ReaderComic };
+type ReaderData = ChapterContent & { item: ReaderComic; offline?: boolean; offlineOwner?: number | null };
 type Layout = 'single' | 'double' | 'scroll';
 type Direction = 'rtl' | 'ltr';
 type Fit = 'page' | 'width' | 'height' | 'original';
@@ -79,7 +80,9 @@ export function ComicReader({ id, chapterId, query, controls }: Readonly<{ id: s
     const controller = new AbortController();
     const options = { signal: controller.signal };
     let revokeOffline: (() => void) | undefined;
-    Promise.all([request<ReaderComic>(`/api/comics/${id}`, options), request<ChapterContent>(`/api/comics/${id}/chapters/${chapterId}`, options)])
+    (navigator.onLine
+      ? Promise.all([request<ReaderComic>(`/api/comics/${id}`, options), request<ChapterContent>(`/api/comics/${id}/chapters/${chapterId}`, options)])
+      : Promise.reject(new Error('This chapter is not downloaded. Reconnect or choose a saved chapter in Downloads.')))
       .then(([item, chapter]) => {
         if (options.signal.aborted) return;
         if (item.type !== 'comic' || typeof item.title !== 'string' || typeof chapter.chapter?.label !== 'string' ||
@@ -92,12 +95,13 @@ export function ComicReader({ id, chapterId, query, controls }: Readonly<{ id: s
       .catch(async error_ => {
         if (options.signal.aborted) return;
         const cached = await getOfflineChapter(id, chapterId).catch(() => null);
+        if (options.signal.aborted) { cached?.revoke(); return; }
         if (cached && !options.signal.aborted) {
           revokeOffline = cached.revoke;
           const offlineItem: ReaderComic = { key: `comic-${id}`, id, type: 'comic', title: cached.record.comicTitle };
           const offlineChapter: Chapter = { id: chapterId, label: cached.record.chapterLabel, language: cached.record.language };
           document.title = `${offlineChapter.label} · ${offlineItem.title} · Afterframe`;
-          setData({ item: offlineItem, chapter: offlineChapter, pages: cached.objectUrls });
+          setData({ item: offlineItem, chapter: { ...offlineChapter, number: cached.record.chapterNumber }, pages: cached.objectUrls, offline: true, offlineOwner: offlineReadingOwner() });
           return;
         }
         setError(error_.message);
@@ -108,7 +112,7 @@ export function ComicReader({ id, chapterId, query, controls }: Readonly<{ id: s
     };
   }, [id, chapterId, attempt]);
 
-  const backHref = chaptersHref(id, data?.chapter.language || params.get('lang') || '', listPage, chapterId, back);
+  const backHref = data?.offline || !navigator.onLine ? webHref('downloads') : chaptersHref(id, data?.chapter.language || params.get('lang') || '', listPage, chapterId, back);
   if (!data) return <section className="af-wrap af-directory">
     <a className="af-text-link" href={backHref}><Icon name="left" /> Back to chapters</a>
     <h1>{error ? 'Chapter unavailable' : 'Manga reader'}</h1>
@@ -409,7 +413,24 @@ function useReaderChapters(
           setChapterList(primary);
         }
         if (result.partial) setNavError('Some chapter sources are unavailable.');
-      }).catch(() => { if (!controller.signal.aborted) setNavError('Chapter navigation could not load.'); });
+      }).catch(async () => {
+        const downloaded = (await listOfflineChapters(itemId)).filter(entry => entry.language === chapterLanguage);
+        if (controller.signal.aborted) return;
+        const chapters: Chapter[] = downloaded.map(entry => ({ id: entry.chapterId, label: entry.chapterLabel, language: entry.language, number: entry.chapterNumber }))
+          .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+        const current = await getOfflineChapter(itemId, chapterId);
+        if (controller.signal.aborted) { current?.revoke(); return; }
+        const source = current?.record.chapters?.filter(entry => entry.language === chapterLanguage) ?? chapters;
+        current?.revoke();
+        const index = source.findIndex(entry => entry.id === chapterId);
+        const neighbor = (offset: number) => {
+          const entry = source[index + offset];
+          return index >= 0 && entry && downloaded.some(saved => saved.chapterId === entry.id) ? { entry, page: 1 } : null;
+        };
+        setChapterList(chapters);
+        setNeighbors({ previous: neighbor(-1), next: neighbor(1) });
+        setNavError(chapters.length ? '' : 'Chapter navigation could not load.');
+      });
     return () => controller.abort();
   }, [itemId, chapterId, chapterLanguage, navigationAttempt, setNeighbors, setChapterList, setNavError]);
 }
@@ -491,18 +512,18 @@ function useSaveReadingPosition(options: {
   }, [chapter.id]);
 
   useEffect(() => {
-    if (initialChapterCreditedRef.current || !controls.ready) return;
+    if (initialChapterCreditedRef.current || (!controls.ready && controls.state !== 'unavailable')) return;
     initialChapterCreditedRef.current = true;
     if (recent?.chapter === chapter.id && recent.page >= chapterThreshold && (recent.chaptersRead ?? 0) > 0) {
       getCreditedChapters(item.key).add(chapter.id);
     }
-  }, [controls.ready, recent, chapter.id, chapterThreshold, item.key]);
+  }, [controls.ready, controls.state, recent, chapter.id, chapterThreshold, item.key]);
 
   useEffect(() => {
     const flushRemainingTime = () => {
       const savedEntry = lastSavedEntryRef.current;
       const lib = controlsRef.current;
-      if (!savedEntry || !lib.ready || lib.replaying || document.hidden) return;
+      if (!savedEntry || (!lib.ready && lib.state !== 'unavailable') || lib.replaying || document.hidden) return;
       const now = Date.now();
       const deltaSeconds = Math.max(0, Math.min(90, Math.round((now - lastTickRef.current) / 1000)));
       if (deltaSeconds < 3) return;
@@ -528,7 +549,7 @@ function useSaveReadingPosition(options: {
     const readKey = readingChapterKey(chapter.number, chapter.id);
     const alreadySaved = recent?.chapter === chapter.id && recent.page === page && !completedFinalChapter
       && (page < totalPages || recent.chapterMarks?.[readKey] === true);
-    if (!controls.ready || controls.replaying || !resumeResolved.current || !loaded.has(page) || alreadySaved) return;
+    if ((!controls.ready && controls.state !== 'unavailable') || controls.replaying || !resumeResolved.current || !loaded.has(page) || alreadySaved) return;
     const accountId = controls.account?.id ?? null;
     const previous = lastAttempt.current;
     if (
@@ -1476,13 +1497,17 @@ function ReaderMenuDialog({
   );
 }
 
-function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, requestedPage, controls, back }: Readonly<{
+function ChapterReader({ data: { item, chapter, pages, transcript, offline, offlineOwner }, listPage, requestedPage, controls, back }: Readonly<{
   data: ReaderData; listPage: number; requestedPage: number; controls: LibraryControls; back: string;
 }>) {
-  const recent = controls.library.reading[item.key];
+  const { notify } = useToast();
+  const ownerChanged = offline && controls.ready && (controls.account?.id ?? null) !== offlineOwner;
+  const serverRecent = ownerChanged || (offline && !controls.ready) ? undefined : controls.library.reading[item.key];
+  const localRecent = readOfflineReading(item.key, offline ? offlineOwner ?? null : controls.ready ? controls.account?.id ?? null : offlineReadingOwner());
+  const recent = localRecent && localRecent.updated > (serverRecent?.updated ?? 0) ? localRecent : serverRecent;
   const total = pages.length;
   const bounded = (p: number) => Math.max(1, Math.min(total, p));
-  const resumePage = recent?.chapter === chapter.id && controls.ready ? recent.page : 1;
+  const resumePage = recent?.chapter === chapter.id && (controls.ready || offline) ? recent.page : 1;
   const start = bounded(requestedPage || resumePage);
   const [page, setPage] = useState(start);
   const [loaded, setLoaded] = useState<Set<number>>(() => new Set());
@@ -1564,13 +1589,13 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
   const stageWrapRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const activeChapterRef = useRef<HTMLAnchorElement>(null);
-  const listHref = chaptersHref(item.id, chapter.language, listPage, chapter.id, back);
+  const listHref = offline ? webHref('downloads') : chaptersHref(item.id, chapter.language, listPage, chapter.id, back);
   const mutationKey = `reading/${item.key}`;
   const saveProblem = controls.problems[mutationKey];
 
   useReaderThemeColor(oledMode);
   useReaderChapters(item.id, chapter.id, chapter.language, navigationAttempt, { setNeighbors, setChapterList, setNavError });
-  useSaveReadingPosition({ controls, loaded, page, totalPages: pages.length, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved });
+  useSaveReadingPosition({ controls: ownerChanged ? { ...controls, ready: false, state: 'expired' } : controls, loaded, page, totalPages: pages.length, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved });
   usePreloadPages(item.id, pages, page, layout, neighbors?.next?.entry.id);
   useScrollPageTracking({ layout, pinHud, drawerTab, stageRef, pendingAlign, resumeResolved, setHudVisible, setPage });
 
@@ -1873,7 +1898,8 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
                 chapterLabel: chapter.label,
                 language: chapter.language,
                 pages,
-              }).then(() => refreshOfflineMeta()).catch(() => {}).finally(() => setCachingChapter(false));
+                chapters: chapterList,
+              }).then(() => refreshOfflineMeta()).catch(error => notify({ tone: 'error', message: error instanceof Error ? error.message : 'This chapter could not be downloaded.' })).finally(() => setCachingChapter(false));
             },
             onClearComicCache: () => {
               void clearOfflineChapters(item.id).then(() => refreshOfflineMeta());

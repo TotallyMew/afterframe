@@ -1,4 +1,16 @@
 /* MAL-style Library Stats */
+.af-download-group { min-inline-size: 0; }
+.af-download-group h2 { overflow-wrap: anywhere; }
+.af-download-list { list-style: none; padding: 0; margin: var(--af-space-3) 0 0; }
+.af-download-row { display: flex; align-items: center; gap: var(--af-space-4); border-bottom: 1px solid var(--af-divider); padding-block: var(--af-space-3); }
+.af-download-open { display: grid; flex: 1; min-inline-size: 0; min-block-size: var(--af-control-height, 44px); align-content: center; gap: var(--af-space-1); overflow-wrap: anywhere; }
+.af-download-open:hover strong { color: var(--af-selection); }
+.af-download-row > button { flex-shrink: 0; }
+@media (max-width: 28rem) { .af-download-row { gap: var(--af-space-2); } }
+@media (max-width: 45rem) {
+  .af-directory:has(.af-downloads) .af-route-tabs { flex-wrap: wrap; overflow: visible; }
+}
+
 .af-lib-section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

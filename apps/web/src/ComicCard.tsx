@@ -1,4 +1,4 @@
-import { comicCover, comicDetailsHref, routeWithParams, webHref, type Comic } from './catalog';
+import { comicCover, comicCoverSet, comicDetailsHref, routeWithParams, webHref, type Comic } from './catalog';
 import { Artwork, Icon, SaveButton, Score } from './components';
 import type { LibraryControls } from './library';
 import { currentLocationHref, currentSearchParams } from './router';
@@ -69,7 +69,7 @@ export function ComicCard({ item, controls, href, context, eager, onDismiss }: R
   const cover = comicCover(item.poster);
   return <article className="af-media-card"><a href={href || comicHref(item)}>
     <span className="af-poster">
-      <Artwork src={cover} loading={eager ? 'eager' : 'lazy'} decoding="async" fallback={<Icon name="book" />} />
+      <Artwork src={cover} srcSet={comicCoverSet(item.poster)} sizes="(max-width: 480px) 46vw, (max-width: 760px) 31vw, (max-width: 1040px) 23vw, 220px" loading={eager ? 'eager' : 'lazy'} decoding="async" fallback={<Icon name="book" />} />
     </span>
     <strong title={item.title}>{item.title}</strong>
     <span className="af-card-meta">{context || <ComicCardMeta item={item} />}</span>

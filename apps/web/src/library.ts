@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { canMarkCompleted, episodeKey, isAired, post, request, RequestError, type Comic, type Details, type Episode, type EpisodePosition, type Season, type Title } from './catalog';
 import type { ConfirmFn } from './ConfirmDialog';
 import type { MalEntry } from './library/mal-import';
+import { acknowledgeOfflineReading, clearOfflineReading, offlineReadingOwner, rememberReadingOwner, saveOfflineReading } from './offline-reading';
 
 export const watchStatuses = {
   watching: 'Watching',
@@ -203,6 +204,7 @@ export function accountInitial(account: Account | null | undefined): string {
   return label ? label.slice(0, 1).toUpperCase() : '?';
 }
 export function clearAccountLocalData(previousId?: number | null) {
+  clearOfflineReading(previousId ?? null);
   try {
     if (previousId != null) localStorage.removeItem(`afterframe.pendingPlayback.${previousId}`);
     for (const key of [
@@ -712,7 +714,7 @@ function pendingServerTimestamp(fullLibrary: Library, kind: string, key: string)
   if (kind === 'saved') {
     return (fullLibrary.saved[key]?.completedAt ?? fullLibrary.saved[key]?.added) || 0;
   }
-  if (kind === 'progress' || kind === 'history') {
+  if (kind === 'progress' || kind === 'history' || kind === 'reading') {
     return fullLibrary[kind][key]?.updated || 0;
   }
   return Infinity;
@@ -872,13 +874,13 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   const flushPendingPlayback = useCallback((account: Account, fullLibrary: Library) => {
     const pendingKey = `pendingPlayback.${account.id}`;
     const queued = readGuest<Record<string, { value: unknown; at: number }>>(pendingKey, {});
-    const retries: [kind: 'progress' | 'history' | 'saved', key: string, value: unknown, at: number][] = [];
+    const retries: [kind: 'progress' | 'history' | 'saved' | 'reading', key: string, value: unknown, at: number][] = [];
     for (const [recordKey, entry] of Object.entries(queued)) {
       const separator = recordKey.indexOf('/');
       const kind = recordKey.slice(0, separator);
       const key = recordKey.slice(separator + 1);
       const serverTs = pendingServerTimestamp(fullLibrary, kind, key);
-      if ((kind === 'progress' || kind === 'history' || kind === 'saved') && entry?.at >= serverTs) {
+      if ((kind === 'progress' || kind === 'history' || kind === 'saved' || kind === 'reading') && entry?.at >= serverTs) {
         retries.push([kind, key, entry.value, entry.at]);
       } else {
         delete queued[recordKey];
@@ -916,6 +918,8 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     const fullLibrary: Library = account
       ? { saved: {}, watched: {}, ratings: {}, progress: {}, preferences: {}, reading: {}, history: {}, notifications: {}, folders: {}, notes: {}, rewatches: {}, smartFolders: {}, ...library }
       : guestLibrary();
+    rememberReadingOwner(account?.id ?? null);
+    for (const entry of Object.values(fullLibrary.reading)) saveOfflineReading(entry, account?.id ?? null, false);
     setSession({ account, library: fullLibrary });
     setState(account ? 'account' : 'guest');
     setError('');
@@ -982,12 +986,14 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       }
     };
     window.addEventListener('pageshow', restore);
+    window.addEventListener('online', restore);
     document.addEventListener('visibilitychange', restore);
     window.addEventListener('storage', storage);
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 5 * 60000);
     return () => {
       clearInterval(timer);
       window.removeEventListener('pageshow', restore);
+      window.removeEventListener('online', restore);
       document.removeEventListener('visibilitychange', restore);
       window.removeEventListener('storage', storage);
     };
@@ -1193,6 +1199,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       return;
     }
     const result = await send({ accountId: account.id, key, kind: 'reading', value, label: `Save reading position for ${value.item.title}`, at: value.updated });
+    acknowledgeOfflineReading(account.id, key, value.updated);
     let stored: Reading | null = value;
     if (result.stale) {
       const latest = await request<ApiAccount>('/api/account');
@@ -1240,6 +1247,15 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   }
 
   function recordReading(entry: Reading, options?: { completedFinalChapter?: boolean }) {
+    const offlineOwner = readyRef.current ? sessionRef.current.account?.id ?? null : offlineReadingOwner();
+    if (!saveOfflineReading(entry, offlineOwner) && !readyRef.current) {
+      setProblems(current => ({ ...current, [`reading/${entry.item.key}`]: 'Browser storage is full or disabled. This reading position could not be saved on this device.' }));
+      return;
+    }
+    if (!readyRef.current && state === 'unavailable' && offlineOwner === null) {
+      void guestChange(library => ({ ...library, reading: replaceEntry(library.reading, entry.item.key, entry) }), ['reading']);
+      return;
+    }
     if (!readyRef.current || replayingRef.current) return;
     const key = entry.item.key;
     const accountId = sessionRef.current.account?.id ?? null;

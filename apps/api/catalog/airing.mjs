@@ -11,7 +11,7 @@ const animeQuery = `query($page:Int!, $from:Int!, $to:Int!) {
     airingSchedules(airingAt_greater:$from, airingAt_lesser:$to, sort:TIME) {
       id episode airingAt
       media {
-        id isAdult countryOfOrigin format duration episodes title { english romaji native } synonyms coverImage { large }
+        id isAdult countryOfOrigin format duration episodes title { english romaji native } synonyms coverImage { extraLarge large }
         tags { name rank }
         relations { edges { relationType node { id type format title { english romaji native } } } }
       }
@@ -91,7 +91,7 @@ async function animeSchedule(from, to, tmdb, includeShortsAndKids) {
   const dayTo = Math.ceil(to / day) * day;
   // Paginate the schedule itself so multiple episodes and less popular titles are included.
   for (let page = 1; page <= 40; page++) {
-    const data = await cacheMetadata(`weekly-anime:v3:${dayFrom}:${dayTo}:${page}`, 15 * 60000, () =>
+    const data = await cacheMetadata(`weekly-anime:v4:${dayFrom}:${dayTo}:${page}`, 15 * 60000, () =>
       providerJson('https://graphql.anilist.co', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         // Neighboring weeks distinguish weekly premieres/finales from batch or daily releases.
@@ -123,7 +123,7 @@ async function animeSchedule(from, to, tmdb, includeShortsAndKids) {
     const match = /^tv\/[1-9]\d{0,9}$/.test(resolved?.catalog || '') ? resolved : null;
     return {
       id: `anilist-${entry.id}`, title: entry.media.title?.english || entry.media.title?.romaji || 'Anime',
-      poster: entry.media.coverImage?.large, episode: entry.episode, airingAt: entry.airingAt,
+      poster: entry.media.coverImage?.extraLarge || entry.media.coverImage?.large, episode: entry.episode, airingAt: entry.airingAt,
       timeKnown: true, catalog: match?.catalog, catalogSeason: match?.season, anilistId: entry.media.id,
     };
   });

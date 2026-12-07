@@ -2,7 +2,7 @@ import { FieldError } from './Feedback';
 import { applyCatalogFact, useCatalogFacts } from './catalog-facts';
 import { EmptyState } from './EmptyState';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { navigate, normalizeTitles, post, readBrowseCache, request, routeWithParams, searchHref, webHref, writeBrowseCache, type MediaType, type RawTitle, type Title } from './catalog';
+import { animeCoverImage, navigate, normalizeTitles, post, readBrowseCache, request, routeWithParams, searchHref, webHref, writeBrowseCache, type MediaType, type RawTitle, type Title } from './catalog';
 import { currentLocationHref } from './router';
 import { CollectionTabs, InputField, PageHeading, ResultsSummary, SelectField } from './Catalogue';
 import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Score, Shelf } from './components';
@@ -24,7 +24,7 @@ const fullAirDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', ti
 type AnimeEntry = {
   id: number;
   title?: { english?: string; romaji?: string };
-  coverImage?: { large?: string };
+  coverImage?: { extraLarge?: string; large?: string };
   catalog?: string;
   catalogSeason?: number;
   format?: string;
@@ -107,8 +107,7 @@ function AnimeEntryCard({
 }>) {
   const title = entry.title?.english || entry.title?.romaji || 'Anime';
   const { href, matched } = animeEntryHref(entry, title);
-  const coverUrl = entry.coverImage?.large || '';
-  const cover = coverUrl.startsWith('https://s4.anilist.co/') ? coverUrl : undefined;
+  const cover = animeCoverImage(entry.coverImage);
   const saveTarget = animeToSavedTitle(entry, cover);
 
   return (
@@ -145,7 +144,7 @@ export function AnimePage({ query, controls, initialLibraryOnly = false }: Reado
   }
   const isSeasonal = params.has('season') || params.has('year');
   const baseQuery = params.toString();
-  const cacheKey = `anime:${baseQuery}`;
+  const cacheKey = `anime:v2:${baseQuery}`;
   const [cached] = useState(() => readBrowseCache<CachedAnime>(cacheKey));
   const [entries, setEntries] = useState<AnimeEntry[]>(cached?.entries ?? []);
   const [page, setPage] = useState(cached?.page ?? 1);

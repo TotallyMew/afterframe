@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { previousBrowse } from '../catalog';
+import { comicCover, previousBrowse } from '../catalog';
+import { ComicCard } from '../ComicCard';
 import { CatalogProblem, Header } from '../components';
 import { parsePlayerRoute } from '../PlayerPage';
 import type { LibraryControls } from '../library';
@@ -13,6 +14,16 @@ const stubControls = {
 } as unknown as LibraryControls;
 
 describe('Navigation, shortcuts, and error states', () => {
+  it('keeps manga posters sharp while offering a smaller responsive thumbnail', () => {
+    const cover = '11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg';
+    const poster = `https://uploads.mangadex.org/covers/${cover}.512.jpg`;
+    const { container } = render(<ComicCard item={{ id: 'manga', key: 'comic-manga', type: 'comic', title: 'Manga cover', poster }} controls={{ ...stubControls, isPending: () => false, problems: {} } as unknown as LibraryControls} />);
+    const image = container.querySelector('.af-poster img');
+    expect(image?.getAttribute('src')).toBe(`/comic-cover/${cover}.512.jpg`);
+    expect(image?.getAttribute('srcset')).toBe(`/comic-cover/${cover}.256.jpg 256w, /comic-cover/${cover}.512.jpg 512w`);
+    expect(comicCover(`/comic-cover/${cover}.256.jpg`)).toBe(`/comic-cover/${cover}.512.jpg`);
+    expect(comicCover(poster, 256)).toBe(`/comic-cover/${cover}.256.jpg`);
+  });
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();

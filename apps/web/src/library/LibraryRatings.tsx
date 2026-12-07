@@ -1,6 +1,6 @@
 import { matchesVideoCategory, videoKindLabel } from '@afterframe/shared/discover';
 import { useState } from 'react';
-import { comicCover, libraryItemHref, webHref, type Comic, type Title } from '../catalog';
+import { comicCover, comicCoverSet, libraryItemHref, webHref, type Comic, type Title } from '../catalog';
 import { ActionLink, Artwork, Icon, ReleaseStatus, tmdbImageSet } from '../components';
 import { EmptyState } from '../EmptyState';
 import { savedRating, type LibraryControls } from '../library';
@@ -146,7 +146,7 @@ export function LibraryRatings({ controls }: Readonly<{ controls: LibraryControl
                   <span className="af-poster">
                     <Artwork
                       src={poster}
-                      srcSet={item.type === 'comic' ? undefined : tmdbImageSet(item.poster, [185, 342, 500])}
+                      srcSet={item.type === 'comic' ? comicCoverSet(item.poster) : tmdbImageSet(item.poster, [185, 342, 500])}
                       sizes="(max-width: 480px) 46vw, (max-width: 760px) 31vw, 220px"
                       loading="lazy"
                       decoding="async"

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { request, searchHref, webHref, type MediaType, type Title } from './catalog';
+import { animeCoverImage, request, searchHref, webHref, type MediaType, type Title } from './catalog';
 import { CollectionTabs, PageHeading } from './Catalogue';
 import { Artwork, CatalogProblem, Icon, Loading, SaveButton, Score } from './components';
 import { EmptyState } from './EmptyState';
@@ -18,7 +18,7 @@ type SeasonName = 'WINTER' | 'SPRING' | 'SUMMER' | 'FALL';
 interface SeasonalEntry {
   id: number;
   title?: { english?: string; romaji?: string };
-  coverImage?: { large?: string };
+  coverImage?: { extraLarge?: string; large?: string };
   catalog?: string;
   format?: string;
   status?: string;
@@ -37,7 +37,7 @@ function toTitle(entry: SeasonalEntry): Title | null {
   if (!match) return null;
   const type = match[1] as MediaType;
   const id = Number(match[2]);
-  const cover = entry.coverImage?.large?.startsWith('https://s4.anilist.co/') ? entry.coverImage.large : undefined;
+  const cover = animeCoverImage(entry.coverImage);
   return {
     key: `${type}-${id}`,
     type,
@@ -251,7 +251,7 @@ export function SeasonalLineupPage({ controls }: Readonly<{ controls: LibraryCon
               <div className="af-poster-grid">
                 {untracked.slice(0, 12).map(({ entry, title }) => {
                   const name = entry.title?.english || entry.title?.romaji || 'Anime';
-                  const cover = entry.coverImage?.large?.startsWith('https://s4.anilist.co/') ? entry.coverImage.large : undefined;
+                  const cover = animeCoverImage(entry.coverImage);
                   const href = title ? webHref(`${title.type}/${title.id}`) : searchHref(name, { type: 'anime' });
                   return (
                     <article key={entry.id} className="af-media-card">

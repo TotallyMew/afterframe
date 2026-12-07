@@ -153,7 +153,7 @@ const seasonalVariableDefs = Object.entries(animeVariables).map(([name, type]) =
 const seasonalQuery = `query(${seasonalVariableDefs}) {
   Page(page:$page, perPage:20) { pageInfo { currentPage hasNextPage } media(type:ANIME, isAdult:false, seasonYear:$year, startDate_like:$yearPattern, season:$season, format:$format,
     status:$status, genre:$genre, tag:$theme, episodes_greater:$min, episodes_lesser:$max, sort:$sort) {
-    id idMal title { romaji english } coverImage { large } startDate { year month day } season seasonYear format status episodes popularity
+    id idMal title { romaji english } coverImage { extraLarge large } startDate { year month day } season seasonYear format status episodes popularity
     nextAiringEpisode { episode airingAt }
   } } }`;
 
@@ -382,7 +382,7 @@ function parseSeasonalParams(params) {
 }
 
 function fetchSeasonalAnilistPage(variables, pageNum) {
-  return cacheMetadata(`anime-season:v3:${JSON.stringify({ ...variables, page: pageNum })}`, 20 * 60000, async () => {
+  return cacheMetadata(`anime-season:v4:${JSON.stringify({ ...variables, page: pageNum })}`, 20 * 60000, async () => {
     const response = await fetchWithRetry('https://graphql.anilist.co', {
       method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
       redirect: 'error',

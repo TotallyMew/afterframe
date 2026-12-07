@@ -35,7 +35,7 @@ const assets = {
 const spaStaticSegments = new Set([
   'home', 'main', 'movies', 'tv', 'new', 'anime', 'comics', 'manga',
   'recommendations', 'search', 'watchlist', 'watched', 'insights', 'ratings',
-  'reading', 'history', 'notifications', 'whats-new', 'seasonal', 'couch', 'remote', 'party',
+  'reading', 'downloads', 'history', 'notifications', 'whats-new', 'seasonal', 'couch', 'remote', 'party',
 ]);
 const spaDynamicRoutes = [
   /^\/(?:movie|tv)\/[1-9]\d{0,9}(?:\/(?:watch|s\d{1,4}e[1-9]\d{0,3}))?\/?$/i,

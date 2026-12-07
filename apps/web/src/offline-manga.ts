@@ -1,3 +1,12 @@
+import { prepareOfflineApp } from './offline-app';
+
+export interface OfflineChapterInfo {
+  id: string;
+  label: string;
+  language: string;
+  number?: string | number;
+}
+
 export interface OfflineChapterRecord {
   key: string;
   comicId: string;
@@ -8,6 +17,8 @@ export interface OfflineChapterRecord {
   pages: { url: string; blob: Blob }[];
   totalBytes: number;
   cachedAt: number;
+  chapters?: OfflineChapterInfo[];
+  chapterNumber?: string | number;
 }
 
 export interface OfflineChapterMeta {
@@ -20,6 +31,7 @@ export interface OfflineChapterMeta {
   pageCount: number;
   totalBytes: number;
   cachedAt: number;
+  chapterNumber?: string | number;
 }
 
 export interface AutoCacheConfig {
@@ -29,11 +41,23 @@ export interface AutoCacheConfig {
 }
 
 const DB_NAME = 'afterframe-offline-chapters';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'chapters';
+const META_STORE = 'chapter-meta';
 const AUTO_CACHE_KEY = 'afterframe.offlineAutoCache';
 
 const memoryStore = new Map<string, OfflineChapterRecord>();
+
+function chapterMeta(record: OfflineChapterRecord): OfflineChapterMeta {
+  return {
+    key: record.key, comicId: record.comicId, comicTitle: record.comicTitle,
+    chapterId: record.chapterId, chapterLabel: record.chapterLabel, language: record.language,
+    pageCount: record.pages.length, totalBytes: record.totalBytes, cachedAt: record.cachedAt,
+    chapterNumber: record.chapterNumber,
+  };
+}
+
+function cacheChanged() { window.dispatchEvent(new Event('afterframe-downloads-changed')); }
 
 export function chapterCacheKey(comicId: string, chapterId: string): string {
   return `${comicId}:${chapterId}`;
@@ -62,16 +86,34 @@ export function writeAutoCacheConfig(config: AutoCacheConfig): void {
 
 function openOfflineDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
+      let blocked = false;
+      req.onblocked = () => {
+        blocked = true;
+        reject(new Error('Close other Afterframe tabs, then reload to update your downloads.'));
+      };
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME, { keyPath: 'key' });
         }
+        if (!db.objectStoreNames.contains(META_STORE)) {
+          const meta = db.createObjectStore(META_STORE, { keyPath: 'key' });
+          const cursor = req.transaction!.objectStore(STORE_NAME).openCursor();
+          cursor.onsuccess = () => {
+            if (!cursor.result) return;
+            meta.put(chapterMeta(cursor.result.value));
+            cursor.result.continue();
+          };
+        }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        if (blocked) { req.result.close(); return; }
+        req.result.onversionchange = () => req.result.close();
+        resolve(req.result);
+      };
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
@@ -82,14 +124,18 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
 async function putRecord(record: OfflineChapterRecord): Promise<void> {
   const db = await openOfflineDb();
   if (!db) {
+    if (import.meta.env.PROD) throw new Error('Browser storage is unavailable. This chapter could not be saved offline.');
     memoryStore.set(record.key, record);
+    cacheChanged();
     return;
   }
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const tx = db.transaction([STORE_NAME, META_STORE], 'readwrite');
     tx.objectStore(STORE_NAME).put(record);
-    tx.oncomplete = () => resolve();
+    tx.objectStore(META_STORE).put(chapterMeta(record));
+    tx.oncomplete = () => { db.close(); cacheChanged(); resolve(); };
     tx.onerror = () => reject(tx.error ?? new Error('Could not store chapter offline.'));
+    tx.onabort = () => reject(tx.error ?? new Error('Browser storage is full or unavailable.'));
   });
 }
 
@@ -99,19 +145,19 @@ async function getRecord(key: string): Promise<OfflineChapterRecord | null> {
   return new Promise(resolve => {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const req = tx.objectStore(STORE_NAME).get(key);
-    req.onsuccess = () => resolve((req.result as OfflineChapterRecord | undefined) ?? null);
-    req.onerror = () => resolve(null);
+    req.onsuccess = () => { db.close(); resolve((req.result as OfflineChapterRecord | undefined) ?? null); };
+    req.onerror = () => { db.close(); resolve(null); };
   });
 }
 
-async function getAllRecords(): Promise<OfflineChapterRecord[]> {
+async function getAllRecords(): Promise<OfflineChapterMeta[]> {
   const db = await openOfflineDb();
-  if (!db) return [...memoryStore.values()];
+  if (!db) return [...memoryStore.values()].map(chapterMeta);
   return new Promise(resolve => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).getAll();
-    req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as OfflineChapterRecord[]) : []);
-    req.onerror = () => resolve([]);
+    const tx = db.transaction(META_STORE, 'readonly');
+    const req = tx.objectStore(META_STORE).getAll();
+    req.onsuccess = () => { db.close(); resolve(Array.isArray(req.result) ? (req.result as OfflineChapterMeta[]) : []); };
+    req.onerror = () => { db.close(); resolve([]); };
   });
 }
 
@@ -119,13 +165,15 @@ async function deleteRecord(key: string): Promise<void> {
   const db = await openOfflineDb();
   if (!db) {
     memoryStore.delete(key);
+    cacheChanged();
     return;
   }
-  await new Promise<void>(resolve => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_NAME, META_STORE], 'readwrite');
     tx.objectStore(STORE_NAME).delete(key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
+    tx.objectStore(META_STORE).delete(key);
+    tx.oncomplete = () => { db.close(); cacheChanged(); resolve(); };
+    tx.onerror = () => reject(tx.error ?? new Error('Could not remove this download.'));
   });
 }
 
@@ -149,10 +197,13 @@ export async function cacheChapterOffline(options: {
   chapterLabel: string;
   language: string;
   pages: readonly string[];
+  chapters?: readonly OfflineChapterInfo[];
   signal?: AbortSignal;
   paceMs?: number;
 }): Promise<OfflineChapterMeta> {
   const { comicId, comicTitle, chapterId, chapterLabel, language, pages, signal, paceMs = 0 } = options;
+  if (!pages.length) throw new Error('There are no pages to download.');
+  await prepareOfflineApp();
   const storedPages: { url: string; blob: Blob }[] = [];
   let totalBytes = 0;
 
@@ -177,19 +228,12 @@ export async function cacheChapterOffline(options: {
     pages: storedPages,
     totalBytes,
     cachedAt: Date.now(),
+    chapters: options.chapters?.map(({ id, label, language, number }) => ({ id, label, language, number })),
+    chapterNumber: options.chapters?.find(entry => entry.id === chapterId)?.number,
   };
+  if (signal?.aborted) throw new Error('Caching aborted.');
   await putRecord(record);
-  return {
-    key: record.key,
-    comicId,
-    comicTitle,
-    chapterId,
-    chapterLabel,
-    language,
-    pageCount: storedPages.length,
-    totalBytes,
-    cachedAt: record.cachedAt,
-  };
+  return chapterMeta(record);
 }
 
 export async function getOfflineChapter(comicId: string, chapterId: string): Promise<{
@@ -219,17 +263,6 @@ export async function listOfflineChapters(comicId?: string): Promise<OfflineChap
   const all = await getAllRecords();
   return all
     .filter(record => !comicId || record.comicId === comicId)
-    .map(record => ({
-      key: record.key,
-      comicId: record.comicId,
-      comicTitle: record.comicTitle,
-      chapterId: record.chapterId,
-      chapterLabel: record.chapterLabel,
-      language: record.language,
-      pageCount: record.pages.length,
-      totalBytes: record.totalBytes,
-      cachedAt: record.cachedAt,
-    }))
     .sort((a, b) => b.cachedAt - a.cachedAt);
 }
 
@@ -255,7 +288,7 @@ export function formatBytesCompact(bytes: number): string {
 export async function runSmartAutoCache(options: {
   comicId: string;
   comicTitle: string;
-  chapters: readonly { id: string; label: string; language: string }[];
+  chapters: readonly OfflineChapterInfo[];
   currentIndex: number;
   config: AutoCacheConfig;
   fetchChapterPages: (chapterId: string) => Promise<string[]>;
@@ -294,6 +327,7 @@ export async function runSmartAutoCache(options: {
           chapterLabel: next.label,
           language: next.language,
           pages,
+          chapters,
           signal,
           paceMs: 250,
         });

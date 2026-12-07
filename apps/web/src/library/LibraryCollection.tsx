@@ -3,7 +3,7 @@ import { matchesVideoCategory, videoKindLabel } from '@afterframe/shared/discove
 import { regularSeriesCounts } from '@afterframe/shared/library';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
-  comicCover, libraryItemHref, navigate, playerHref, playHref, request, resumeHref, routeWithParams, webHref,
+  comicCover, comicCoverSet, libraryItemHref, navigate, playerHref, playHref, request, resumeHref, routeWithParams, webHref,
   type Comic, type Details, type Title,
 } from '../catalog';
 import { InputField, ResultsSummary, SelectField } from '../Catalogue';
@@ -341,7 +341,7 @@ function LibraryGridCard({
           <span className="af-poster">
             <Artwork
               src={item.type === 'comic' ? poster : tmdbImageSize(poster, 'w342')}
-              srcSet={item.type === 'comic' ? undefined : tmdbImageSet(poster, [185, 342, 500])}
+              srcSet={item.type === 'comic' ? comicCoverSet(item.poster) : tmdbImageSet(poster, [185, 342, 500])}
               sizes="(max-width: 640px) 44vw, 190px"
               loading="lazy"
               decoding="async"
@@ -455,7 +455,7 @@ function LibraryListRow({
     <li className="af-lib-row">
       <a className="af-lib-row-art" href={libraryItemHref(item)} tabIndex={-1} aria-hidden="true">
         <Artwork
-          src={item.type === 'comic' ? poster : tmdbImageSize(poster, 'w154')}
+          src={item.type === 'comic' ? comicCover(item.poster, 256) : tmdbImageSize(poster, 'w154')}
           srcSet={item.type === 'comic' ? undefined : tmdbImageSet(poster, [154, 342])}
           sizes="64px"
           loading="lazy"
