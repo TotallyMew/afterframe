@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearBrowseCache } from '../catalog';
 import { clearCatalogFactsCache } from '../catalog-facts';
@@ -183,5 +183,53 @@ describe('Home cached IMDb rating hydration', () => {
     expect(trimmed.endsWith('the…')).toBe(false);
     expect(trimmed.endsWith('the.')).toBe(false);
     expect(trimmed.length).toBeLessThanOrEqual(181);
+  });
+
+  it('shows loading and a retryable Anime error, then recovers without losing the category controls', async () => {
+    const movie = { id: 550, media_type: 'movie', title: 'Fight Club' };
+    const anime = { id: 30984, media_type: 'tv', name: 'Bleach', original_language: 'ja', genre_ids: [16] };
+    let resolveAnime!: (response: Response) => void;
+    let attempts = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/trending') return Response.json({ results: [movie] });
+      if (url === '/api/trending?type=anime') {
+        attempts++;
+        if (attempts === 1) return new Promise<Response>(resolve => { resolveAnime = resolve; });
+        return Response.json({ results: [anime] });
+      }
+      return Response.json({ results: [], ratings: {}, facts: {} });
+    });
+    render(<Home controls={makeControls()} />);
+    const shelf = within(await screen.findByRole('region', { name: 'Trending this week' }));
+    fireEvent.click(shelf.getByRole('button', { name: 'Anime' }));
+    expect(shelf.getByText('Loading anime…')).toBeTruthy();
+    expect(shelf.queryByText(/No trending/)).toBeNull();
+    await act(async () => resolveAnime(Response.json({ results: null })));
+    expect(await shelf.findByRole('alert')).toBeTruthy();
+    expect(shelf.getByRole('button', { name: 'Anime' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(shelf.getByRole('button', { name: /retry/i }));
+    expect(await shelf.findByText('Bleach')).toBeTruthy();
+    expect(shelf.getByRole('link', { name: 'Browse anime' }).getAttribute('href')).toBe('/anime');
+    expect(attempts).toBe(2);
+  });
+
+  it('ignores a late Anime response after switching categories and offers reset for an empty category', async () => {
+    let resolveAnime!: (response: Response) => void;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/trending') return Response.json({ results: [{ id: 550, media_type: 'movie', title: 'Fight Club' }] });
+      if (url === '/api/trending?type=anime') return new Promise<Response>(resolve => { resolveAnime = resolve; });
+      return Response.json({ results: [], ratings: {}, facts: {} });
+    });
+    render(<Home controls={makeControls()} />);
+    const shelf = within(await screen.findByRole('region', { name: 'Trending this week' }));
+    fireEvent.click(shelf.getByRole('button', { name: 'Anime' }));
+    fireEvent.click(shelf.getByRole('button', { name: 'TV Shows' }));
+    expect(await shelf.findByText('No trending TV shows this week')).toBeTruthy();
+    await act(async () => resolveAnime(Response.json({ results: [{ id: 30984, name: 'Bleach' }] })));
+    expect(shelf.queryByText('Bleach')).toBeNull();
+    fireEvent.click(shelf.getByRole('button', { name: 'Show all titles' }));
+    expect(shelf.getByText('Fight Club')).toBeTruthy();
   });
 });

@@ -20,7 +20,7 @@ function resolveEpisodeDurationSec(library: LibraryControls['library'], key: str
 }
 
 function formatEpisodeStatus(episode: Episode, runtimeLabel: string, available: boolean): string {
-  const airNote = !available && episode.air_date ? `Airs ${formatDate(episode.air_date)}` : '';
+  const airNote = available ? '' : episode.air_date ? `Airs ${formatDate(episode.air_date)}` : 'Air date TBA';
   return [`Episode ${episode.episode_number}`, runtimeLabel, airNote].filter(Boolean).join(' · ');
 }
 

@@ -26,6 +26,9 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
 if (typeof window !== 'undefined') {
   window.scrollTo = () => {};
 }
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
 if (typeof HTMLMediaElement !== 'undefined') {
   Object.defineProperties(HTMLMediaElement.prototype, {
     play: { configurable: true, writable: true, value: () => Promise.resolve() },

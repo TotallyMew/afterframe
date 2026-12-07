@@ -321,7 +321,7 @@ function formatDubEpisodeDate(episode: Episode, available: boolean): string {
 
 function formatEpisodeDateLabel(episode: Episode, animeAudio: 'sub' | 'dub' | undefined, available: boolean): string {
   if (animeAudio === 'dub') return formatDubEpisodeDate(episode, available);
-  if (!episode.air_date) return '';
+  if (!episode.air_date) return 'Air date TBA';
   if (animeAudio === 'sub') return available ? formatDate(episode.air_date) : `Airs ${formatDate(episode.air_date)}`;
   return available ? formatDate(episode.air_date) : `Airs ${formatDate(episode.air_date)}`;
 }
@@ -1186,7 +1186,7 @@ function buildDetailsViewModel(options: {
       .map(normalizeEpisodeKey),
   ).size;
   const resumeEpisode = resume?.episode;
-  const canShowOptimistic = !selectionResolved && regular.length > 0 && (!item.date || item.date <= today());
+  const canShowOptimistic = !selectionResolved && regular.length > 0 && Boolean(item.date && item.date <= today());
   const optimisticEpisode = canShowOptimistic ? { season: regular[0].season_number, number: 1, title: 'Episode 1' } : undefined;
   const startingEpisode = resumeEpisode ?? (selection ? episodePosition(selection.episode) : optimisticEpisode);
   const playLabel = formatTvPlayLabel(resumeEpisode, selection, regular);

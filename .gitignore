@@ -12,3 +12,12 @@ node_modules/
 .agents/
 .codex/
 .impeccable/
+
+# Local credentials, agent state, and generated audit output
+/.aws/
+/skills-lock.json
+/strix_runs/
+/docs/security-audit-*/
+
+# Standalone promotional video workspace
+/trailer/

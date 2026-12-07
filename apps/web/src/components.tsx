@@ -4,8 +4,8 @@ export { Icon } from './Icons';
 import { InlineMessage } from './Feedback';
 import { Dialog } from '@base-ui/react/dialog';
 import { Popover } from '@base-ui/react/popover';
-import { videoKindLabel } from '@afterframe/shared/discover';
-import { Children, memo, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { videoCategory, videoKindLabel } from '@afterframe/shared/discover';
+import { Children, memo, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { comicCover, comicDetailsHref, formatDate, imagePath, isUnreleased, libraryItemHref, navigate, normalizeTitles, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
 import { AccountButton } from './Account';
 import { resumeEntries, type LibraryControls } from './library';
@@ -196,33 +196,64 @@ export const MediaCard = memo(function MediaCard({ item, controls, href, context
   </article>;
 });
 
-export function Shelf({ title, children, href, hrefLabel = 'View all', actions, landscape = false }: Readonly<{
+export function Shelf({ title, children, href, hrefLabel = 'View all', actions, landscape = false, contentKey, busy = false, status, footer, className = '' }: Readonly<{
   title: string; children: ReactNode; href?: string; hrefLabel?: string; actions?: ReactNode; landscape?: boolean;
+  contentKey?: string; busy?: boolean; status?: ReactNode; footer?: ReactNode; className?: string;
 }>) {
   const rail = useRef<HTMLDivElement>(null);
+  const railId = useId();
+  const pendingScroll = useRef<number | null>(null);
   const [edges, setEdges] = useState({ previous: false, next: false });
   const childCount = Children.count(children);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = rail.current;
-    if (!node) return;
+    if (!node) {
+      pendingScroll.current = null;
+      setEdges(current => current.previous || current.next ? { previous: false, next: false } : current);
+      return;
+    }
     const measure = () => {
-      const previous = node.scrollLeft > 1;
-      const next = node.scrollWidth - node.clientWidth - node.scrollLeft > 1;
+      // The rail's focus inset can leave the first snap a few pixels from zero.
+      const previous = node.scrollLeft > 4;
+      const next = node.scrollWidth - node.clientWidth - node.scrollLeft > 4;
       setEdges(current => current.previous === previous && current.next === next ? current : { previous, next });
+    };
+    let settleTimer: ReturnType<typeof setTimeout>;
+    const settle = () => { pendingScroll.current = null; };
+    const onScroll = () => {
+      measure();
+      if (!('onscrollend' in node)) {
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(settle, 150);
+      }
     };
     const resize = new ResizeObserver(measure);
     resize.observe(node);
-    node.addEventListener('scroll', measure, { passive: true });
+    node.addEventListener('scroll', onScroll, { passive: true });
+    node.addEventListener('scrollend', settle);
+    pendingScroll.current = null;
     measure();
-    return () => { resize.disconnect(); node.removeEventListener('scroll', measure); };
-  }, [childCount, landscape]);
+    return () => {
+      clearTimeout(settleTimer);
+      resize.disconnect();
+      node.removeEventListener('scroll', onScroll);
+      node.removeEventListener('scrollend', settle);
+    };
+  }, [childCount, landscape, contentKey, busy, status]);
 
   function scroll(direction: number) {
     const node = rail.current;
-    node?.scrollBy({ left: direction * node.clientWidth * .8, behavior: (document.documentElement.classList.contains('reduce-motion') || window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'instant' : 'smooth' });
+    if (!node) return;
+    const first = node.firstElementChild as HTMLElement | null;
+    const next = first?.nextElementSibling as HTMLElement | null;
+    const step = first && next ? next.offsetLeft - first.offsetLeft : node.clientWidth;
+    const distance = Math.max(1, Math.floor(node.clientWidth / step)) * step;
+    const target = Math.max(0, Math.min(node.scrollWidth - node.clientWidth, (pendingScroll.current ?? node.scrollLeft) + direction * distance));
+    pendingScroll.current = target;
+    node.scrollTo({ left: target, behavior: (document.documentElement.classList.contains('reduce-motion') || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) ? 'instant' : 'smooth' });
   }
-  return <section className="af-section" aria-label={title}>
+  return <section className={`af-section ${className}`.trim()} aria-label={title}>
     <header className="af-section-head">
       <div className="af-section-head-main">
         <h2>{title}</h2>
@@ -230,13 +261,17 @@ export function Shelf({ title, children, href, hrefLabel = 'View all', actions, 
       </div>
       {(actions || edges.previous || edges.next) && <div className="af-shelf-controls">
         {actions}
-        {(edges.previous || edges.next) && <div className="af-shelf-arrows">
-          <button type="button" className="af-icon-button" aria-label={`Scroll ${title} left`} disabled={!edges.previous} onClick={() => scroll(-1)}><Icon name="left" /></button>
-          <button type="button" className="af-icon-button" aria-label={`Scroll ${title} right`} disabled={!edges.next} onClick={() => scroll(1)}><Icon name="right" /></button>
+        {(actions || edges.previous || edges.next) && <div className="af-shelf-arrows">
+          <button type="button" className="af-icon-button" aria-label={`Scroll ${title} left`} aria-controls={railId} aria-disabled={busy || !edges.previous} onClick={() => { if (!busy && edges.previous) scroll(-1); }}><Icon name="left" /></button>
+          <button type="button" className="af-icon-button" aria-label={`Scroll ${title} right`} aria-controls={railId} aria-disabled={busy || !edges.next} onClick={() => { if (!busy && edges.next) scroll(1); }}><Icon name="right" /></button>
         </div>}
       </div>}
     </header>
-    <div className={`af-rail ${landscape ? 'af-wide-rail' : ''}`} ref={rail}>{children}</div>
+    {status ? <div id={railId} className="af-shelf-state">{status}</div> : <div key={contentKey} id={railId} className={`af-rail ${landscape ? 'af-wide-rail' : ''}`} ref={rail}
+      tabIndex={0} role="group" aria-label={`${title} titles`}
+      aria-busy={busy || undefined} onWheel={() => { pendingScroll.current = null; }} onTouchStart={() => { pendingScroll.current = null; }}
+      onPointerDown={() => { pendingScroll.current = null; }} onKeyDown={() => { pendingScroll.current = null; }}>{children}</div>}
+    {footer && <div className="af-shelf-footer">{footer}</div>}
   </section>;
 }
 
@@ -251,6 +286,11 @@ const moreDestinations = [
   { href: 'couch', title: 'TV & Couch Mode', subtitle: 'Living-room controls and screensaver', icon: 'film' as IconName },
   { href: 'remote', title: 'Phone Remote', subtitle: 'Pair your phone as a TV remote', icon: 'play' as IconName },
 ] as const;
+
+type SearchFilter = '' | 'anime' | 'movie' | 'tv' | 'comic';
+const searchFilters: readonly (readonly [SearchFilter, string])[] = [
+  ['', 'All'], ['anime', 'Anime'], ['movie', 'Movies'], ['tv', 'TV'], ['comic', 'Manga'],
+];
 
 type SearchEntry =
   | { kind: 'video'; key: string; title: string; subtitle: string; href: string; art?: string; mediaType: 'movie' | 'tv'; mediaId: number; rating?: CatalogRating; mal?: number }
@@ -373,17 +413,21 @@ async function enrichSearchComicRatings(
 
 function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean; close: () => void; finalFocus: () => HTMLElement | false | null; controls: LibraryControls }>) {
   const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<SearchFilter>('');
   const [remoteResults, setRemoteResults] = useState<RemoteSearchEntry[]>([]);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => readRecentSearches());
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [selected, setSelected] = useState(-1);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const openSettings = useSettings();
 
   useEffect(() => {
-    if (open) setRecentSearches(readRecentSearches());
+    if (open) {
+      setRecentSearches(readRecentSearches());
+      setSelectedKey(null);
+    }
   }, [open]);
 
   const trimmed = query.trim();
@@ -403,7 +447,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
   ];
 
   const continueItems: Extract<SearchEntry, { kind: 'library' }>[] = !trimmed ? [
-    ...resumeEntries(controls.library).slice(0, 2).map(([key, entry]) => ({
+    ...resumeEntries(controls.library).filter(([, entry]) => !filter || videoCategory(entry.item) === filter).slice(0, 2).map(([key, entry]) => ({
       kind: 'library' as const,
       key: `resume-${key}`,
       title: entry.item.title,
@@ -412,7 +456,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
       art: entry.item.poster,
       isComic: false,
     })),
-    ...Object.values(controls.library.reading).sort((a, b) => b.updated - a.updated).slice(0, 1).map(entry => ({
+    ...Object.values(controls.library.reading).filter(() => !filter || filter === 'comic').sort((a, b) => b.updated - a.updated).slice(0, 1).map(entry => ({
       kind: 'library' as const,
       key: `reading-${entry.item.key}`,
       title: entry.item.title,
@@ -425,7 +469,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
 
   const libraryMatches: Extract<SearchEntry, { kind: 'library' }>[] = trimmed
     ? Object.values(controls.library.saved)
-      .filter(item => item.title.toLowerCase().includes(needle))
+      .filter(item => item.title.toLowerCase().includes(needle) && (!filter || videoCategory(item) === filter))
       .slice(0, 3)
       .map(item => ({
         kind: 'library',
@@ -438,14 +482,25 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
       }))
     : [];
 
-  const matchedCommands = trimmed
+  const matchedCommands = filter ? [] : trimmed
     ? quickCommands.filter(cmd => cmd.title.toLowerCase().includes(needle) || cmd.subtitle.toLowerCase().includes(needle)).slice(0, 2)
     : quickCommands;
 
   const remoteFiltered = remoteResults.filter(entry => !libraryMatches.some(lib => lib.href === entry.href));
-  const results: SearchEntry[] = trimmed
-    ? [...libraryMatches, ...remoteFiltered, ...matchedCommands]
-    : [...continueItems, ...matchedCommands];
+  const groups: { key: string; label: string; entries: SearchEntry[] }[] = (trimmed
+    ? [
+      { key: 'library', label: 'In your library', entries: libraryMatches },
+      { key: 'titles', label: 'Titles', entries: remoteFiltered },
+      { key: 'commands', label: 'Commands', entries: matchedCommands },
+    ]
+    : [
+      { key: 'watching', label: 'Continue watching', entries: continueItems.filter(item => !item.isComic) },
+      { key: 'reading', label: 'Continue reading', entries: continueItems.filter(item => item.isComic) },
+      { key: 'commands', label: 'Commands', entries: matchedCommands },
+    ]).filter(group => group.entries.length > 0);
+  const results = groups.flatMap(group => group.entries);
+  const selected = results.length ? Math.max(0, results.findIndex(item => item.key === selectedKey)) : -1;
+  const activeKey = results[selected]?.key;
 
   useEffect(() => {
     if (!open || !trimmed) return;
@@ -453,8 +508,10 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
     const runSearch = async () => {
       try {
         const [videoRes, comicRes] = await Promise.allSettled([
-          request<TitleResults>(`/api/search?q=${encodeURIComponent(trimmed)}`, { signal: task.signal }),
-          request<{ results: Comic[] }>(`/api/comics?q=${encodeURIComponent(trimmed)}`, { signal: task.signal }),
+          filter === 'comic' ? Promise.resolve({ results: [] })
+            : request<TitleResults>(`/api/search?q=${encodeURIComponent(trimmed)}${filter ? `&type=${filter}` : ''}`, { signal: task.signal }),
+          filter && filter !== 'comic' ? Promise.resolve({ results: [] })
+            : request<{ results: Comic[] }>(`/api/comics?q=${encodeURIComponent(trimmed)}`, { signal: task.signal }),
         ]);
         if (task.signal.aborted) return;
         const videos = videoRes.status === 'fulfilled'
@@ -463,8 +520,11 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
         const comics = comicRes.status === 'fulfilled' && Array.isArray(comicRes.value.results)
           ? mapComicResults(comicRes.value.results)
           : [];
-        if (videoRes.status === 'rejected' && comicRes.status === 'rejected') {
-          setError(videoRes.reason instanceof Error ? videoRes.reason.message : 'Search is temporarily unavailable.');
+        const failure = videoRes.status === 'rejected' && (filter || comicRes.status === 'rejected')
+          ? videoRes.reason
+          : comicRes.status === 'rejected' && filter === 'comic' ? comicRes.reason : null;
+        if (failure) {
+          setError(failure instanceof Error ? failure.message : 'Search is temporarily unavailable.');
           return;
         }
         setRemoteResults([...videos, ...comics]);
@@ -478,20 +538,31 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
       runSearch().catch(() => {});
     }, 220);
     return () => { clearTimeout(timer); task.abort(); };
-  }, [open, trimmed, attempt]);
+  }, [open, trimmed, filter, attempt]);
 
   function onInput(value: string) {
     setQuery(value);
+    if (value.trim() === trimmed) return;
     setPending(Boolean(value.trim()));
-    setSelected(-1);
+    setSelectedKey(null);
     setRemoteResults([]);
     setError('');
+  }
+
+  function onFilter(value: SearchFilter) {
+    if (value === filter) return;
+    setFilter(value);
+    setPending(Boolean(trimmed));
+    setSelectedKey(null);
+    setRemoteResults([]);
+    setError('');
+    input.current?.focus();
   }
 
   function openFullSearch() {
     if (!trimmed) return;
     saveRecentSearch(trimmed);
-    navigate(searchHref(trimmed));
+    navigate(searchHref(trimmed, { type: filter }));
     close();
   }
 
@@ -522,31 +593,33 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
     if (!results.length || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
     event.preventDefault();
     const direction = event.key === 'ArrowDown' ? 1 : -1;
-    setSelected(index => {
-      if (index < 0) return direction > 0 ? 0 : results.length - 1;
-      return (index + direction + results.length) % results.length;
-    });
+    setSelectedKey(results[(selected + direction + results.length) % results.length].key);
   }
 
   useEffect(() => {
-    if (selected < 0) return;
+    if (!open || selected < 0) return;
     document.getElementById(`af-search-${selected}`)?.scrollIntoView({ block: 'nearest' });
-  }, [selected]);
+  }, [open, selected, activeKey]);
 
   let searchStatus = '';
   if (error) searchStatus = error;
   else if (pending) searchStatus = 'Searching…';
   else if (trimmed && !results.length) searchStatus = 'No titles found.';
+  else if (!trimmed && filter && !results.length) searchStatus = 'Search for a title to get started.';
 
   return <Dialog.Portal>
     <Dialog.Backdrop className="af-scrim" />
     <Dialog.Popup className="af-modal af-search-modal" initialFocus={input} finalFocus={finalFocus}>
       <header className="af-section-head af-search-heading"><Dialog.Title>Search<span className="af-search-commands-title"> &amp; Commands</span></Dialog.Title><Dialog.Close className="af-icon-button" aria-label="Close search"><Icon name="close" /></Dialog.Close></header>
       <form onSubmit={submit}>
-        <label className="af-search-field"><Icon name="search" /><input ref={input} type="search" name="q" autoComplete="off" enterKeyHint="search" placeholder="Search movies, TV, anime, manga…" aria-label="Search movies, TV, anime, and manga" value={query}
+        <label className="af-search-field"><Icon name="search" /><input ref={input} type="search" name="q" autoComplete="off" spellCheck={false} enterKeyHint="search" placeholder="Search movies, TV, anime, manga…" aria-label="Search movies, TV, anime, and manga" value={query}
           role="combobox" aria-autocomplete="list" aria-expanded={results.length > 0} aria-controls="af-search-results"
           aria-activedescendant={results[selected] ? `af-search-${selected}` : undefined}
           onChange={event => onInput(event.target.value)} onKeyDown={onKey} /></label>
+        <div className="af-search-filters" role="group" aria-label="Search type">
+          {searchFilters.map(([value, label]) => <button key={value} type="button" aria-pressed={filter === value}
+            onClick={() => onFilter(value)}>{label}</button>)}
+        </div>
         <div className="af-search-scroll">
         {!trimmed && recentSearches.length > 0 && <div className="af-recent-searches">
           <div className="af-palette-head">
@@ -560,35 +633,43 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
           </div>
         </div>}
         <output className="af-search-status">{searchStatus}</output>
-        <div role="listbox" id="af-search-results" aria-label="Matching titles" hidden={!results.length}>
-          {results.map((item, index) => item.kind === 'command' ? (
-            <button
-              type="button"
-              role="option"
-              aria-selected={index === selected}
-              tabIndex={-1}
-              id={`af-search-${index}`}
-              key={item.key}
-              onClick={() => activateEntry(item)}
-              className="af-search-result af-search-command"
-            >
-              <span className="af-result-art af-command-icon"><Icon name={item.icon} /></span>
-              <span className="af-search-result-copy"><strong>{item.title}</strong><small className="af-search-result-meta">{item.subtitle}</small></span>
-              <Icon name="right" />
-            </button>
-          ) : (
-            <a role="option" aria-selected={index === selected} tabIndex={-1} id={`af-search-${index}`}
-              key={item.key} href={item.href} onClick={() => { if (trimmed) { saveRecentSearch(trimmed); } close(); }} className="af-search-result">
-              <span className="af-result-art"><Artwork src={tmdbImageSize(item.art, 'w92')} fallback={<span className="af-result-art-fallback" aria-hidden="true"><Icon name={item.kind === 'comic' || (item.kind === 'library' && item.isComic) ? 'book' : 'film'} /></span>} /></span>
-              <span className="af-search-result-copy"><strong>{item.title}</strong><small className="af-search-result-meta"><span>{item.subtitle}</span>{item.kind !== 'library' && ((item.kind === 'video' && item.rating && item.rating.score > 0) || (item.mal != null && item.mal > 0)) && <><span aria-hidden="true">·</span><Score rating={item.kind === 'video' ? item.rating : undefined} mal={item.mal} /></>}</small></span>
-              <Icon name="right" />
-            </a>
-          ))}
+        {pending && !results.length && <div className="af-search-skeleton" aria-hidden="true">
+          {[0, 1, 2].map(index => <div key={index}><span /><div><span /><span /></div></div>)}
+        </div>}
+        <div role="listbox" id="af-search-results" aria-label="Matching titles and commands" hidden={!results.length}>
+          {groups.map(group => <div role="group" aria-labelledby={`af-search-group-${group.key}`} key={group.key}>
+            <div className="af-search-group-heading" id={`af-search-group-${group.key}`}>{group.label}</div>
+            {group.entries.map(item => {
+              const index = results.indexOf(item);
+              return item.kind === 'command' ? (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={index === selected}
+                  tabIndex={-1}
+                  id={`af-search-${index}`}
+                  key={item.key}
+                  onClick={() => activateEntry(item)}
+                  className="af-search-result af-search-command"
+                >
+                  <span className="af-result-art af-command-icon"><Icon name={item.icon} /></span>
+                  <span className="af-search-result-copy"><strong>{item.title}</strong><span className="af-search-result-meta">{item.subtitle}</span></span>
+                  <Icon name="right" />
+                </button>
+              ) : (
+                <a role="option" aria-selected={index === selected} tabIndex={-1} id={`af-search-${index}`}
+                  key={item.key} href={item.href} onClick={() => { if (trimmed) { saveRecentSearch(trimmed); } close(); }} className="af-search-result">
+                  <span className="af-result-art"><Artwork src={tmdbImageSize(item.art, 'w92')} fallback={<span className="af-result-art-fallback" aria-hidden="true"><Icon name={item.kind === 'comic' || (item.kind === 'library' && item.isComic) ? 'book' : 'film'} /></span>} /></span>
+                  <span className="af-search-result-copy"><strong>{item.title}</strong><span className="af-search-result-meta"><span>{item.subtitle}</span>{item.kind !== 'library' && ((item.kind === 'video' && item.rating && item.rating.score > 0) || (item.mal != null && item.mal > 0)) && <><span aria-hidden="true"> · </span><Score rating={item.kind === 'video' ? item.rating : undefined} mal={item.mal} /></>}</span></span>
+                  <Icon name="right" />
+                </a>
+              );
+            })}
+          </div>)}
         </div>
         </div>
         {trimmed && <div className="af-actions af-all-results">
           <button type="submit" className="af-button af-secondary">See all results</button>
-          <a href={searchHref(trimmed, { type: 'comic' })} onClick={() => { saveRecentSearch(trimmed); close(); }} className="af-text-link">Manga only</a>
           {error && <button type="button" className="af-text-link" onClick={() => { setError(''); setPending(true); setAttempt(value => value + 1); }}>Retry suggestions</button>}
         </div>}
         <footer className="af-search-footer" aria-hidden="true">

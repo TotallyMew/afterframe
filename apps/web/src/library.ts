@@ -688,7 +688,8 @@ async function resolveSeriesMediaKeys(item: Title, details: Details, archiveEpis
   if (archiveEpisodeKeys?.length) {
     return archiveEpisodeKeys.map(ep => `${item.key}/${ep}`);
   }
-  const seasons = (details.seasons || []).filter(season => season.season_number > 0 && season.episode_count > 0 && isAired(season));
+  // A missing season date still requires checking its individual episodes.
+  const seasons = (details.seasons || []).filter(season => season.season_number > 0 && season.episode_count > 0 && (!season.air_date || isAired(season)));
   const aired = await fetchAiredEpisodesInBatches(item.id, seasons, details.last_episode_to_air);
   return aired.map(episode => episodeKey(item, episode));
 }

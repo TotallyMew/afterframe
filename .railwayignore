@@ -4,3 +4,8 @@ audit-evidence/
 .agents/
 .codex/
 .impeccable/
+.aws/
+skills-lock.json
+strix_runs/
+docs/security-audit-*/
+trailer/

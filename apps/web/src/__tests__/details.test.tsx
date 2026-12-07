@@ -274,6 +274,28 @@ describe('DetailsPage & ComicDetailsPage regressions', () => {
     window.history.replaceState(null, '', '/');
   });
 
+  it.each(['2099-03-03', null])('does not offer undated episodes of an unreleased show (premiere: %s)', async premiere => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input);
+      if (path === '/api/tv/259878') return Response.json({
+        id: 259878, name: 'Vought Rising', status: 'In Production', first_air_date: premiere,
+        last_episode_to_air: null,
+        seasons: [{ season_number: 1, name: 'Season 1', episode_count: 8, air_date: premiere }],
+      });
+      if (path === '/api/tv/259878/season/1') return Response.json({ episodes: Array.from({ length: 8 }, (_, index) => ({
+        season_number: 1, episode_number: index + 1, name: `Episode ${index + 1}`,
+        air_date: index === 0 ? premiere : null,
+      })) });
+      return Response.json({ results: [], seasons: [] });
+    });
+    const { container } = render(<DetailsPage type="tv" id={259878} controls={makeControls()} />);
+    await screen.findByText('Episode 8', { selector: '.af-episode-title' });
+    await waitFor(() => expect(container.querySelector('.af-hero-play')).toBeNull());
+    expect(container.querySelector('a[href*="/tv/259878/s1e"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Mark season watched/ })).toBeNull();
+    expect(screen.getAllByText('Air date TBA')).toHaveLength(premiere ? 7 : 8);
+  });
+
   it('keeps episode play separate from spoiler reveal, labels watched actions, and defers ratings until watched', async () => {
     const item = { key: 'tv-99903', id: 99903, type: 'tv' as const, title: 'Episode actions fixture' };
     const controls = makeControls({ toggleWatched: vi.fn(async () => {}) });

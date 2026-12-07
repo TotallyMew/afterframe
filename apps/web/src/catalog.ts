@@ -435,7 +435,8 @@ export function isUnreleased(item: Pick<Title, 'type' | 'date' | 'status'>) {
 }
 
 export function isAired(episode: Pick<Episode, 'air_date'>) {
-  return !episode.air_date || episode.air_date <= today();
+  // Undated entries can be placeholders for episodes that have not aired yet.
+  return Boolean(episode.air_date && episode.air_date <= today());
 }
 
 export function canMarkCompleted(episode: Episode, last?: Episode | null) {

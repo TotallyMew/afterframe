@@ -7,6 +7,7 @@ import {
 } from './catalog';
 import { ComicCard, readerHref } from './ComicCard';
 import { ActionLink, Artwork, CatalogProblem, HeroBackdrop, Icon, Loading, MediaCard, SaveButton, Score, Shelf } from './components';
+import { EmptyState } from './EmptyState';
 import { progressPercent, resumeEntries, resumeFor, type LibraryControls } from './library';
 import { useToast } from './Toast';
 import { UpNextQueue } from './UpNextQueue';
@@ -82,7 +83,7 @@ function formatHomeMinutesLeft(remaining: number): string {
 function collectVisibleRatingItems(
   data: Partial<Record<ShelfKey, ShelfResult>>,
   filter: VideoCategory | 'all',
-  trendingByType: Partial<Record<VideoCategory, Title[]>>,
+  trendingByType: Partial<Record<VideoCategory, ShelfResult>>,
 ): { keys: string; items: Title[] } {
   const byKey = new Map<string, Title>();
   for (const [key] of shelves) {
@@ -95,7 +96,8 @@ function collectVisibleRatingItems(
     }
   }
   if (filter !== 'all') {
-    for (const item of (trendingByType[filter] ?? []).slice(0, 12)) {
+    const result = trendingByType[filter];
+    for (const item of (result && 'titles' in result ? result.titles : [])) {
       const apiKey = `${item.type}:${item.id}`;
       if (!byKey.has(apiKey)) byKey.set(apiKey, item);
     }
@@ -350,7 +352,7 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
   const [cached] = useState(() => readBrowseCache<CachedHome>('home:shelves'));
   const [data, setData] = useState<Partial<Record<ShelfKey, ShelfResult>>>(cached?.data ?? {});
   const [filter, setFilter] = useState<VideoCategory | 'all'>('all');
-  const [trendingByType, setTrendingByType] = useState<Partial<Record<VideoCategory, Title[]>>>({});
+  const [trendingByType, setTrendingByType] = useState<Partial<Record<VideoCategory, ShelfResult>>>({});
   const [featuredKey, setFeaturedKey] = useState('');
   const [featureDir, setFeatureDir] = useState<1 | -1>(1);
   const [expandedOverviewKey, setExpandedOverviewKey] = useState('');
@@ -394,10 +396,14 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
     request<TitleResults>(`/api/trending?type=${filter}`, { signal: task.signal })
       .then(result => {
         if (task.signal.aborted) return;
-        const titles = normalizeTitles(result.results);
-        setTrendingByType(current => ({ ...current, [filter]: titles }));
+        const titles = normalizeTitles(result.results).filter(item => matchesVideoCategory(item, filter));
+        setTrendingByType(current => ({ ...current, [filter]: { titles } }));
       })
-      .catch(() => {});
+      .catch(error_ => {
+        if (!task.signal.aborted) setTrendingByType(current => ({
+          ...current, [filter]: { error: error_ instanceof Error ? error_.message : 'Trending titles are temporarily unavailable.' },
+        }));
+      });
     return () => task.abort();
   }, [filter, trendingByType]);
 
@@ -458,11 +464,21 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
   const featureIndex = featuredChoices.findIndex(item => item.key === featured?.key);
   const featureDuration = featuredDetails?.key === featured?.key ? featuredDetails?.duration : featured?.duration;
   const featuredResume = featured && resumeFor(controls.library, featured);
-  const likelyTrending = filter === 'all'
-    ? shelfTitles('trending')
-    : (trendingByType[filter] ?? shelfTitles('trending').filter(item => matchesVideoCategory(item, filter)));
+  const trendingResult = filter === 'all' ? data.trending : trendingByType[filter];
+  const trendingLoading = !trendingResult;
+  const trendingError = trendingResult && 'error' in trendingResult ? trendingResult.error : '';
+  const likelyTrending = trendingResult && 'titles' in trendingResult ? trendingResult.titles : [];
   const freshTrending = likelyTrending.filter(item => item.key !== featured?.key);
   const trending = freshTrending.length ? freshTrending : likelyTrending;
+  const filterLabel = { all: 'all titles', movie: 'movies', tv: 'TV shows', anime: 'anime' }[filter];
+  function retryTrending() {
+    if (filter === 'all') { loadShelf('trending'); return; }
+    setTrendingByType(current => {
+      const next = { ...current };
+      delete next[filter];
+      return next;
+    });
+  }
   const resume = resumeEntries(controls.library).slice(0, 12);
   const reading = Object.values(controls.library.reading).sort((a, b) => b.updated - a.updated).slice(0, 8);
   const retry = () => { for (const [key] of shelves) if (data[key] && 'error' in data[key]!) loadShelf(key); };
@@ -509,14 +525,22 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
         <HomeResumeShelves resume={resume} reading={reading} controls={controls} notify={notify} />
       )}
       {!error && !pending && shelfStatus('trending', 'Trending this week')}
-      {shelfTitles('trending').length > 0 && <Shelf title="Trending this week" landscape actions={
-        <fieldset className="af-filters" aria-label="Filter trending">
+      {shelfTitles('trending').length > 0 && <Shelf title="Trending this week" landscape contentKey={filter} busy={trendingLoading}
+        className="af-trending-shelf" status={trendingError ? <CatalogProblem error={trendingError} retry={retryTrending} />
+          : !trendingLoading && !trending.length ? <EmptyState icon="film" title={`No trending ${filterLabel} this week`}
+            description="Try another category or explore the full collection." headingLevel={3} compact
+            actions={<button type="button" className="af-button af-secondary" onClick={() => setFilter('all')}>Show all titles</button>} /> : undefined}
+        footer={<>
+          <output className="af-meta" aria-live="polite">{trendingLoading ? `Loading ${filterLabel}…` : trendingError ? 'Couldn’t load this category.' : `${trending.length} ${trending.length === 1 ? 'title' : 'titles'}`}</output>
+          {filter !== 'all' && <a className="af-text-link" href={webHref(filter === 'movie' ? 'movies' : filter)}>Browse {filterLabel} <Icon name="right" /></a>}
+        </>} actions={
+        <fieldset className="af-trending-filters" aria-label="Filter trending">
           {([['all', 'All'], ['movie', 'Movies'], ['tv', 'TV Shows'], ['anime', 'Anime']] as const).map(([value, label]) =>
             <button type="button" key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
         </fieldset>
       }>
-        {trending.length ? trending.slice(0, 12).map((item, idx) => <MediaCard key={item.key} item={withRating(item)} controls={controls} landscape eager={idx < 4} />)
-          : <p className="af-state">No trending titles for this filter.</p>}
+        {trendingLoading ? Array.from({ length: 4 }, (_, index) => <div className="af-shelf-placeholder" key={index} aria-hidden="true"><span /><span /><span /></div>)
+          : trending.map((item, idx) => <MediaCard key={item.key} item={withRating(item)} controls={controls} landscape eager={idx < 4} />)}
       </Shelf>}
       {collections.map(([key, label, path]) => shelfTitles(key).length ? <Shelf title={label} key={key} href={webHref(path)}>
         {shelfTitles(key).slice(0, 8).map(item => <MediaCard key={item.key} item={withRating(item)} controls={controls} />)}
