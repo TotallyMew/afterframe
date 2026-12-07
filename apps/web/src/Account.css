@@ -122,7 +122,7 @@
 
 .af-account-notice {
   position: fixed;
-  z-index: 8;
+  z-index: var(--af-z-toast);
   inset: auto var(--af-gutter) max(var(--af-space-4), env(safe-area-inset-bottom)) auto;
   padding: var(--af-space-3) var(--af-space-4);
   border: 1px solid var(--af-control-edge);
@@ -132,7 +132,15 @@
   font-size: var(--af-type-secondary);
 }
 
-@media (max-width: 22rem) {
-  .af-account-password { grid-template-columns: minmax(0, 1fr); }
-  .af-account-password button { justify-self: start; }
+@media (max-width: 45rem) {
+  .af-account-notice {
+    inset-inline: var(--af-gutter);
+    inset-block-end: calc(var(--af-mobile-nav-height) + env(safe-area-inset-bottom, 0px) + var(--af-space-3));
+  }
+}
+
+@media (max-width: 45rem), (pointer: coarse) {
+  .af-password-toggle {
+    min-block-size: var(--af-touch-control);
+  }
 }

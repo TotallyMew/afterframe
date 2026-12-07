@@ -312,6 +312,24 @@ export function WatchPartyPage({
     navigate('party');
   }
 
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  function shareInviteLink() {
+    if (!room || !inviteUrl) return;
+    if (canNativeShare) {
+      void navigator.share({
+        title: `Afterframe Watch Party · ${room.code}`,
+        text: `Join my Afterframe Watch Party (code ${room.code})`,
+        url: inviteUrl,
+      }).catch(err => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        copyInviteLink();
+      });
+      return;
+    }
+    copyInviteLink();
+  }
+
   function copyInviteLink() {
     if (!room || !inviteUrl) return;
     void copyPartyLinkText(inviteUrl).then(ok => {
@@ -379,6 +397,11 @@ export function WatchPartyPage({
                     className="af-input af-party-code-input"
                     maxLength={6}
                     placeholder="ABCDEF"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    enterKeyHint="go"
                     value={joinCode}
                     onChange={e => setJoinCode(e.target.value.toUpperCase())}
                   />
@@ -424,8 +447,8 @@ export function WatchPartyPage({
                       <a className="af-button af-primary" href={webHref('home')}>
                         Browse Afterframe
                       </a>
-                      <button type="button" className="af-button af-secondary" onClick={copyInviteLink}>
-                        Copy invite link
+                      <button type="button" className="af-button af-secondary" onClick={shareInviteLink}>
+                        {canNativeShare ? 'Share invite' : 'Copy invite link'}
                       </button>
                     </div>
                   </>
@@ -446,9 +469,11 @@ export function WatchPartyPage({
               <div className="af-party-invite-row">
                 <span className="af-meta">Invite link</span>
                 <code className="af-party-invite-url">{inviteUrl}</code>
-                <button type="button" className="af-button af-secondary af-control-compact" onClick={copyInviteLink}>
-                  Copy link
-                </button>
+                {canNativeShare && (
+                  <button type="button" className="af-button af-secondary af-control-compact" onClick={copyInviteLink}>
+                    Copy link
+                  </button>
+                )}
               </div>
             )}
 

@@ -1,5 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { computeLibraryStats, readingStatuses, watchStatuses, type Library, type WatchStatus } from '../library';
+import { COMPACT_BROWSE_QUERY, useMediaQuery } from '../UiControls';
 
 const statusOrder: readonly WatchStatus[] = ['watching', 'completed', 'hold', 'dropped', 'planned'];
 const videoScopes = [
@@ -32,6 +33,10 @@ export function LibraryStats({
   onSelectStatus: (status: WatchStatus | '') => void;
   onSelectType?: (type: '' | 'movie' | 'tv' | 'anime') => void;
 }>) {
+  const isCompact = useMediaQuery(COMPACT_BROWSE_QUERY);
+  const [expanded, setExpanded] = useState(false);
+  const showDetails = !isCompact || expanded;
+
   const overall = useMemo(() => computeLibraryStats(library, mode, ''), [library, mode]);
   const stats = useMemo(
     () => (mediaType ? computeLibraryStats(library, mode, mediaType) : overall),
@@ -47,8 +52,8 @@ export function LibraryStats({
     .join(', ');
 
   return (
-    <section className="af-lib-stats" aria-label={mode === 'reading' ? 'Reading statistics' : 'Library statistics'}>
-      {mode === 'video' && onSelectType && (
+    <section className={`af-lib-stats ${showDetails ? 'is-expanded' : 'is-collapsed'}`} aria-label={mode === 'reading' ? 'Reading statistics' : 'Library statistics'}>
+      {showDetails && mode === 'video' && onSelectType && (
         <fieldset className="af-lib-stats-scope" aria-label="Filter statistics by media type">
           {videoScopes.map(([value, label]) => (
             <button
@@ -82,6 +87,16 @@ export function LibraryStats({
           <span className="af-lib-stat-label">Mean Score:</span>
           <strong className="af-lib-stat-value">{stats.meanScore !== null ? stats.meanScore.toFixed(2) : '—'}</strong>
         </div>
+        {isCompact && (
+          <button
+            type="button"
+            className="af-text-link af-lib-stats-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(current => !current)}
+          >
+            {expanded ? 'Hide stats' : `${stats.totalEntries.toLocaleString()} titles · Details`}
+          </button>
+        )}
       </div>
 
       <div
@@ -105,7 +120,7 @@ export function LibraryStats({
         })}
       </div>
 
-      <div className="af-lib-stats-body">
+      {showDetails && <div className="af-lib-stats-body">
         <ul className="af-lib-legend" aria-label="Status breakdown">
           {statusOrder.map(status => {
             const count = stats.counts[status];
@@ -163,7 +178,7 @@ export function LibraryStats({
             </>
           )}
         </dl>
-      </div>
+      </div>}
     </section>
   );
 }

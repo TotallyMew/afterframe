@@ -53,6 +53,7 @@
 .af-airing-board.is-list .af-airing-placeholder-episode { inline-size: 7em; }
 .af-airing-board.is-list .af-airing-placeholder-status { inline-size: 4em; }
 @media (max-width: 45rem) {
+  .af-airing-page .af-route-tabs { flex-wrap: wrap; overflow: visible; gap: 4px 16px; }
   .af-airing-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .af-airing-week-field { grid-column: 1; grid-row: 1; }
   .af-airing-controls > .af-view-toggle { grid-column: 2; grid-row: 1; }

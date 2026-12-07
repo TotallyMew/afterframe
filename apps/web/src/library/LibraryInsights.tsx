@@ -255,7 +255,10 @@ export function LibraryInsights({
                       style={{ height: `${Math.round((count / maxMonthCount) * 100)}%` }}
                     />
                   </div>
-                  <span className="af-bar-label">{label}</span>
+                  <span className="af-bar-label">
+                    <span className="af-bar-label-full">{label}</span>
+                    <span className="af-bar-label-short" aria-hidden="true">{label.slice(0, 1)}</span>
+                  </span>
                 </div>
               ))}
             </div>

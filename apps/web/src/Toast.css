@@ -97,6 +97,17 @@
   }
 }
 
+@media (max-width: 45rem), (pointer: coarse) {
+  .af-toast-action {
+    min-block-size: var(--af-touch-control);
+    padding-inline: var(--af-space-3);
+  }
+  .af-toast-close {
+    inline-size: var(--af-touch-control);
+    block-size: var(--af-touch-control);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .af-toast { animation: none; }
 }

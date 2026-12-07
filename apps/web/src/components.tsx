@@ -543,7 +543,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
     <Dialog.Popup className="af-modal af-search-modal" initialFocus={input} finalFocus={finalFocus}>
       <header className="af-section-head af-search-heading"><Dialog.Title>Search<span className="af-search-commands-title"> &amp; Commands</span></Dialog.Title><Dialog.Close className="af-icon-button" aria-label="Close search"><Icon name="close" /></Dialog.Close></header>
       <form onSubmit={submit}>
-        <label className="af-search-field"><Icon name="search" /><input ref={input} type="search" name="q" autoComplete="off" placeholder="Search movies, TV, anime, and manga" aria-label="Search movies, TV, anime, and manga" value={query}
+        <label className="af-search-field"><Icon name="search" /><input ref={input} type="search" name="q" autoComplete="off" enterKeyHint="search" placeholder="Search movies, TV, anime, manga…" aria-label="Search movies, TV, anime, and manga" value={query}
           role="combobox" aria-autocomplete="list" aria-expanded={results.length > 0} aria-controls="af-search-results"
           aria-activedescendant={results[selected] ? `af-search-${selected}` : undefined}
           onChange={event => onInput(event.target.value)} onKeyDown={onKey} /></label>
@@ -927,29 +927,34 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
         <Dialog.Portal>
           <Dialog.Backdrop className="af-scrim" />
           <Dialog.Popup className="af-modal af-menu" finalFocus={() => browseOpeningSettings.current ? false : browseTrigger.current}>
+            <div className="af-sheet-handle af-menu-handle" aria-hidden="true" />
             <header className="af-section-head"><Dialog.Title>Browse</Dialog.Title><Dialog.Close className="af-icon-button" aria-label="Close navigation"><Icon name="close" /></Dialog.Close></header>
             <nav aria-label="Browse menu">
-              <button type="button" aria-haspopup="dialog" onClick={() => {
-                browseOpeningSettings.current = true;
-                searchReturn.current = browseTrigger.current;
-                searchNavigated.current = false;
-                setBrowse(false);
-                setSearch(true);
-              }}>Search</button>
-              {pages.map(([label, destination]) => <a href={webHref(destination)} onClick={() => setBrowse(false)} key={destination} aria-current={path === destination ? 'page' : undefined}>{label}</a>)}
-              {moreDestinations.map(dest => <a href={webHref(dest.href)} onClick={() => setBrowse(false)} key={dest.href}>{dest.title}</a>)}
-              <button type="button" aria-haspopup="dialog" onClick={() => {
-                browseOpeningSettings.current = true;
-                setBrowse(false);
-                window.dispatchEvent(new CustomEvent('afterframe-open-whats-new', { detail: browseTrigger.current }));
-              }}>
-                What’s new{hasNewUpdates ? ' · New' : ''}
-              </button>
-              <button type="button" aria-haspopup="dialog" onClick={() => {
-                browseOpeningSettings.current = true;
-                setBrowse(false);
-                openSettings('general', browseTrigger.current);
-              }}>Settings</button>
+              <div className="af-menu-group">
+                <button type="button" className="af-menu-search-btn" aria-haspopup="dialog" onClick={() => {
+                  browseOpeningSettings.current = true;
+                  searchReturn.current = browseTrigger.current;
+                  searchNavigated.current = false;
+                  setBrowse(false);
+                  setSearch(true);
+                }}>Search</button>
+                {pages.map(([label, destination]) => <a href={webHref(destination)} onClick={() => setBrowse(false)} key={destination} aria-current={path === destination ? 'page' : undefined}>{label}</a>)}
+              </div>
+              <div className="af-menu-group af-menu-group-tools">
+                {moreDestinations.map(dest => <a href={webHref(dest.href)} onClick={() => setBrowse(false)} key={dest.href}>{dest.title}</a>)}
+                <button type="button" aria-haspopup="dialog" onClick={() => {
+                  browseOpeningSettings.current = true;
+                  setBrowse(false);
+                  window.dispatchEvent(new CustomEvent('afterframe-open-whats-new', { detail: browseTrigger.current }));
+                }}>
+                  What’s new{hasNewUpdates ? ' · New' : ''}
+                </button>
+                <button type="button" aria-haspopup="dialog" onClick={() => {
+                  browseOpeningSettings.current = true;
+                  setBrowse(false);
+                  openSettings('general', browseTrigger.current);
+                }}>Settings</button>
+              </div>
             </nav>
             <ModalToastHost />
           </Dialog.Popup>
@@ -974,7 +979,8 @@ export function MobileNav({ route }: Readonly<{ route: string }>) {
     const onScroll = () => {
       const y = window.scrollY;
       const delta = y - lastY;
-      if (y <= 32) setHidden(false);
+      const nearBottom = y + window.innerHeight >= document.documentElement.scrollHeight - 64;
+      if (y <= 32 || nearBottom) setHidden(false);
       else if (delta > 10 && y > 64) setHidden(true);
       else if (delta < -8) setHidden(false);
       lastY = y;

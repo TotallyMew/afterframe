@@ -125,6 +125,7 @@ function filterRoute(route: string, values: FormData, current: URLSearchParams) 
   if (current.get('type')) params.set('type', current.get('type')!);
   if (current.get('collection')) params.set('collection', current.get('collection')!);
   if (current.get('period')) params.set('period', current.get('period')!);
+  if (current.get('sort')) params.set('sort', current.get('sort')!);
   for (const [key, value] of values) if (typeof value === 'string' && value.trim()) params.set(key, value.trim());
   return routeWithParams(route, params);
 }
@@ -344,7 +345,6 @@ function CatalogueFilterControls({
             {!animeSearch && <SelectField label="Genre" name="category" empty="All genres" value={params.get('category') || params.get('genre') || ''} options={genreOptions} />}
             {!releases && <SelectField label="Decade" name="decade" empty="Any decade" value={params.get('decade') || ''} options={decadeOptions} />}
             {!search && <SelectField label="Minimum IMDb rating" name="imdb" empty="Any rating" value={imdbValue} options={imdbOptions} />}
-            {!search && !releases && <SelectField label="Sort by" name="sort" value={params.get('sort') || 'popular'} options={sortOptions} />}
             {!releases && <div className="af-mobile-year-pair">
               <InputField label="From year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="from" type="number" min="1870" max="2099" defaultValue={params.get('from') || ''} />
               <InputField label="Through year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="to" type="number" min="1870" max="2099" defaultValue={params.get('to') || ''} />
@@ -560,6 +560,36 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
 
   return <div className="af-wrap af-directory">
     <PageHeading title={heading} />
+    {search && (
+      <form
+        className="af-inline-search-form"
+        onSubmit={event => {
+          event.preventDefault();
+          const q = new FormData(event.currentTarget).get('q');
+          const term = typeof q === 'string' ? q.trim() : '';
+          const nextParams = new URLSearchParams(params);
+          if (term) nextParams.set('q', term);
+          else nextParams.delete('q');
+          nextParams.delete('page');
+          navigate(routeWithParams('search', nextParams));
+        }}
+      >
+        <label className="af-inline-search-field">
+          <Icon name="search" />
+          <input
+            key={text}
+            type="search"
+            name="q"
+            className="af-input"
+            defaultValue={text}
+            placeholder="Refine search…"
+            aria-label="Refine search query"
+            enterKeyHint="search"
+          />
+        </label>
+        <button type="submit" className="af-button af-primary">Search</button>
+      </form>
+    )}
     {releases || path === 'tv' ? <div className="af-catalog-tools">{path === 'tv' ? <CollectionTabs type="tv" active="tv" /> : typeTabs}{filterControls}</div> : <>
       {search && <div className="af-directory-tabs">{typeTabs}</div>}
       {filterControls}

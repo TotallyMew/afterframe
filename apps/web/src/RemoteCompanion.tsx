@@ -271,7 +271,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
   );
 
   return (
-    <div className="af-wrap af-directory af-remote-page">
+    <div className={`af-wrap af-directory af-remote-page ${connectedCode ? 'is-connected' : ''}`.trim()}>
       <PageHeading title="Phone Remote">
         Control Afterframe on your TV, jump straight to sections, or launch titles from your phone.
       </PageHeading>
@@ -290,6 +290,11 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
               className="af-input af-party-code-input af-remote-code-input"
               maxLength={6}
               placeholder="ABCDEF"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              enterKeyHint="go"
               value={codeInput}
               onChange={e => setCodeInput(e.target.value.toUpperCase())}
             />
@@ -367,6 +372,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
                 <input
                   className="af-input"
                   type="search"
+                  enterKeyHint="search"
                   placeholder="Search titles to open on TV"
                   value={query}
                   onChange={e => setQuery(e.target.value)}

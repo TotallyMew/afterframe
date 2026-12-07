@@ -1,5 +1,5 @@
 import { IconFrame } from './IconFrame';
-import { SwitchField } from './UiControls';
+import { SwitchField, useMediaQuery } from './UiControls';
 import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { comicEditionCredit, comicLanguage, groupComicEditions } from '@afterframe/shared/comic-display';
@@ -256,15 +256,31 @@ function isTapWithinThreshold(
   return dist <= 10 && Date.now() - origin.time <= 450;
 }
 
-async function toggleReaderFullscreen(nativeFullscreen: boolean, shell: HTMLDivElement | null) {
+async function toggleReaderFullscreen(
+  nativeFullscreen: boolean,
+  windowFullscreen: boolean,
+  setWindowFullscreen: (next: boolean) => void,
+  shell: HTMLDivElement | null,
+) {
   if (nativeFullscreen || document.fullscreenElement) {
+    setWindowFullscreen(false);
     await document.exitFullscreen().catch(() => {});
     return;
   }
-  const target = document.documentElement ?? shell;
-  if (target && document.fullscreenEnabled) {
-    await target.requestFullscreen().catch(() => {});
+  if (windowFullscreen) {
+    setWindowFullscreen(false);
+    return;
   }
+  const target = document.documentElement ?? shell;
+  if (target && document.fullscreenEnabled && typeof target.requestFullscreen === 'function') {
+    try {
+      await target.requestFullscreen();
+      return;
+    } catch {
+      /* Fall back to window fullscreen when native fullscreen is unavailable (e.g. iOS Safari). */
+    }
+  }
+  setWindowFullscreen(true);
 }
 
 interface ReaderShortcutContext {
@@ -741,11 +757,12 @@ function ReaderEdgeRail({
   pct: string;
   onJump: (num: number) => void;
 }>) {
+  const isCompact = useMediaQuery('(pointer: coarse), (max-width: 48rem)');
   const total = pages.length;
   if (progressPos === 'off' || total <= 1) return null;
   return (
     <div className={`af-reader-edge-rail is-${progressPos}`} aria-hidden="true">
-      {total <= 80 ? (
+      {!isCompact && total <= 80 ? (
         pages.map((_, idx) => {
           const num = idx + 1;
           const isCurrent = layout === 'scroll' ? num === page : activeSet.has(num);
@@ -1224,7 +1241,9 @@ function ReaderChaptersPanel({
         </a>
       ))}
     </div> : <p className="af-meta">Loading chapter list…</p>}
-    <a className="af-text-link" href={listHref}><Icon name="book" /> Back to manga details</a>
+    <div className="af-reader-chapters-footer">
+      <a className="af-text-link" href={listHref}><Icon name="book" /> Back to manga details</a>
+    </div>
   </>;
 }
 
@@ -1484,6 +1503,7 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
   const [pinHud, setPinHud] = useState<boolean>(() => readOption('comicPinHud', false));
   const [drawerTab, setDrawerTab] = useState<ActiveDrawerTab>(null);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [windowFullscreen, setWindowFullscreen] = useState(false);
   const [neighbors, setNeighbors] = useState<ChapterNavigation | null>();
   const [chapterList, setChapterList] = useState<Chapter[]>([]);
   const [chapterFilter, setChapterFilter] = useState('');
@@ -1654,7 +1674,8 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
     setFit(next);
   };
 
-  const toggleFullscreen = () => toggleReaderFullscreen(nativeFullscreen, shellRef.current);
+  const isFullscreen = nativeFullscreen || windowFullscreen;
+  const toggleFullscreen = () => toggleReaderFullscreen(nativeFullscreen, windowFullscreen, setWindowFullscreen, shellRef.current);
 
   const flipDirection = () => {
     setDirection(curr => {
@@ -1724,7 +1745,7 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
 
   return <section className="af-comic-reader" aria-label="Chapter reader" data-layout={layout} data-oled={oledMode || undefined}>
     <h1 className="sr-only" tabIndex={-1}>{chapter.label}</h1>
-    <div className={`af-reader-shell ${hudShown ? '' : 'is-hud-hidden'}`} data-layout={layout} ref={shellRef}>
+    <div className={`af-reader-shell ${hudShown ? '' : 'is-hud-hidden'} ${windowFullscreen ? 'is-window-fullscreen' : ''}`} data-layout={layout} ref={shellRef}>
       <ReaderFloatingChrome
         hudShown={hudShown}
         onRevealHud={() => setHudVisible(true)}
@@ -1737,7 +1758,7 @@ function ChapterReader({ data: { item, chapter, pages, transcript }, listPage, r
         onOpenModalTab={openModalTab}
         fitLabel={fitLabel}
         onCycleFit={cycleFit}
-        nativeFullscreen={nativeFullscreen}
+        nativeFullscreen={isFullscreen}
         onToggleFullscreen={() => { toggleFullscreen().catch(() => {}); }}
       />
 

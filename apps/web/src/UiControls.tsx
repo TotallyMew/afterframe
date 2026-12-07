@@ -228,6 +228,43 @@ export function MobileFilterSheet({
   children: ReactNode;
 }>) {
   const portalHostRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ pointerId: number; startY: number } | null>(null);
+  const [dragOffset, setDragOffset] = useState(0);
+
+  useEffect(() => {
+    if (!open) {
+      dragRef.current = null;
+      setDragOffset(0);
+    }
+  }, [open]);
+
+  function onDragStart(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.target instanceof HTMLElement && event.target.closest('button, a, input, select')) return;
+    dragRef.current = { pointerId: event.pointerId, startY: event.clientY };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  }
+
+  function onDragMove(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dy = Math.max(0, event.clientY - drag.startY);
+    setDragOffset(dy);
+  }
+
+  function onDragEnd(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    const dy = event.clientY - drag.startY;
+    setDragOffset(0);
+    if (dy > 72) onOpenChange(false);
+  }
+
+  function onDragCancel() {
+    dragRef.current = null;
+    setDragOffset(0);
+  }
+
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Trigger className={`af-button af-secondary af-mobile-filter-trigger ${activeCount > 0 ? 'has-active' : ''}`}>
@@ -239,17 +276,28 @@ export function MobileFilterSheet({
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="af-scrim af-sheet-scrim" />
-        <Dialog.Popup className="af-mobile-sheet af-filter-sheet">
+        <Dialog.Popup
+          className="af-mobile-sheet af-filter-sheet"
+          style={dragOffset > 0 ? { transform: `translateY(${dragOffset}px)`, transition: 'none' } : undefined}
+        >
           <ModalPortalContext.Provider value={portalHostRef}>
-            <div className="af-sheet-handle" aria-hidden="true" />
-            <header className="af-sheet-head">
-              <Dialog.Title>{title}</Dialog.Title>
-              <Dialog.Close className="af-icon-button" aria-label={`Close ${title.toLowerCase()}`}>
-                <IconFrame>
-                  <path d="m6 6 12 12M6 18 18 6" />
-                </IconFrame>
-              </Dialog.Close>
-            </header>
+            <div
+              className="af-sheet-drag-zone"
+              onPointerDown={onDragStart}
+              onPointerMove={onDragMove}
+              onPointerUp={onDragEnd}
+              onPointerCancel={onDragCancel}
+            >
+              <div className="af-sheet-handle" aria-hidden="true" />
+              <header className="af-sheet-head">
+                <Dialog.Title>{title}</Dialog.Title>
+                <Dialog.Close className="af-icon-button" aria-label={`Close ${title.toLowerCase()}`}>
+                  <IconFrame>
+                    <path d="m6 6 12 12M6 18 18 6" />
+                  </IconFrame>
+                </Dialog.Close>
+              </header>
+            </div>
             <div className="af-sheet-body">{children}</div>
             <div ref={portalHostRef} className="af-modal-portal-host" />
           </ModalPortalContext.Provider>

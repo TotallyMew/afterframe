@@ -44,7 +44,7 @@ export function Footer({
           <a className="af-text-link" href={webHref('whats-new')}>What’s new</a>
         )}
         <button type="button" className="af-text-link" onClick={event => openSettings('general', event.currentTarget)}>Settings</button>
-        <button type="button" className="af-text-link" onClick={onOpenShortcuts}>
+        <button type="button" className="af-text-link af-footer-shortcuts" onClick={onOpenShortcuts}>
           Shortcuts <kbd className="af-kbd">?</kbd>
         </button>
       </nav>

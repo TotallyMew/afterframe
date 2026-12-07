@@ -378,7 +378,7 @@ function AppShell() {
         setWhatsNewOpen(true);
       }}
     />}
-    {!isReader && !isPlayer && <MobileNav route={route} />}
+    {!isReader && !isPlayer && !/^remote\/[A-Za-z0-9]{6}$/.test(path) && <MobileNav route={route} />}
     <CouchModeHost library={controls.library} isPlayer={isPlayer} />
     {shortcutsOpen && <Suspense fallback={null}>
       <ShortcutsDialog

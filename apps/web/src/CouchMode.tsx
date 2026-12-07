@@ -747,6 +747,14 @@ export function CouchModePage({ controls }: Readonly<{ controls: LibraryControls
         10-foot living-room navigation, phone remote pairing, and Cinema Ambient screensaver.
       </PageHeading>
 
+      <aside className="af-couch-mobile-hint" aria-label="Phone companion shortcut">
+        <div>
+          <strong>Using Afterframe on your phone?</strong>
+          <p className="af-meta">Open Phone Remote to enter a TV pairing code and control your living-room screen.</p>
+        </div>
+        <a className="af-button af-primary af-control-compact" href={webHref('remote')}>Open Phone Remote</a>
+      </aside>
+
       <div className="af-couch-grid">
         <section className="af-couch-card">
           <h2>10-Foot Living Room Mode</h2>
