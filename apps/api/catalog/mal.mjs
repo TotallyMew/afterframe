@@ -34,14 +34,19 @@ export async function malRating(type, id, strict = false) {
   });
 }
 
-export async function catalogAnimeRating(type, id, season, strict = false) {
-  if (!process.env.MAL_CLIENT_ID?.trim()) return null;
+export async function catalogAnimeRatingDetails(type, id, season, strict = false) {
+  if (!process.env.MAL_CLIENT_ID?.trim()) return { rating: null, malId: null };
   const source = await animeMalSource(type, id, season, 1).catch(error => {
     if (strict) {
       throw error;
     }
     return null;
   });
-  if (!source?.malId) return null;
-  return malRating('anime', source.malId, strict);
+  if (!source?.malId) return { rating: null, malId: null };
+  const rating = await malRating('anime', source.malId, strict);
+  return { rating, malId: source.malId };
+}
+
+export async function catalogAnimeRating(type, id, season, strict = false) {
+  return (await catalogAnimeRatingDetails(type, id, season, strict)).rating;
 }
