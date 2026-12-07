@@ -674,7 +674,7 @@ function ComicChaptersSection({
       <header className="af-section-head">
         <div>
           <h2 id="chapters-heading">Chapters</h2>
-          {chapters?.totalChapters != null && <output className="af-meta">
+          {chapters?.totalChapters != null && <output className="af-meta af-tabular">
             {trimmedQuery ? `${filteredChapters.length} of ${chapters.totalChapters} chapters` : `${chapters.totalChapters} chapters`}
           </output>}
         </div>
@@ -772,7 +772,7 @@ function ComicOfflineBar({
   }
 
   return (
-    <FilterPopover label="Downloads">
+    <FilterPopover label="Downloads" icon="download">
       <div className="af-chapter-downloads">
         <strong>Read offline</strong>
         <span className="af-meta">

@@ -662,6 +662,84 @@ async function handleComicItemRoute(match, search) {
   return { status: 200, body: { ...body, languages: [...languages], defaultLanguage: 'en' } };
 }
 
+function latestNativeFeed(id, language) {
+  const params = readableFeedParams(language);
+  params.set('includes[]', 'scanlation_group');
+  params.set('order[chapter]', 'desc');
+  params.set('order[readableAt]', 'desc');
+  params.set('limit', '25');
+  params.set('offset', '0');
+  return cacheMetadata(`comics:latest-feed:${id}:${language}:${blockedGroupKey}`, 5 * minute, async () => {
+    const result = await mangaDex(`/manga/${id}/feed`, params);
+    return result.data.map(chapter).filter(Boolean);
+  });
+}
+
+function parseNumericChapter(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function selectLatestComicChapter(entries) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const normalized = entries
+    .filter(entry => entry && typeof entry.id === 'string' && entry.id)
+    .map(entry => {
+      const normalizedNumber = typeof entry.number === 'string' ? chapterNumber(entry.number) : entry.number ?? null;
+      return {
+        id: entry.id,
+        label: entry.label || (normalizedNumber != null ? `Chapter ${normalizedNumber}` : 'New chapter'),
+        number: normalizedNumber,
+        numeric: parseNumericChapter(normalizedNumber),
+        at: typeof entry.releasedAt === 'string' ? entry.releasedAt : (typeof entry.at === 'string' ? entry.at : ''),
+      };
+    });
+  if (!normalized.length) return null;
+  const numbered = normalized.filter(entry => entry.numeric !== null);
+  const candidates = numbered.length ? numbered : normalized;
+  let best = candidates[0];
+  for (const candidate of candidates.slice(1)) {
+    if (numbered.length) {
+      if (candidate.numeric > best.numeric || (candidate.numeric === best.numeric && candidate.at > best.at)) {
+        best = candidate;
+      }
+    } else if (candidate.at > best.at) {
+      best = candidate;
+    }
+  }
+  return {
+    id: best.id,
+    label: best.label,
+    ...(best.numeric !== null ? { number: best.numeric } : {}),
+    at: best.at,
+  };
+}
+
+export async function latestComicChapter(id, language = 'en') {
+  const cleanId = typeof id === 'string' ? id.toLowerCase() : '';
+  const cleanLang = typeof language === 'string' && languagePattern.test(language) ? language : 'en';
+  if (!comicIdPattern.test(cleanId)) return null;
+  const sources = chapterSources.filter(source => source.language === cleanLang);
+  const [nativeRes, itemRes] = await Promise.allSettled([
+    latestNativeFeed(cleanId, cleanLang),
+    sources.length ? details(cleanId) : Promise.resolve(null),
+  ]);
+  const entries = nativeRes.status === 'fulfilled' ? [...nativeRes.value] : [];
+  const item = itemRes.status === 'fulfilled' ? itemRes.value : null;
+  if (item && item.format !== 'comic' && sources.length) {
+    const extraResults = await Promise.allSettled(sources.map(source => source.chapters(item)));
+    for (const res of extraResults) {
+      if (res.status === 'fulfilled' && Array.isArray(res.value)) entries.push(...res.value);
+    }
+  }
+  if (!entries.length && nativeRes.status === 'rejected') throw nativeRes.reason;
+  return selectLatestComicChapter(entries);
+}
+
 export async function comicsApi(pathname, search) {
   try {
     if (pathname === '/api/comics') return { status: 200, body: await browse(search) };

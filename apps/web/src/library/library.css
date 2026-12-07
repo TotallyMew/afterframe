@@ -679,12 +679,23 @@
 }
 .af-history-actions { display: flex; align-items: center; gap: var(--af-space-2); }
 .af-history-remove:hover { color: var(--af-danger); }
+.af-notif-toolbar-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--af-space-2);
+  margin-inline-start: auto;
+}
 .af-notif-page-list { display: grid; }
-.is-unread-row {
+.af-notif-page-list .af-activity-row {
   padding-inline: var(--af-space-3);
   border-radius: var(--af-radius);
+}
+.af-notif-page-list .af-activity-row time { display: block; }
+.is-unread-row {
   background: color-mix(in srgb, var(--af-selection-fill) 45%, transparent);
 }
+.af-notif-dismiss:hover { color: var(--af-danger); }
 
 @media (max-width: 760px) {
   .af-lib-stats-body { grid-template-columns: minmax(0, 1fr); }

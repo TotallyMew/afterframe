@@ -1,4 +1,5 @@
-import { Loading } from './components';
+import { ActionLink, Loading } from './components';
+import { webHref } from './catalog';
 import { PageHeading, RouteTabs } from './Catalogue';
 import type { LibraryControls } from './library';
 import { LibraryCollection } from './library/LibraryCollection';
@@ -53,7 +54,10 @@ export function LibraryPage({ path, query, controls }: Readonly<{ path: string; 
 
   return (
     <div className="af-wrap af-directory">
-      <div className="af-section-head"><PageHeading title={isNotifications ? 'Notifications' : 'Library'} />{!isNotifications && <MalImport controls={controls} />}</div>
+      <div className="af-section-head">
+        <PageHeading title={isNotifications ? 'Notifications' : 'Library'} />
+        {isNotifications ? <ActionLink href={webHref('watchlist')}>Back to Library</ActionLink> : <MalImport controls={controls} />}
+      </div>
       {!isNotifications && <RouteTabs label="Library sections" active={activeTab} tabs={tabs} />}
       {renderLibrarySection(path, query, controls)}
     </div>

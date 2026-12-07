@@ -185,18 +185,34 @@ function useHomeRecentComics(cached: CachedHome | null) {
   useEffect(() => {
     if (cached && cached.recentComics.length > 0 && comicsAttempt === 0) return;
     const task = new AbortController();
+    const hydrateMal = async (list: Comic[]) => {
+      const ids = list.flatMap(item => (item.malId && !item.mal ? [String(item.malId)] : []));
+      if (!ids.length) return;
+      try {
+        const { ratings } = await request<{ ratings?: Record<string, number> }>(`/api/mal/manga/batch?ids=${ids.join(',')}`, { signal: task.signal });
+        if (!task.signal.aborted && ratings) {
+          setRecentComics(current => current.map(item => (
+            item.malId && ratings[String(item.malId)] ? { ...item, mal: ratings[String(item.malId)] } : item
+          )));
+        }
+      } catch { /* Optional MAL enrichment. */ }
+    };
     request<{ results: Comic[] }>('/api/comics/updates', { signal: task.signal })
       .then(async res => {
         if (task.signal.aborted) return;
         if (Array.isArray(res.results) && res.results.length) {
-          setRecentComics(res.results.slice(0, 10));
+          const list = res.results.slice(0, 10);
+          setRecentComics(list);
           setComicsError('');
+          await hydrateMal(list);
           return;
         }
         const fallback = await request<{ results: Comic[] }>('/api/comics', { signal: task.signal });
         if (!task.signal.aborted && Array.isArray(fallback.results)) {
-          setRecentComics(fallback.results.slice(0, 10));
+          const list = fallback.results.slice(0, 10);
+          setRecentComics(list);
           setComicsError('');
+          await hydrateMal(list);
         }
       })
       .catch(error_ => {

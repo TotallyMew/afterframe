@@ -1,4 +1,4 @@
-import { ModalToastHost } from './Toast';
+import { ModalToastHost, useToast } from './Toast';
 import { Icon, type IconName } from './Icons';
 export { Icon } from './Icons';
 import { InlineMessage } from './Feedback';
@@ -9,6 +9,7 @@ import { Children, memo, useEffect, useLayoutEffect, useRef, useState, type Comp
 import { comicCover, comicDetailsHref, formatDate, imagePath, isUnreleased, libraryItemHref, navigate, normalizeTitles, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
 import { AccountButton } from './Account';
 import { resumeEntries, type LibraryControls } from './library';
+import { isComicNotification, notificationDate, notificationHref, notificationMessage, notificationMutationKey } from './notifications';
 import { useSettings } from './settings-context';
 import { hasUnseenWhatsNew } from './whats-new';
 
@@ -144,14 +145,14 @@ export function RatingProblem({ name, rating }: Readonly<{ name: string; rating:
   </>}</output>;
 }
 
-export function Score({ rating, mal, ratingStatus }: Readonly<{ rating?: CatalogRating; mal?: number; ratingStatus?: Title['ratingStatus'] }>) {
+export function Score({ rating, mal, ratingStatus, malDecimals = 2 }: Readonly<{ rating?: CatalogRating; mal?: number; ratingStatus?: Title['ratingStatus']; malDecimals?: 1 | 2 }>) {
   return <>
     {rating && rating.score > 0 && <span className="af-score" title={rating.votes ? `${rating.votes.toLocaleString()} IMDb votes` : undefined}><span aria-hidden="true">★</span> {rating.score.toFixed(1)} <small>IMDb</small></span>}
     {!rating && ratingStatus && ratingStatus !== 'rated' && <span className="af-meta af-rating-empty"
       title={ratingStatus === 'unrated' ? 'No IMDb score is available from the ratings provider yet.' : 'The IMDb ratings provider could not be reached. Try again later.'}>
       {ratingStatus === 'unrated' ? 'IMDb score unavailable' : 'IMDb unavailable'}
     </span>}
-    {mal != null && mal > 0 && <span className="af-score">{mal.toFixed(2)} <small>MAL</small></span>}
+    {mal != null && mal > 0 && <span className="af-score"><span aria-hidden="true">★</span> {mal.toFixed(malDecimals)} <small>MAL</small></span>}
   </>;
 }
 
@@ -185,7 +186,7 @@ export const MediaCard = memo(function MediaCard({ item, controls, href, context
       <span className="af-card-meta">{context || (unreleased ? releaseLabel : label)}</span>
       {!context && <span className="af-card-ratings">
         {unreleased && <span className="af-card-release">Not yet released</span>}
-        <Score rating={item.rating} mal={item.mal} />
+        <Score rating={item.rating} mal={item.mal} malDecimals={1} />
       </span>}
     </a>
     {onDismiss ? <button type="button" className="af-icon-button af-card-save af-card-dismiss"
@@ -603,41 +604,72 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
 
 function NotificationsBell({ controls }: Readonly<{ controls: LibraryControls }>) {
   const [open, setOpen] = useState(false);
-  const entries = Object.entries(controls.library.notifications).sort(([, a], [, b]) => b.created - a.created);
+  const openSettings = useSettings();
+  const { notify } = useToast();
+  const entries = Object.entries(controls.library.notifications).sort(([, a], [, b]) => {
+    if (a.read !== b.read) return a.read ? 1 : -1;
+    return b.created - a.created;
+  });
   const unread = entries.filter(([, entry]) => !entry.read).length;
 
   let popoverContent: ReactNode;
   if (!controls.account) {
     popoverContent = (
       <div className="af-notif-empty">
-        <p className="af-meta">Sign in to follow new episodes and season premieres.</p>
+        <p className="af-meta">Sign in to follow new episodes, season premieres, and manga chapters.</p>
         <AccountButton className="af-button af-primary">Sign in</AccountButton>
       </div>
     );
   } else if (entries.length === 0) {
-    popoverContent = <p className="af-meta af-notif-empty">All caught up. Release updates for followed series will appear here.</p>;
+    popoverContent = <p className="af-meta af-notif-empty">All caught up. Release updates for followed series and manga will appear here.</p>;
   } else {
     popoverContent = (
       <ul className="af-notif-list">
-        {entries.slice(0, 6).map(([key, entry]) => (
-          <li key={key} className={`af-notif-item ${entry.read ? '' : 'is-unread'}`}>
-            <a href={webHref(`tv/${entry.seriesId}`)} onClick={() => setOpen(false)}>
-              <strong>{entry.title}</strong>
-              <span className="af-meta">{entry.message.replace(/ \(TMDb\)/gi, '')}</span>
-              <time className="af-meta">{formatDate(new Date(entry.created).toISOString())}</time>
-            </a>
-            {!entry.read && (
-              <button
-                type="button"
-                className="af-text-link af-notif-mark"
-                disabled={!controls.ready || controls.isPending(key)}
-                onClick={() => void controls.markNotification(key)}
+        {entries.slice(0, 6).map(([key, entry]) => {
+          const isComic = isComicNotification(entry);
+          const href = notificationHref(entry);
+          const date = notificationDate(entry.created);
+          const itemMutationKey = notificationMutationKey(key);
+          return (
+            <li key={key} className={`af-notif-item ${entry.read ? '' : 'is-unread'}`}>
+              <a
+                href={href}
+                onClick={() => {
+                  if (!entry.read) void controls.markNotification(key);
+                  setOpen(false);
+                }}
               >
-                Mark read
-              </button>
-            )}
-          </li>
-        ))}
+                <strong>
+                  {entry.title}
+                  {isComic && <span className="af-whats-new-tag is-manga af-notif-kind-tag">Manga</span>}
+                </strong>
+                <span className="af-meta">{notificationMessage(entry)}</span>
+                {date && <time className="af-meta" dateTime={date.iso}>{date.label}</time>}
+              </a>
+              <div className="af-notif-item-actions">
+                {entry.source?.startsWith('https://') && (
+                  <a className="af-text-link af-notif-mark" href={entry.source} target="_blank" rel="noopener noreferrer">Source</a>
+                )}
+                {!entry.read && (
+                  <button
+                    type="button"
+                    className="af-text-link af-notif-mark"
+                    aria-label={`Mark notification for ${entry.title} as read`}
+                    disabled={!controls.ready || controls.isPending(itemMutationKey)}
+                    onClick={() => {
+                      void controls.markNotification(key).then(ok => {
+                        if (!ok) notify({ message: 'Could not mark notification as read.', tone: 'error' });
+                      });
+                    }}
+                  >
+                    Mark read
+                  </button>
+                )}
+              </div>
+              <MutationStatus itemKey={itemMutationKey} controls={controls} />
+            </li>
+          );
+        })}
       </ul>
     );
   }
@@ -658,19 +690,36 @@ function NotificationsBell({ controls }: Readonly<{ controls: LibraryControls }>
             <div className="af-popover-head">
               <Popover.Title className="af-popover-title">Notifications</Popover.Title>
               <div className="af-notif-head-actions">
-                {unread > 1 && (
+                {unread > 0 && (
                   <button
                     type="button"
                     className="af-text-link af-popover-done"
                     disabled={!controls.ready || controls.isPending('notifications-read-all')}
-                    onClick={() => void controls.markAllNotificationsRead()}
+                    onClick={() => {
+                      void controls.markAllNotificationsRead().then(ok => {
+                        if (!ok) notify({ message: 'Could not mark all notifications as read.', tone: 'error' });
+                      });
+                    }}
                   >
                     Mark all read
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="af-icon-button af-notif-settings-btn"
+                  aria-label="Notification settings"
+                  title="Notification settings"
+                  onClick={event => {
+                    setOpen(false);
+                    openSettings('general', event.currentTarget, undefined, 'Notifications');
+                  }}
+                >
+                  <Icon name="settings" size="sm" />
+                </button>
                 <a className="af-text-link af-popover-done" href={webHref('notifications')} onClick={() => setOpen(false)}>View all</a>
               </div>
             </div>
+            <MutationStatus itemKey="notifications-read-all" controls={controls} />
             {popoverContent}
           </Popover.Popup>
         </Popover.Positioner>

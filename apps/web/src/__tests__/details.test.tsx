@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { playbackLanguage } from '@afterframe/shared/subtitles';
 import { DetailsPage, EpisodeRatingsHeatmap } from '../Details';
 import { cleanComicSynopsis, ComicDetailsPage } from '../Comics';
+import { ComicCard } from '../ComicCard';
 import { MediaCard } from '../components';
+import { AnimePage } from '../Discovery';
 import type { LibraryControls } from '../library';
 
 describe('Episode ratings navigation', () => {
@@ -96,6 +98,8 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
     clearHistory: async () => true,
     markNotification: async () => true,
     markAllNotificationsRead: async () => true,
+    dismissNotification: async () => true,
+    clearReadNotifications: async () => true,
     createFolder: async () => undefined,
     renameFolder: () => undefined,
     deleteFolder: async () => true,
@@ -145,6 +149,72 @@ describe('Shared discovery cards', () => {
     expect(screen.queryByText('Not yet released')).toBeNull();
     expect(screen.getByText(/8.2/)).toBeTruthy();
     expect(container.querySelector('.af-card-meta')?.textContent).toBe('2020 · Movie');
+  });
+
+  it('keeps anime and manga posters clean with 3-line metadata and MAL rating below', async () => {
+    const controls = makeControls();
+    const futureAiring = Math.floor((Date.now() + 3 * 86_400_000) / 1000);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      results: [
+        {
+          id: 1,
+          title: { english: 'The Apothecary Diaries Season 3' },
+          catalog: 'tv/220542',
+          catalogSeason: 3,
+          format: 'TV',
+          status: 'RELEASING',
+          startDate: { year: 2026 },
+          episodes: 12,
+          mal: 8.64,
+          hasDub: true,
+          subAiring: true,
+          dubAiring: true,
+          nextAiringEpisode: { episode: 11, airingAt: futureAiring },
+        },
+        {
+          id: 2,
+          title: { english: 'Standard Seasonal Anime' },
+          catalog: 'tv/220543',
+          format: 'TV',
+          status: 'FINISHED',
+          startDate: { year: 2026 },
+          episodes: 12,
+          mal: 8.1,
+        },
+      ],
+    }));
+    const { container } = render(<AnimePage query="season=FALL&year=2026" controls={controls} />);
+    await screen.findByText('The Apothecary Diaries Season 3');
+    expect(container.querySelector('.af-poster-badge')).toBeNull();
+    expect(container.querySelector('.af-poster-airing')).toBeNull();
+    const cards = container.querySelectorAll('.af-media-card');
+    expect(cards).toHaveLength(2);
+    const airingMeta = cards[0].querySelector('.af-card-meta')?.textContent ?? '';
+    expect(airingMeta).toMatch(/^Ep 11 · .+ · Sub\/Dub$/);
+    expect(airingMeta.match(/Sub/g)).toHaveLength(1);
+    expect(airingMeta.match(/Dub/g)).toHaveLength(1);
+    expect(cards[0].querySelector('.af-card-ratings')?.textContent).toBe('★ 8.6 MAL');
+    expect(cards[1].querySelector('.af-card-meta')?.textContent).toBe('2026 · TV · 12 ep');
+    expect(cards[1].querySelector('.af-card-ratings')?.textContent).toBe('★ 8.1 MAL');
+
+    cleanup();
+    const comic = {
+      id: 'comic-42',
+      key: 'comic-comic-42',
+      type: 'comic' as const,
+      title: 'Solo Leveling',
+      format: 'manhwa',
+      year: 2018,
+      status: 'completed',
+      latestChapter: '200',
+      latestAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      mal: 8.76,
+    };
+    const { container: comicContainer } = render(<ComicCard item={comic} controls={controls} />);
+    expect(comicContainer.querySelector('.af-poster-badge')).toBeNull();
+    expect(comicContainer.querySelector('.af-poster-airing')).toBeNull();
+    expect(comicContainer.querySelector('.af-card-meta')?.textContent).toBe('Ch. 200 · 2h ago · Manhwa');
+    expect(comicContainer.querySelector('.af-card-ratings')?.textContent).toBe('★ 8.8 MAL');
   });
 });
 

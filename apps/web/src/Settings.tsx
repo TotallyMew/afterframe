@@ -9,7 +9,7 @@ import { post, request, webHref } from './catalog';
 import { Icon, MutationStatus } from './components';
 import type { BooleanPreference, LibraryControls } from './library';
 import { readAutoCacheConfig, writeAutoCacheConfig, type AutoCacheConfig } from './offline-manga';
-import { SettingsContext, type OpenSettings, type SettingsTab } from './settings-context';
+import { SettingsContext, type OpenSettings, type SettingsSection, type SettingsTab } from './settings-context';
 import { AfSelect, ModalPortalContext, SwitchField, type SelectOption } from './UiControls';
 
 function SegmentedTabs<T extends string>({
@@ -73,10 +73,10 @@ type Section = typeof sections[number];
 const settingsTabs = [['general', 'General'], ['integrations', 'Integrations']] as const;
 const languages = ['English', 'French', 'German', 'Italian', 'Japanese', 'Korean', 'Lithuanian', 'Portuguese', 'Spanish'];
 
-function Toggle({ name, label, description, controls }: Readonly<{ name: BooleanPreference; label: string; description?: string; controls: LibraryControls }>) {
+function Toggle({ name, label, description, controls, disabled = false }: Readonly<{ name: BooleanPreference; label: string; description?: string; controls: LibraryControls; disabled?: boolean }>) {
   const value = controls.library.preferences[name] ?? preferenceDefaults[name];
   const key = `preference/${name}`;
-  return <SwitchField label={label} description={description} checked={value} disabled={!controls.ready || controls.isPending(key)}
+  return <SwitchField label={label} description={description} checked={value} disabled={disabled || !controls.ready || controls.isPending(key)}
     onChange={checked => void controls.setPreference(name, checked, label)}>
     <MutationStatus itemKey={key} controls={controls} />
   </SwitchField>;
@@ -189,8 +189,12 @@ function Credits() {
   </div>;
 }
 
-function GeneralSettings({ controls, onSectionChange }: Readonly<{ controls: LibraryControls; onSectionChange?: () => void }>) {
-  const [section, setSection] = useState<Section>('Playback');
+function GeneralSettings({
+  controls,
+  initialSection = 'Playback',
+  onSectionChange,
+}: Readonly<{ controls: LibraryControls; initialSection?: SettingsSection; onSectionChange?: () => void }>) {
+  const [section, setSection] = useState<Section>(initialSection);
   const heading = useRef<HTMLHeadingElement>(null);
   return <>
     <SegmentedTabs
@@ -228,14 +232,14 @@ function GeneralSettings({ controls, onSectionChange }: Readonly<{ controls: Lib
       {section === 'Notifications' && <>
         {!controls.account && (
           <div className="af-settings-signin-note">
-            <p className="af-meta">Sign in to receive release notifications for newly aired episodes and season premieres.</p>
+            <p className="af-meta">Sign in to receive release notifications for newly aired episodes, season premieres, and manga chapters.</p>
             <AccountButton className="af-button af-secondary">Sign in</AccountButton>
           </div>
         )}
-        <Toggle controls={controls} name="notifyEpisodes" label="New episodes" />
-        <Toggle controls={controls} name="notifySeasonStarts" label="Season premieres" />
-        <Toggle controls={controls} name="notifySeasonSchedules" label="Verified season announcements" />
-        <Toggle controls={controls} name="notifyMangaChapters" label="New manga chapters" description="Alerts when followed manga release new chapters in your preferred language." />
+        <Toggle controls={controls} disabled={!controls.account} name="notifyEpisodes" label="New episodes" />
+        <Toggle controls={controls} disabled={!controls.account} name="notifySeasonStarts" label="Season premieres" />
+        <Toggle controls={controls} disabled={!controls.account} name="notifySeasonSchedules" label="Verified season announcements" />
+        <Toggle controls={controls} disabled={!controls.account} name="notifyMangaChapters" label="New manga chapters" description="Alerts when followed manga release new chapters in your preferred language." />
       </>}
     </section>
     <Credits />
@@ -334,6 +338,7 @@ function Integrations({ expandCatalog, afterCatalogSaved }: Readonly<{ expandCat
 export function SettingsProvider({ controls, children }: Readonly<{ controls: LibraryControls; children: ReactNode }>) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<SettingsTab>('general');
+  const [initialSection, setInitialSection] = useState<SettingsSection>('Playback');
   const [opening, setOpening] = useState(0);
   const invoker = useRef<HTMLElement | null>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -342,11 +347,12 @@ export function SettingsProvider({ controls, children }: Readonly<{ controls: Li
   const entry = useRef<SettingsTab>('general');
   const afterCatalogSaved = useRef<(() => void) | undefined>(undefined);
   const resetScroll = () => { contentRef.current?.scrollTo({ top: 0 }); };
-  const openSettings: OpenSettings = useCallback((next, source, onSaved) => {
+  const openSettings: OpenSettings = useCallback((next, source, onSaved, section = 'Playback') => {
     invoker.current = source;
     entry.current = next;
     afterCatalogSaved.current = onSaved;
     setTab(next);
+    setInitialSection(section);
     setOpening(value => value + 1);
     setOpen(true);
   }, []);
@@ -366,7 +372,7 @@ export function SettingsProvider({ controls, children }: Readonly<{ controls: Li
             </div>
             <div ref={contentRef} className="af-settings-content" key={opening}>
               <div key={tab} className="af-settings-panel-enter">
-                {tab === 'general' ? <GeneralSettings controls={controls} onSectionChange={resetScroll} />
+                {tab === 'general' ? <GeneralSettings controls={controls} initialSection={initialSection} onSectionChange={resetScroll} />
                   : <Integrations expandCatalog={entry.current === 'integrations'} afterCatalogSaved={afterCatalogSaved.current} />}
               </div>
             </div>

@@ -1,5 +1,6 @@
 import { ModalToastHost } from './Toast';
 import { IconFrame } from './IconFrame';
+import { Icon, type IconName } from './Icons';
 import { Dialog } from '@base-ui/react/dialog';
 import { Popover } from '@base-ui/react/popover';
 import { Select } from '@base-ui/react/select';
@@ -164,12 +165,16 @@ export function AfSelect({
 export function FilterPopover({
   label = 'More filters',
   activeCount = 0,
+  size = 'default',
+  icon,
   open,
   onOpenChange,
   children,
 }: Readonly<{
   label?: string;
   activeCount?: number;
+  size?: 'default' | 'compact';
+  icon?: IconName;
   open?: boolean;
   onOpenChange?: (next: boolean) => void;
   children: ReactNode;
@@ -179,10 +184,12 @@ export function FilterPopover({
   return (
     <span className="af-more-filters-wrap" ref={hostRef}>
       <Popover.Root open={open} onOpenChange={onOpenChange}>
-        <Popover.Trigger className={`af-button af-secondary af-more-filters-trigger ${activeCount > 0 ? 'has-active' : ''}`}>
-          <IconFrame size="sm">
-            <path d="M4 6h16M7 12h10M10 18h4" />
-          </IconFrame>
+        <Popover.Trigger className={`af-button af-secondary af-more-filters-trigger ${size === 'compact' ? 'af-control-compact' : ''} ${activeCount > 0 ? 'has-active' : ''}`.trim()}>
+          {icon ? <Icon name={icon} size="sm" /> : (
+            <IconFrame size="sm">
+              <path d="M4 6h16M7 12h10M10 18h4" />
+            </IconFrame>
+          )}
           <span>{label}</span>
           {activeCount > 0 && <span className="af-filter-badge">{activeCount}<span className="sr-only"> active</span></span>}
           <IconFrame size="xs" className="af-filter-chevron">

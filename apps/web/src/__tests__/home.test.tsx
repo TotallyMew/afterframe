@@ -32,6 +32,8 @@ function makeControls(): LibraryControls {
     clearHistory: async () => true,
     markNotification: async () => true,
     markAllNotificationsRead: async () => true,
+    dismissNotification: async () => true,
+    clearReadNotifications: async () => true,
     createFolder: async () => undefined,
     renameFolder: () => undefined,
     deleteFolder: async () => true,

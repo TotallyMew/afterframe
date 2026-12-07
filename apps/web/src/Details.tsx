@@ -733,7 +733,7 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
         {seasonFacts && <p className="af-meta af-tabular">{seasonFacts}</p>}
       </div>
       <div className="af-episode-tools">
-        <FilterPopover label="Options">
+        <FilterPopover label="Options" size="compact" icon="settings">
           <div className="af-episode-options">
             <SwitchField label="Blur spoilers for this series" checked={blurSpoilers} onChange={setSeriesSpoilers} />
             {spoilerOverride !== null && <button className="af-text-link" type="button" onClick={() => setSeriesSpoilers(null)}>Use global spoiler setting</button>}
@@ -943,18 +943,18 @@ function DetailsHeroSection({
                   {resumePct > 0 && <span className="af-hero-play-bar" style={{ width: `${resumePct}%` }} aria-hidden="true" />}
                 </a>
               )}
-              <SaveButton size="compact" item={item} controls={controls} />
+              <SaveButton item={item} controls={controls} />
               {trailer && <button type="button" className="af-text-link af-trailer-btn" onClick={onOpenTrailer}>
                 <Icon name="trailer" /><span>Trailer</span>
               </button>}
-              {saved && <AfSelect size="compact"
+              {saved && <AfSelect
                 ariaLabel="Watch status"
                 value={effectiveWatchStatus(saved, controls.library)}
                 disabled={!controls.ready || controls.isPending(item.key)}
                 options={watchStatusOptions}
                 onChange={value => void controls.setStatus(item, value as WatchStatus, details)}
               />}
-              {type === 'movie' && !saved && <button type="button" className="af-button af-secondary af-control-compact" disabled={!controls.ready || controls.isPending(item.key)}
+              {type === 'movie' && !saved && <button type="button" className="af-button af-secondary" disabled={!controls.ready || controls.isPending(item.key)}
                 aria-pressed={marked} onClick={() => void controls.toggleWatched(item)}>{marked ? <><Icon name="check" />Completed</> : 'Mark completed'}</button>}
             </div>
 

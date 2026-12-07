@@ -27,6 +27,7 @@ const glyphs = {
   shuffle: <><path d="M16 4h4v4M4 19 20 4M20 16v4h-4M14.5 14.5 20 20M4 5l5.5 5.5" /></>,
   user: <><circle cx="12" cy="8.5" r="4" /><path d="M4.5 20a7.5 7.5 0 0 1 15 0" /></>,
   building: <><path d="M4 20h16M6 20V5.5A1.5 1.5 0 0 1 7.5 4h9A1.5 1.5 0 0 1 18 5.5V20" /><path d="M9.5 8h1M13.5 8h1M9.5 12h1M13.5 12h1M10.5 20v-4h3v4" /></>,
+  download: <path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" />,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof glyphs;

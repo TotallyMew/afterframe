@@ -23,6 +23,9 @@ const maxQueuedHashes = 16;
 const maxSessionsPerAccount = 20;
 const maxLibraryRowsPerAccount = 25_000;
 const maxFollowedSeriesPerAccount = 150;
+const maxNotificationsPerAccount = 200;
+const readNotificationRetentionMs = 90 * 24 * 60 * 60 * 1000;
+const followStatusPriority = { watching: 0, completed: 1, hold: 2, planned: 3 };
 let activeHashes = 0;
 const hashQueue = [];
 const attempts = new Map();
@@ -80,17 +83,21 @@ const sessionAccount = db.prepare('SELECT accounts.id, accounts.username FROM se
 const listLibrary = db.prepare('SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY rowid',
   'SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY sequence');
 const listVersions = db.prepare('SELECT kind, key, updated FROM playback_versions WHERE account_id = ?');
-const countLibraryRows = db.prepare('SELECT COUNT(*) AS total FROM library WHERE account_id = ?');
+const countLibraryRows = db.prepare("SELECT COUNT(*) AS total FROM library WHERE account_id = ? AND kind <> 'notifications'");
 const setEntry = db.prepare('INSERT INTO library (account_id, kind, key, value) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, kind, key) DO UPDATE SET value = excluded.value');
 const removeEntry = db.prepare('DELETE FROM library WHERE account_id = ? AND kind = ? AND key = ?');
 const getEntry = db.prepare('SELECT value FROM library WHERE account_id = ? AND kind = ? AND key = ?');
 const clearKindEntries = db.prepare('DELETE FROM library WHERE account_id = ? AND kind = ?');
 const clearKindVersions = db.prepare('DELETE FROM playback_versions WHERE account_id = ? AND kind = ?');
+const listAccountNotifications = db.prepare("SELECT key, value FROM library WHERE account_id = ? AND kind = 'notifications'");
 const markAllNotificationsRead = db.prepare(
   `UPDATE library SET value = json_set(value, '$.read', json('true'))
    WHERE account_id = ? AND kind = 'notifications' AND json_extract(value, '$.read') IS NOT 1`,
   `UPDATE library SET value = (value::jsonb || '{"read":true}'::jsonb)::text
    WHERE account_id = ? AND kind = 'notifications' AND COALESCE((value::jsonb->>'read')::boolean, false) = false`);
+const clearReadNotifications = db.prepare(
+  `DELETE FROM library WHERE account_id = ? AND kind = 'notifications' AND json_extract(value, '$.read') = 1`,
+  `DELETE FROM library WHERE account_id = ? AND kind = 'notifications' AND COALESCE((value::jsonb->>'read')::boolean, false) = true`);
 const getVersion = db.prepare('SELECT updated FROM playback_versions WHERE account_id = ? AND kind = ? AND key = ?');
 const versionSql = 'INSERT INTO playback_versions VALUES (?, ?, ?, ?) ON CONFLICT(account_id,kind,key) DO UPDATE SET updated = ';
 const setVersion = db.prepare(versionSql + 'max(playback_versions.updated, excluded.updated)',
@@ -129,8 +136,15 @@ const setEpisodeVersions = db.prepare(
    ON CONFLICT (account_id, kind, key) DO UPDATE SET updated = greatest(playback_versions.updated, excluded.updated)`);
 const followedSeries = db.prepare(`SELECT account_id, value FROM library WHERE kind = 'saved' AND json_extract(value, '$.type') = 'tv'`,
   `SELECT account_id, value FROM library WHERE kind = 'saved' AND value::jsonb->>'type' = 'tv'`);
-const followedComics = db.prepare(`SELECT account_id, value FROM library WHERE kind = 'saved' AND json_extract(value, '$.type') = 'comic'`,
-  `SELECT account_id, value FROM library WHERE kind = 'saved' AND value::jsonb->>'type' = 'comic'`);
+const followedComics = db.prepare(
+  `SELECT s.account_id, s.value, r.value AS reading_value
+   FROM library s
+   LEFT JOIN library r ON r.account_id = s.account_id AND r.kind = 'reading' AND r.key = s.key
+   WHERE s.kind = 'saved' AND json_extract(s.value, '$.type') = 'comic'`,
+  `SELECT s.account_id, s.value, r.value AS reading_value
+   FROM library s
+   LEFT JOIN library r ON r.account_id = s.account_id AND r.kind = 'reading' AND r.key = s.key
+   WHERE s.kind = 'saved' AND s.value::jsonb->>'type' = 'comic'`);
 const getReleaseSnapshot = db.prepare('SELECT value FROM release_snapshots WHERE series_id = ?');
 const setReleaseSnapshot = db.prepare('INSERT INTO release_snapshots VALUES (?, ?) ON CONFLICT(series_id) DO UPDATE SET value = excluded.value');
 const addNotification = db.prepare(`INSERT INTO library (account_id, kind, key, value)
@@ -171,32 +185,106 @@ export async function readLibrary(id) {
   return result;
 }
 
+function sortFollowCandidates(entries) {
+  return entries.sort((a, b) => {
+    const aPri = followStatusPriority[a.status] ?? 9;
+    const bPri = followStatusPriority[b.status] ?? 9;
+    if (aPri !== bPri) return aPri - bPri;
+    return b.recency - a.recency || String(a.item.key).localeCompare(String(b.item.key));
+  });
+}
+
+async function pruneAccountNotifications(accountId, now = Date.now()) {
+  const rows = await listAccountNotifications.all(accountId);
+  if (!rows.length) return;
+  const parsed = rows.map(row => {
+    const value = JSON.parse(row.value);
+    return { key: row.key, read: Boolean(value?.read), created: Number(value?.created) || 0 };
+  });
+  const expiredCutoff = now - readNotificationRetentionMs;
+  const toDelete = new Set();
+  for (const item of parsed) {
+    if (item.read && item.created > 0 && item.created < expiredCutoff) toDelete.add(item.key);
+  }
+  const remaining = parsed.filter(item => !toDelete.has(item.key));
+  if (remaining.length > maxNotificationsPerAccount) {
+    remaining.sort((a, b) => {
+      if (a.read !== b.read) return a.read ? -1 : 1;
+      return a.created - b.created;
+    });
+    for (const item of remaining.slice(0, remaining.length - maxNotificationsPerAccount)) {
+      toDelete.add(item.key);
+    }
+  }
+  for (const key of toDelete) {
+    await removeEntry.run(accountId, 'notifications', key);
+  }
+}
+
 export async function releaseTargets() {
-  const targets = new Map();
   const perAccount = new Map();
   for (const row of await followedSeries.all()) {
-    const count = perAccount.get(row.account_id) || 0;
-    if (count >= maxFollowedSeriesPerAccount) continue;
     const item = JSON.parse(row.value);
-    if (!Number.isSafeInteger(item.id) || item.id <= 0 || watchStatus(item) === 'dropped') continue;
-    perAccount.set(row.account_id, count + 1);
-    if (!targets.has(item.id)) targets.set(item.id, []);
-    targets.get(item.id).push({ accountId: row.account_id, title: item.title, watchKey: item.key });
+    const status = watchStatus(item);
+    if (!Number.isSafeInteger(item.id) || item.id <= 0 || status === 'dropped') continue;
+    const list = perAccount.get(row.account_id) || [];
+    list.push({ item, status, recency: Number(item.updated ?? item.added ?? 0) });
+    perAccount.set(row.account_id, list);
+  }
+  const targets = new Map();
+  for (const [accountId, candidates] of perAccount) {
+    for (const { item } of sortFollowCandidates(candidates).slice(0, maxFollowedSeriesPerAccount)) {
+      if (!targets.has(item.id)) targets.set(item.id, []);
+      targets.get(item.id).push({ accountId, title: item.title, watchKey: item.key });
+    }
   }
   return targets;
 }
 
-async function storeAccountReleaseEvents(seriesId, follower, events, index = 0) {
-  if (index >= events.length) return;
-  const { key, message, preference, source } = events[index];
-  const pref = await getEntry.get(follower.accountId, 'preferences', preference);
-  if (pref?.value !== 'false') {
-    const payload = JSON.stringify({
-      seriesId, title: follower.title, message, source, created: Date.now(), read: false,
-    });
-    await addNotification.run(follower.accountId, key, payload);
+async function isEpisodeAlreadyWatched(accountId, watchKey, season, episode) {
+  if (!Number.isSafeInteger(season) || season < 1 || !Number.isSafeInteger(episode) || episode < 1) return false;
+  const suffix = `s${season}e${episode}`;
+  for (const key of [`${watchKey}/cinesrc-${suffix}`, `${watchKey}/${suffix}`]) {
+    if (await getEntry.get(accountId, 'watched', key)) return true;
   }
-  return storeAccountReleaseEvents(seriesId, follower, events, index + 1);
+  return false;
+}
+
+function tvNotificationCategory(preference) {
+  if (preference === 'notifySeasonSchedules') return 'announcement';
+  if (preference === 'notifySeasonStarts') return 'premiere';
+  return 'episode';
+}
+
+async function storeAccountReleaseEvents(seriesId, follower, events, index = 0, addedAny = false) {
+  if (index >= events.length) {
+    if (addedAny) await pruneAccountNotifications(follower.accountId);
+    return;
+  }
+  const { key, message, preference, source, season, episode } = events[index];
+  const pref = await getEntry.get(follower.accountId, 'preferences', preference);
+  let added = false;
+  if (pref?.value !== 'false') {
+    const watchKey = follower.watchKey ?? `tv-${seriesId}`;
+    const alreadyWatched = preference === 'notifyEpisodes' && await isEpisodeAlreadyWatched(follower.accountId, watchKey, season, episode);
+    if (!alreadyWatched) {
+      const payload = JSON.stringify({
+        kind: 'tv',
+        category: tvNotificationCategory(preference),
+        seriesId,
+        ...(Number.isSafeInteger(season) && season > 0 ? { season } : {}),
+        ...(Number.isSafeInteger(episode) && episode > 0 ? { episode } : {}),
+        title: follower.title,
+        message,
+        ...(source ? { source } : {}),
+        created: Date.now(),
+        read: false,
+      });
+      const result = await addNotification.run(follower.accountId, key, payload);
+      added = Boolean(result?.changes);
+    }
+  }
+  return storeAccountReleaseEvents(seriesId, follower, events, index + 1, addedAny || added);
 }
 
 async function reopenFollowedSeries(follower, saved, lastEpisode) {
@@ -242,19 +330,24 @@ export function storeReleaseEvents(seriesId, followers, makeEvents, lastEpisode 
 }
 
 export async function comicReleaseTargets() {
-  const targets = new Map();
   const perAccount = new Map();
   for (const row of await followedComics.all()) {
-    const count = perAccount.get(row.account_id) || 0;
-    if (count >= maxFollowedSeriesPerAccount) continue;
     const item = JSON.parse(row.value);
-    if (typeof item?.id !== 'string' || !item.id || watchStatus(item) === 'dropped') continue;
-    perAccount.set(row.account_id, count + 1);
-    const readingRow = await getEntry.get(row.account_id, 'reading', item.key);
-    const language = JSON.parse(readingRow?.value || 'null')?.language || 'en';
-    const targetKey = `${item.id}:${language}`;
-    if (!targets.has(targetKey)) targets.set(targetKey, { comicId: item.id, language, followers: [] });
-    targets.get(targetKey).followers.push({ accountId: row.account_id, title: item.title, watchKey: item.key });
+    const status = watchStatus(item);
+    if (typeof item?.id !== 'string' || !item.id || status === 'dropped') continue;
+    const reading = row.reading_value ? JSON.parse(row.reading_value) : null;
+    const language = reading?.language || 'en';
+    const list = perAccount.get(row.account_id) || [];
+    list.push({ item, status, language, recency: Number(reading?.updated ?? item.updated ?? item.added ?? 0) });
+    perAccount.set(row.account_id, list);
+  }
+  const targets = new Map();
+  for (const [accountId, candidates] of perAccount) {
+    for (const { item, language } of sortFollowCandidates(candidates).slice(0, maxFollowedSeriesPerAccount)) {
+      const targetKey = `${item.id}:${language}`;
+      if (!targets.has(targetKey)) targets.set(targetKey, { comicId: item.id, language, followers: [] });
+      targets.get(targetKey).followers.push({ accountId, title: item.title, watchKey: item.key });
+    }
   }
   return targets;
 }
@@ -262,6 +355,12 @@ export async function comicReleaseTargets() {
 function comicSnapshotKey(comicId, language) {
   const hex = createHash('sha256').update(`comic:${comicId}:${language}`).digest('hex').slice(0, 12);
   return -Math.max(1, Number.parseInt(hex, 16));
+}
+
+function isComicChapterAlreadyRead(reading, ev) {
+  if (!reading) return false;
+  if (ev.chapterId && reading.chapter === ev.chapterId) return true;
+  return Number.isFinite(ev.chapterNumber) && Number.isFinite(reading.chapterNumber) && reading.chapterNumber >= ev.chapterNumber;
 }
 
 export function storeComicReleaseEvents(comicId, language, followers, makeEvents) {
@@ -278,18 +377,26 @@ export function storeComicReleaseEvents(comicId, language, followers, makeEvents
         if (!followed || watchStatus(JSON.parse(followed.value)) === 'dropped') continue;
         const pref = await getEntry.get(follower.accountId, 'preferences', 'notifyMangaChapters');
         if (pref?.value === 'false') continue;
+        const readingRow = await getEntry.get(follower.accountId, 'reading', follower.watchKey);
+        const reading = readingRow ? JSON.parse(readingRow.value) : null;
+        let addedAny = false;
         for (const ev of events) {
+          if (isComicChapterAlreadyRead(reading, ev)) continue;
           const payload = JSON.stringify({
             kind: 'comic',
             comicId,
             seriesId: 0,
+            ...(ev.chapterId ? { chapterId: ev.chapterId } : {}),
+            ...(Number.isFinite(ev.chapterNumber) ? { chapterNumber: ev.chapterNumber } : {}),
             title: follower.title,
             message: ev.message,
             created: Date.now(),
             read: false,
           });
-          await addNotification.run(follower.accountId, ev.key, payload);
+          const result = await addNotification.run(follower.accountId, ev.key, payload);
+          if (result?.changes) addedAny = true;
         }
+        if (addedAny) await pruneAccountNotifications(follower.accountId);
       }
     }
     if (snapshot) await setReleaseSnapshot.run(snapId, JSON.stringify(snapshot));
@@ -763,6 +870,17 @@ async function handleNotificationsReadAll(account, body) {
   await db.transaction(async () => {
     await db.lockAccount(account.id);
     await markAllNotificationsRead.run(account.id);
+    await pruneAccountNotifications(account.id);
+  });
+  return { code: 200, body: { ok: true } };
+}
+
+async function handleNotificationsClearRead(account, body) {
+  if (!account) return status(401, 'Sign in first.');
+  if (body?.accountId != null && account.id !== body.accountId) return status(409, 'The signed-in account changed.');
+  await db.transaction(async () => {
+    await db.lockAccount(account.id);
+    await clearReadNotifications.run(account.id);
   });
   return { code: 200, body: { ok: true } };
 }
@@ -782,8 +900,22 @@ async function handleNotificationRead(account, body) {
   if (!account) return status(401, 'Sign in first.');
   if (body?.accountId != null && account.id !== body.accountId) return status(409, 'The signed-in account changed.');
   if (typeof body?.key !== 'string' || !/^[\w-]{1,100}$/.test(body.key)) return status(400, 'Invalid notification.');
-  const entry = await getEntry.get(account.id, 'notifications', body.key);
-  if (entry) await setEntry.run(account.id, 'notifications', body.key, JSON.stringify({ ...JSON.parse(entry.value), read: true }));
+  await db.transaction(async () => {
+    await db.lockAccount(account.id);
+    const entry = await getEntry.get(account.id, 'notifications', body.key);
+    if (entry) await setEntry.run(account.id, 'notifications', body.key, JSON.stringify({ ...JSON.parse(entry.value), read: true }));
+  });
+  return { code: 200, body: { ok: true } };
+}
+
+async function handleNotificationDismiss(account, body) {
+  if (!account) return status(401, 'Sign in first.');
+  if (body?.accountId != null && account.id !== body.accountId) return status(409, 'The signed-in account changed.');
+  if (typeof body?.key !== 'string' || !/^[\w-]{1,100}$/.test(body.key)) return status(400, 'Invalid notification.');
+  await db.transaction(async () => {
+    await db.lockAccount(account.id);
+    await removeEntry.run(account.id, 'notifications', body.key);
+  });
   return { code: 200, body: { ok: true } };
 }
 
@@ -1121,8 +1253,10 @@ const POST_ACCOUNT_HANDLERS = {
   '/api/account/recovery-code': (request, _response, account, body) => handleRecoveryCode(request, account, body),
   '/api/account/revoke-other': (request, _response, account) => handleRevokeOther(request, account),
   '/api/account/notifications-read-all': (_request, _response, account, body) => handleNotificationsReadAll(account, body),
+  '/api/account/notifications-clear-read': (_request, _response, account, body) => handleNotificationsClearRead(account, body),
   '/api/account/clear-history': (_request, _response, account, body) => handleClearHistory(account, body),
   '/api/account/notifications-read': (_request, _response, account, body) => handleNotificationRead(account, body),
+  '/api/account/notifications-dismiss': (_request, _response, account, body) => handleNotificationDismiss(account, body),
   '/api/account/library': (_request, _response, account, body) => handleLibraryUpdate(account, body),
   '/api/account/import': (_request, _response, account, body) => handleLibraryImport(account, body),
   '/api/account/import-mal': (_request, _response, account, body) => handleLibraryImport(account, { ...body,

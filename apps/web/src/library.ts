@@ -134,7 +134,21 @@ export type History = {
   coverage: number;
   completed: boolean;
 };
-type Notification = { kind?: 'tv' | 'comic'; seriesId: number; comicId?: string; title: string; message: string; source?: string; read: boolean; created: number };
+export type Notification = {
+  kind?: 'tv' | 'comic';
+  category?: 'episode' | 'premiere' | 'announcement';
+  seriesId: number;
+  season?: number;
+  episode?: number;
+  comicId?: string;
+  chapterId?: string;
+  chapterNumber?: number;
+  title: string;
+  message: string;
+  source?: string;
+  read: boolean;
+  created: number;
+};
 export type Library = {
   saved: Record<string, SavedTitle>;
   watched: Record<string, WatchedEntry>;
@@ -568,7 +582,7 @@ function replaceEntry<T>(records: Record<string, T>, key: string, value: T | nul
   return next;
 }
 
-type MutationKind = 'saved' | 'watched' | 'ratings' | 'preferences' | 'reading' | 'progress' | 'history' | 'folders' | 'notes' | 'rewatches' | 'smartFolders' | 'complete-series' | 'notification';
+type MutationKind = 'saved' | 'watched' | 'ratings' | 'preferences' | 'reading' | 'progress' | 'history' | 'folders' | 'notes' | 'rewatches' | 'smartFolders' | 'complete-series' | 'notification' | 'notifications-read-all' | 'notification-dismiss' | 'notifications-clear-read';
 type DeferredEdit = {
   accountId: number;
   key: string;
@@ -597,7 +611,7 @@ function readDeferred(): DeferredEdit[] {
     if (!Array.isArray(entries)) return [];
     return entries.filter(entry => Number.isSafeInteger(entry?.accountId) && typeof entry.key === 'string' &&
       typeof entry.label === 'string' && Number.isSafeInteger(entry.at) && entry.at > Date.now() - 15 * 60_000 &&
-      ['saved', 'watched', 'ratings', 'preferences', 'reading', 'folders', 'complete-series', 'notification'].includes(entry.kind));
+      ['saved', 'watched', 'ratings', 'preferences', 'reading', 'folders', 'complete-series', 'notification', 'notifications-read-all', 'notification-dismiss', 'notifications-clear-read'].includes(entry.kind));
   } catch { return []; }
 }
 
@@ -617,6 +631,9 @@ function deferredPost(edit: DeferredEdit) {
     return post<MutationResponse>('/api/account/complete-series', { accountId, ...data });
   }
   if (kind === 'notification') return post<MutationResponse>('/api/account/notifications-read', { accountId, key });
+  if (kind === 'notifications-read-all') return post<MutationResponse>('/api/account/notifications-read-all', { accountId });
+  if (kind === 'notification-dismiss') return post<MutationResponse>('/api/account/notifications-dismiss', { accountId, key });
+  if (kind === 'notifications-clear-read') return post<MutationResponse>('/api/account/notifications-clear-read', { accountId });
   return post<MutationResponse>('/api/account/library', { accountId, kind, key, value, at, expectedAt });
 }
 
@@ -874,6 +891,13 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       if (!document.hidden) void refresh();
     };
     const storage = (event: StorageEvent) => {
+      if (event.key === 'afterframe.account-sync' && event.newValue && identity.current !== null) {
+        try {
+          const parsed = JSON.parse(event.newValue) as { accountId?: number };
+          if (parsed?.accountId === identity.current) void refresh();
+        } catch { /* Ignore malformed cross-tab signal. */ }
+        return;
+      }
       if (event.key === null || event.key.startsWith('afterframe.')) {
         if (identity.current === null && expiredIdentity.current === null) {
           setSession(current => ({ ...current, library: guestLibrary() }));
@@ -1188,14 +1212,35 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     });
   }
 
+  function broadcastAccountSync(accountId: number) {
+    try {
+      localStorage.setItem('afterframe.account-sync', JSON.stringify({ accountId, at: Date.now() }));
+    } catch { /* Cross-tab broadcast optional. */ }
+  }
+
   function markAllNotificationsRead() {
-    return change('notifications-read-all', async account => {
+    return change('notifications-read-all', async (account, send) => {
       if (!account) throw new Error('Sign in to update your notifications.');
-      await post('/api/account/notifications-read-all', { accountId: account.id });
+      await send({ accountId: account.id, kind: 'notifications-read-all', key: 'all', value: true, label: 'Mark all notifications as read', at: Date.now() });
+      broadcastAccountSync(account.id);
       return library => ({
         ...library,
         notifications: Object.fromEntries(
           Object.entries(library.notifications).map(([key, entry]) => [key, { ...entry, read: true }]),
+        ),
+      });
+    });
+  }
+
+  function clearReadNotifications() {
+    return change('notifications-clear-read', async (account, send) => {
+      if (!account) throw new Error('Sign in to update your notifications.');
+      await send({ accountId: account.id, kind: 'notifications-clear-read', key: 'read', value: null, label: 'Clear read notifications', at: Date.now() });
+      broadcastAccountSync(account.id);
+      return library => ({
+        ...library,
+        notifications: Object.fromEntries(
+          Object.entries(library.notifications).filter(([, entry]) => !entry.read),
         ),
       });
     });
@@ -1561,13 +1606,26 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   }
 
   function markNotification(key: string) {
-    return change(key, async (account, send) => {
+    return change(`notification/${key}`, async (account, send) => {
       if (!account) throw new Error('Sign in to update your notifications.');
-      await send({ accountId: account.id, kind: 'notification', key, value: true, label: `Mark notification for ${sessionRef.current.library.notifications[key]?.title ?? 'a series'} as read`, at: Date.now() });
+      await send({ accountId: account.id, kind: 'notification', key, value: true, label: `Mark notification for ${sessionRef.current.library.notifications[key]?.title ?? 'a title'} as read`, at: Date.now() });
+      broadcastAccountSync(account.id);
       return library => {
         const item = library.notifications[key];
         return item ? { ...library, notifications: { ...library.notifications, [key]: { ...item, read: true } } } : library;
       };
+    });
+  }
+
+  function dismissNotification(key: string) {
+    return change(`notification/${key}`, async (account, send) => {
+      if (!account) throw new Error('Sign in to update your notifications.');
+      await send({ accountId: account.id, kind: 'notification-dismiss', key, value: null, label: `Dismiss notification for ${sessionRef.current.library.notifications[key]?.title ?? 'a title'}`, at: Date.now() });
+      broadcastAccountSync(account.id);
+      return library => ({
+        ...library,
+        notifications: replaceEntry(library.notifications, key, null),
+      });
     });
   }
 
@@ -1663,7 +1721,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   return {
     ...session, ready, state, isPending, completing, problems, error, refresh, toggleSaved, toggleWatched, markEpisodesWatched, rate, rateEpisode, setStatus, setComicStatus, setPreference,
     recordReading, removeReading, recordProgress, recordHistory, removeHistory, clearHistory,
-    markNotification, markAllNotificationsRead,
+    markNotification, markAllNotificationsRead, dismissNotification, clearReadNotifications,
     createFolder, renameFolder, deleteFolder, toggleFolderItem, toggleFolderRanked, reorderFolderItems,
     saveNote, startRewatch, toggleRewatchEpisode, finishRewatch, saveSmartFolder,
     importLibrary,

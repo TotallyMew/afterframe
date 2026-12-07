@@ -12,7 +12,7 @@ import { monitorReleases } from './catalog/releases.mjs';
 import { animeFillerGuide } from './catalog/filler.mjs';
 import { resolveMalImportEntries, validMalEntry } from './catalog/mal-import.mjs';
 import { catalogAnimeRating, malRating } from './catalog/mal.mjs';
-import { comicCoverResponse, comicPageResponse, comicsApi } from './comics/comics.mjs';
+import { comicCoverResponse, comicPageResponse, comicsApi, latestComicChapter } from './comics/comics.mjs';
 import { animeStreamSource, emnexEpisode, emnexServers, enrichAnimeDetails, hasEmnexKey } from './catalog/anime.mjs';
 import { cacheMetadata, cachedFacts, closeMetadataPool, imdbRating, refreshMetadataPeriodically, setOmdbKey, validateOmdbKey } from './catalog/metadata.mjs';
 import { imdbDataset } from './catalog/imdb-dataset.mjs';
@@ -759,12 +759,7 @@ export async function startApiServer() {
     },
     hasTmdbCredential,
     (id, season) => titleMetadata('tv', id, season),
-    async (comicId, language) => {
-      const res = await comicsApi(`/api/comics/${comicId}/chapters`, new URLSearchParams({ lang: language, scope: 'native' }));
-      const list = Array.isArray(res?.body?.results) ? res.body.results : [];
-      const latest = list.at(-1);
-      return latest ? { id: latest.id, label: latest.label || 'New chapter', at: latest.publishedAt || '' } : null;
-    },
+    (comicId, language) => latestComicChapter(comicId, language),
   );
   server.listen(port, process.env.AFTERFRAME_HOST || '127.0.0.1', () => console.log(`Afterframe API is listening on port ${port}`));
 

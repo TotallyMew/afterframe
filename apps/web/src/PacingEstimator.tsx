@@ -2,6 +2,7 @@ import { isAnime } from '@afterframe/shared/discover';
 import { isSpecialEpisodeKey } from '@afterframe/shared/library';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { today, type Comic, type Details, type Title } from './catalog';
+import { FieldError } from './Feedback';
 import type { FillerGuide } from './filler';
 import { AfSelect, type SelectOption } from './UiControls';
 import { readingChapterKey, type Library, type Reading } from './library';
@@ -590,11 +591,11 @@ export function SeriesPacingEstimator({
           <label className="af-custom-pace-label" htmlFor={`${paceId}-custom`}>Episodes per day</label>
           <input id={`${paceId}-custom`} className="af-input af-custom-pace" type="number" name="episodesPerDay"
             min="0.1" max="1000" step="any" inputMode="decimal" value={customPace}
-            aria-invalid={customError || undefined} aria-describedby={`${paceId}-help`}
+            aria-invalid={customError || undefined} aria-describedby={customError ? `${paceId}-error` : `${paceId}-help`}
             onChange={event => selectCustom(event.target.value)} onBlur={() => setCustomError(!customValid)} />
-          <p id={`${paceId}-help`} className={`af-meta ${customError ? 'af-custom-pace-error' : ''}`} role={customError ? 'alert' : undefined}>
-            {customError ? 'Enter a pace from 0.1 to 1,000 episodes per day.' : 'Use 0.5 for one episode every other day.'}
-          </p>
+          {customError
+            ? <FieldError id={`${paceId}-error`}>Enter a pace from 0.1 to 1,000 episodes per day.</FieldError>
+            : <p id={`${paceId}-help`} className="af-meta">Use 0.5 for one episode every other day.</p>}
           {!personalPace && <p className="af-meta">Watch a few episodes to learn your usual pace.</p>}
         </>}
       </fieldset>}

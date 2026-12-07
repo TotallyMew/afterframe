@@ -3,6 +3,7 @@ import { comicCover, playHref, resumeHref, titleHref, webHref, type Comic, type 
 import { readerHref } from './ComicCard';
 import { Artwork, Icon } from './components';
 import { effectiveWatchStatus, progressPercent, resumeEntries, type Library, type LibraryControls, type Progress } from './library';
+import { isAnnouncementNotification, isComicNotification, notificationMessage } from './notifications';
 import { useToast } from './Toast';
 
 export interface UpNextItem {
@@ -16,6 +17,7 @@ export interface UpNextItem {
   actionLabel: string;
   freshRelease: boolean;
   freshLabel?: string;
+  freshNotificationKey?: string;
   percent?: number;
   updated: number;
   dismissProgress?: { mediaKey: string; entry: Progress };
@@ -26,16 +28,26 @@ export function buildUpNextQueue(library: Library): UpNextItem[] {
   const items: UpNextItem[] = [];
   const seen = new Set<string>();
 
-  const unreadBySeries = new Map<number, { message: string; created: number }>();
-  const unreadByComic = new Map<string, { message: string; created: number }>();
-  for (const notif of Object.values(library.notifications)) {
+  const unreadBySeries = new Map<number, { key: string; message: string; created: number; season?: number; episode?: number }>();
+  const unreadByComic = new Map<string, { key: string; message: string; created: number }>();
+  for (const [key, notif] of Object.entries(library.notifications)) {
     if (notif.read) continue;
-    if ((notif.kind === 'comic' || notif.comicId) && notif.comicId) {
+    if (isComicNotification(notif) && notif.comicId) {
       const prev = unreadByComic.get(notif.comicId);
-      if (!prev || notif.created > prev.created) unreadByComic.set(notif.comicId, { message: notif.message, created: notif.created });
-    } else if (notif.seriesId > 0) {
+      if (!prev || notif.created > prev.created) {
+        unreadByComic.set(notif.comicId, { key, message: notificationMessage(notif), created: notif.created });
+      }
+    } else if (notif.seriesId > 0 && !isAnnouncementNotification(notif)) {
       const prev = unreadBySeries.get(notif.seriesId);
-      if (!prev || notif.created > prev.created) unreadBySeries.set(notif.seriesId, { message: notif.message, created: notif.created });
+      if (!prev || notif.created > prev.created) {
+        unreadBySeries.set(notif.seriesId, {
+          key,
+          message: notificationMessage(notif),
+          created: notif.created,
+          season: notif.season,
+          episode: notif.episode,
+        });
+      }
     }
   }
 
@@ -58,6 +70,7 @@ export function buildUpNextQueue(library: Library): UpNextItem[] {
       actionLabel: ep ? `Resume S${ep.season} E${ep.number}` : 'Resume',
       freshRelease: Boolean(notif),
       freshLabel: notif ? 'New episode' : undefined,
+      freshNotificationKey: notif?.key,
       percent: progressPercent(entry),
       updated: Math.max(entry.updated, notif?.created ?? 0),
       dismissProgress: { mediaKey, entry },
@@ -81,6 +94,7 @@ export function buildUpNextQueue(library: Library): UpNextItem[] {
       actionLabel: 'Continue reading',
       freshRelease: Boolean(notif),
       freshLabel: notif ? 'New chapter' : undefined,
+      freshNotificationKey: notif?.key,
       updated: Math.max(entry.updated, notif?.created ?? 0),
       dismissReadingKey: comic.key,
     });
@@ -105,22 +119,27 @@ export function buildUpNextQueue(library: Library): UpNextItem[] {
         actionLabel: 'Open manga',
         freshRelease: Boolean(notif),
         freshLabel: notif ? 'New chapter' : undefined,
+        freshNotificationKey: notif?.key,
         updated: Math.max(saved.updated ?? saved.added, notif?.created ?? 0),
       });
     } else if (saved.type === 'tv') {
       const show = saved as Title;
       const notif = unreadBySeries.get(show.id);
+      const hasEpisodeTarget = Boolean(notif?.season && notif?.episode);
       items.push({
         key: show.key,
         kind: 'watch',
         title: show.title,
         subtitle: notif ? notif.message : 'Up next in Library',
         poster: show.poster,
-        href: playHref(show, { season: 1, number: 1 }),
+        href: hasEpisodeTarget
+          ? playHref(show, { season: notif!.season!, number: notif!.episode! })
+          : titleHref(show),
         detailsHref: titleHref(show),
-        actionLabel: 'Watch next',
+        actionLabel: hasEpisodeTarget ? `Watch S${notif!.season} E${notif!.episode}` : 'Open series',
         freshRelease: Boolean(notif),
         freshLabel: notif ? 'New episode' : undefined,
+        freshNotificationKey: notif?.key,
         updated: Math.max(saved.updated ?? saved.added, notif?.created ?? 0),
       });
     }
@@ -202,7 +221,13 @@ export function UpNextQueue({ controls }: Readonly<{ controls: LibraryControls }
                 <progress className="af-progress" value={entry.percent} max={100} aria-hidden="true" />
               )}
               <div className="af-up-next-actions">
-                <a className="af-button af-primary af-control-compact af-up-next-cta" href={entry.href}>
+                <a
+                  className="af-button af-primary af-control-compact af-up-next-cta"
+                  href={entry.href}
+                  onClick={() => {
+                    if (entry.freshNotificationKey) void controls.markNotification(entry.freshNotificationKey);
+                  }}
+                >
                   <Icon name={entry.kind === 'read' ? 'book' : 'play'} size="sm" />
                   <span>{entry.actionLabel}</span>
                 </a>

@@ -3,25 +3,49 @@ import { comicReleaseTargets, releaseSnapshot, releaseTargets, storeComicRelease
 
 const checkInterval = 15 * 60000;
 
+function isConfirmedEpisode(entry, season, episode, previous, maxDate) {
+  const number = entry?.episode_number;
+  const entrySeason = entry?.season_number;
+  if (!Number.isSafeInteger(entrySeason) || entrySeason < 1 || !Number.isSafeInteger(number) || number < 1) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.air_date || '') || entry.air_date < previous.date || entry.air_date > maxDate) return false;
+  if (entrySeason === season) {
+    return number <= episode && (season !== previous.season || number > previous.episode);
+  }
+  return entrySeason === previous.season && previous.season > 0 && number > previous.episode;
+}
+
 export function releaseEvents(seriesId, last, previous, now = new Date(), confirmed = []) {
   if (last === null && !previous) return { snapshot: { date: '', season: 0, episode: 0 }, events: [] };
   const date = last?.air_date;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || date >= now.toISOString().slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || date > now.toISOString().slice(0, 10)
     || !Number.isSafeInteger(last.season_number) || last.season_number < 1 || !Number.isSafeInteger(last.episode_number) || last.episode_number < 1) return { snapshot: previous, events: [] };
   const { season_number: season, episode_number: episode } = last;
   const snapshot = { date, season, episode };
   if (!previous) return { snapshot, events: [] };
   if (date < previous.date || season < previous.season || (season === previous.season && episode <= previous.episode)) return { snapshot: previous, events: [] };
-  const prefix = `tmdb-${seriesId}-s${season}`;
   const episodes = new Map();
   for (const entry of [...confirmed, last]) {
-    const number = entry.episode_number;
-    if (entry.season_number !== season || !Number.isSafeInteger(number) || number < 1 || number > episode || (season === previous.season && number <= previous.episode)
-      || !/^\d{4}-\d{2}-\d{2}$/.test(entry.air_date || '') || entry.air_date < previous.date || entry.air_date > date) continue;
-    episodes.set(number, entry.air_date);
+    if (!isConfirmedEpisode(entry, season, episode, previous, date)) continue;
+    const epKey = `${entry.season_number}:${entry.episode_number}`;
+    episodes.set(epKey, { season: entry.season_number, episode: entry.episode_number, airDate: entry.air_date });
   }
-  const events = [...episodes].map(([number, airDate]) => ({ key: `${prefix}e${number}`, message: `Season ${season}, episode ${number} aired on ${airDate}.`, preference: 'notifyEpisodes' }));
-  if (season > previous.season) events.push({ key: `${prefix}-start`, message: `Season ${season} has started airing.`, preference: 'notifySeasonStarts' });
+  const ordered = [...episodes.values()].sort((a, b) => a.season - b.season || a.episode - b.episode);
+  /** @type {Array<{ key: string; message: string; preference: string; season: number; episode?: number }>} */
+  const events = ordered.map(({ season: s, episode: n, airDate }) => ({
+    key: `tmdb-${seriesId}-s${s}e${n}`,
+    message: `Season ${s}, episode ${n} aired on ${airDate}.`,
+    preference: 'notifyEpisodes',
+    season: s,
+    episode: n,
+  }));
+  if (season > previous.season) {
+    events.push({
+      key: `tmdb-${seriesId}-s${season}-start`,
+      message: `Season ${season} has started airing.`,
+      preference: 'notifySeasonStarts',
+      season,
+    });
+  }
   return { snapshot, events };
 }
 
@@ -37,22 +61,33 @@ async function verifiedAnnouncements() {
   });
 }
 
-async function processAnnouncements(announcements, targets, index = 0) {
+async function processAnnouncements(announcements, targets, delivered = null, index = 0) {
   if (index >= announcements.length) return;
   const { seriesId, season, source } = announcements[index];
   const followers = targets.get(seriesId);
   if (followers) {
-    await storeReleaseEvents(seriesId, followers, previous => ({
-      snapshot: previous,
-      events: [{
-        key: `verified-${seriesId}-s${season}`,
-        message: `Season ${season} was announced.`,
-        preference: 'notifySeasonSchedules',
-        source,
-      }],
-    }));
+    const key = `verified-${seriesId}-s${season}`;
+    const seen = delivered?.get(key);
+    const pending = seen ? followers.filter(follower => !seen.has(follower.accountId)) : followers;
+    if (pending.length) {
+      await storeReleaseEvents(seriesId, pending, previous => ({
+        snapshot: previous,
+        events: [{
+          key,
+          message: `Season ${season} was announced.`,
+          preference: 'notifySeasonSchedules',
+          source,
+          season,
+        }],
+      }));
+      if (delivered) {
+        const nextSeen = seen ?? new Set();
+        for (const follower of pending) nextSeen.add(follower.accountId);
+        delivered.set(key, nextSeen);
+      }
+    }
   }
-  await processAnnouncements(announcements, targets, index + 1);
+  await processAnnouncements(announcements, targets, delivered, index + 1);
 }
 
 async function checkSeriesRelease(seriesId, followers, loadDetails, loadSeason) {
@@ -62,10 +97,21 @@ async function checkSeriesRelease(seriesId, followers, loadDetails, loadSeason) 
     const last = details.last_episode_to_air;
     const baseline = await releaseSnapshot(seriesId);
     const change = releaseEvents(seriesId, last, baseline, now);
-    const crossedMultiple = change.events.length && last.episode_number > (last.season_number === baseline.season ? baseline.episode + 1 : 1);
-    const confirmed = crossedMultiple ? (await loadSeason(seriesId, last.season_number).catch(() => null))?.episodes || [] : [];
+    const crossedSeason = Boolean(change.events.length && baseline && baseline.season > 0 && last.season_number > baseline.season);
+    const crossedMultiple = Boolean(change.events.length && last.episode_number > (last.season_number === baseline.season ? baseline.episode + 1 : 1));
+    const confirmed = [];
+    if (crossedMultiple) {
+      const currentSeason = (await loadSeason(seriesId, last.season_number).catch(() => null))?.episodes || [];
+      confirmed.push(...currentSeason);
+    }
+    if (crossedSeason) {
+      const prevSeason = (await loadSeason(seriesId, baseline.season).catch(() => null))?.episodes || [];
+      confirmed.push(...prevSeason);
+    }
     await storeReleaseEvents(seriesId, followers, previous => releaseEvents(seriesId, last, previous, now, confirmed), last);
-  } catch { /* Keep the previous baseline on a provider failure. */ }
+  } catch (error) {
+    console.warn(`Release check failed for series ${seriesId}:`, error?.message || error);
+  }
 }
 
 async function checkSeriesBatch(batch, targets, loadDetails, loadSeason, index = 0) {
@@ -75,11 +121,30 @@ async function checkSeriesBatch(batch, targets, loadDetails, loadSeason, index =
   await checkSeriesBatch(batch, targets, loadDetails, loadSeason, index + 1);
 }
 
+function parseChapterNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const numeric = Number(trimmed);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
 export function comicReleaseEvents(comicId, latest, previous) {
   if (!latest?.id || !latest?.label) return { snapshot: previous, events: [] };
-  const snapshot = { id: latest.id, label: latest.label, at: latest.at || '' };
+  const number = parseChapterNumber(latest.number);
+  const snapshot = {
+    id: latest.id,
+    label: latest.label,
+    ...(number !== null ? { number } : {}),
+    at: latest.at || '',
+  };
   if (!previous) return { snapshot, events: [] };
-  if (previous.id === snapshot.id || (previous.at && snapshot.at && snapshot.at < previous.at)) {
+  const prevNumber = parseChapterNumber(previous.number);
+  if (previous.id === snapshot.id) return { snapshot: previous, events: [] };
+  if (prevNumber !== null && number !== null) {
+    if (number <= prevNumber) return { snapshot: previous, events: [] };
+  } else if (previous.at && snapshot.at && snapshot.at <= previous.at) {
     return { snapshot: previous, events: [] };
   }
   const safeId = String(latest.id).replace(/[^a-z0-9_-]/gi, '').slice(0, 48);
@@ -89,6 +154,8 @@ export function comicReleaseEvents(comicId, latest, previous) {
     events: [{
       key: `comic-${safeComic}-${safeId}`,
       message: `${latest.label} is now available.`,
+      chapterId: latest.id,
+      ...(number !== null ? { chapterNumber: number } : {}),
     }],
   };
 }
@@ -97,6 +164,7 @@ export function monitorReleases(loadDetails, canLoad, loadSeason, loadComicLates
   let cursor = 0;
   let comicCursor = 0;
   let running = false;
+  const deliveredAnnouncements = new Map();
   async function checkComics() {
     if (typeof loadComicLatest !== 'function') return;
     const targets = await comicReleaseTargets();
@@ -111,7 +179,9 @@ export function monitorReleases(loadDetails, canLoad, loadSeason, loadComicLates
         if (latest) {
           await storeComicReleaseEvents(target.comicId, target.language, target.followers, previous => comicReleaseEvents(target.comicId, latest, previous));
         }
-      } catch { /* Preserve baseline on transient comic provider failure. */ }
+      } catch (error) {
+        console.warn(`Comic release check failed for ${target.comicId} (${target.language}):`, error?.message || error);
+      }
     }
     comicCursor += 12;
   }
@@ -125,7 +195,7 @@ export function monitorReleases(loadDetails, canLoad, loadSeason, loadComicLates
         console.error('Unable to load the verified announcement feed.');
         return [];
       });
-      await processAnnouncements(announcements, targets);
+      await processAnnouncements(announcements, targets, deliveredAnnouncements);
       if (canLoad() && series.length) {
         if (cursor >= series.length) cursor = 0;
         await checkSeriesBatch(series.slice(cursor, cursor + 20), targets, loadDetails, loadSeason);
@@ -135,7 +205,7 @@ export function monitorReleases(loadDetails, canLoad, loadSeason, loadComicLates
     } finally { running = false; }
   }
   const run = () => {
-    void check().catch(() => console.error('Unable to check followed series releases.'));
+    void check().catch(error => console.error('Unable to check followed series releases:', error?.message || error));
   };
   const timer = setInterval(run, checkInterval);
   timer.unref();

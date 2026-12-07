@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { request, searchHref, webHref, type MediaType, type Title } from './catalog';
 import { CollectionTabs, PageHeading } from './Catalogue';
-import { Artwork, CatalogProblem, Icon, Loading, SaveButton } from './components';
+import { Artwork, CatalogProblem, Icon, Loading, SaveButton, Score } from './components';
 import { EmptyState } from './EmptyState';
 import { effectiveWatchStatus, savedRating, watchStatuses, type LibraryControls, type WatchStatus } from './library';
 import { AfSelect } from './UiControls';
@@ -254,17 +254,17 @@ export function SeasonalLineupPage({ controls }: Readonly<{ controls: LibraryCon
                   const cover = entry.coverImage?.large?.startsWith('https://s4.anilist.co/') ? entry.coverImage.large : undefined;
                   const href = title ? webHref(`${title.type}/${title.id}`) : searchHref(name, { type: 'anime' });
                   return (
-                    <article key={entry.id} className="af-media-card af-anime-card">
+                    <article key={entry.id} className="af-media-card">
                       <a href={href}>
                         <span className="af-poster">
                           <Artwork src={cover} loading="lazy" fallback={<Icon name="film" />} />
-                          {entry.mal != null && entry.mal > 0 && (
-                            <span className="af-poster-badge">★ {entry.mal.toFixed(1)}</span>
-                          )}
                         </span>
                         <strong title={name}>{name}</strong>
                         <span className="af-card-meta">
-                          {[entry.format, entry.episodes ? `${entry.episodes} ep` : ''].filter(Boolean).join(' · ')}
+                          {[entry.startDate?.year, entry.format, entry.episodes ? `${entry.episodes} ep` : ''].filter(Boolean).join(' · ')}
+                        </span>
+                        <span className="af-card-ratings">
+                          <Score mal={entry.mal} malDecimals={1} />
                         </span>
                       </a>
                       {title && <SaveButton item={title} controls={controls} compact />}

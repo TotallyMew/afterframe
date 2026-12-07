@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { navigate, normalizeTitles, post, readBrowseCache, request, routeWithParams, searchHref, webHref, writeBrowseCache, type MediaType, type RawTitle, type Title } from './catalog';
 import { currentLocationHref } from './router';
 import { CollectionTabs, InputField, PageHeading, ResultsSummary, SelectField } from './Catalogue';
-import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Shelf } from './components';
+import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Score, Shelf } from './components';
 import { effectiveWatchStatus, guestRecommendations, savedRating, type LibraryControls, type SavedTitle } from './library';
 import { computeSeasonalLineupStats } from './SeasonalLineup';
 import { AfSelect, FilterPopover, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
@@ -59,28 +59,29 @@ function animeToSavedTitle(entry: AnimeEntry, cover?: string): Title | null {
 
 type CachedAnime = { entries: AnimeEntry[]; page: number; nextPage: number | null };
 
-function animeAudioLabel(entry: AnimeEntry): string {
-  if (entry.subAiring && entry.dubAiring) return 'Sub & Dub airing';
-  if (entry.dubAiring) return 'Dub airing';
-  if (entry.subAiring) return 'Sub airing';
-  if (entry.hasDub) return 'Sub / Dub';
-  return entry.status && entry.status !== 'NOT_YET_RELEASED' ? 'Sub' : '';
-}
-
-function animeAiringBadge(entry: AnimeEntry) {
+function AnimeEntryMeta({ entry, matched }: Readonly<{ entry: AnimeEntry; matched: boolean }>) {
+  const formatLabel = formats.find(([key]) => key === entry.format)?.[1];
   const next = entry.nextAiringEpisode;
   const nextDate = next ? new Date(next.airingAt * 1000) : null;
+  const suffix = matched ? '' : ' · Search';
+
   if (next && nextDate && nextDate.getTime() > Date.now()) {
+    const audio = entry.dubAiring || entry.hasDub ? 'Sub/Dub' : 'Sub';
     const dubTitle = entry.dubAiring ? ' · Dub airing' : '';
-    const dubBadge = entry.dubAiring ? ' · Dub' : '';
-    return (
-      <time className="af-poster-airing" dateTime={nextDate.toISOString()} title={`Sub Episode ${next.episode} airs ${fullAirDate.format(nextDate)}${dubTitle}`}>
-        Sub Ep {next.episode} · {compactAirDate.format(nextDate)}{dubBadge}
+    return <>
+      <time dateTime={nextDate.toISOString()} title={`Sub Episode ${next.episode} airs ${fullAirDate.format(nextDate)}${dubTitle}`}>
+        Ep {next.episode} · {compactAirDate.format(nextDate)}
       </time>
-    );
+      {` · ${audio}${suffix}`}
+    </>;
   }
-  if (entry.dubAiring) return <span className="af-poster-airing">Dub airing</span>;
-  return null;
+
+  const parts = entry.dubAiring
+    ? [entry.startDate?.year, formatLabel, 'Dub airing']
+    : [entry.startDate?.year, formatLabel, entry.episodes ? `${entry.episodes} ep` : '', entry.hasDub ? 'Sub/Dub' : ''];
+  const text = parts.filter(Boolean).join(' · ');
+  if (!matched) return <>{text ? `${text} · Search` : 'Search catalog'}</>;
+  return <>{text}</>;
 }
 
 function animeEntryHref(entry: AnimeEntry, title: string): { href: string; matched: boolean } {
@@ -98,12 +99,10 @@ function animeEntryHref(entry: AnimeEntry, title: string): { href: string; match
 function AnimeEntryCard({
   entry,
   index,
-  isSeasonal,
   controls,
 }: Readonly<{
   entry: AnimeEntry;
   index: number;
-  isSeasonal: boolean;
   controls: LibraryControls;
 }>) {
   const title = entry.title?.english || entry.title?.romaji || 'Anime';
@@ -111,32 +110,19 @@ function AnimeEntryCard({
   const coverUrl = entry.coverImage?.large || '';
   const cover = coverUrl.startsWith('https://s4.anilist.co/') ? coverUrl : undefined;
   const saveTarget = animeToSavedTitle(entry, cover);
-  const formatLabel = formats.find(([key]) => key === entry.format)?.[1];
-  const meta = [
-    formatLabel,
-    isSeasonal && entry.catalogSeason && entry.catalogSeason > 1 ? `S${entry.catalogSeason}` : '',
-    entry.episodes ? `${entry.episodes} ep` : entry.startDate?.year,
-    animeAudioLabel(entry),
-  ].filter(Boolean).join(' · ');
-  let searchSuffix = '';
-  if (!matched) searchSuffix = meta ? ' · Search' : 'Search catalog';
 
   return (
-    <article className="af-media-card af-anime-card">
+    <article className="af-media-card">
       <a href={href}>
         <span className="af-poster">
           <Artwork src={cover} loading={index < 6 ? 'eager' : 'lazy'} fallback={<Icon name="film" />} />
-          {entry.mal != null && entry.mal > 0 && (
-            <span className="af-poster-badge">
-              <span className="sr-only">MyAnimeList score </span>
-              <span aria-hidden="true">★</span> {entry.mal.toFixed(1)}
-            </span>
-          )}
-          {animeAiringBadge(entry)}
         </span>
         <strong title={title}>{title}</strong>
         <span className="af-card-meta">
-          {meta}{searchSuffix}
+          <AnimeEntryMeta entry={entry} matched={matched} />
+        </span>
+        <span className="af-card-ratings">
+          <Score mal={entry.mal} malDecimals={1} />
         </span>
       </a>
       {saveTarget && <SaveButton item={saveTarget} controls={controls} compact />}
@@ -334,7 +320,7 @@ export function AnimePage({ query, controls, initialLibraryOnly = false }: Reado
     {visibleEntries.length > 0 && (
       <div className="af-poster-grid">
         {visibleEntries.map((entry, index) => (
-          <AnimeEntryCard key={entry.id} entry={entry} index={index} isSeasonal={isSeasonal} controls={controls} />
+          <AnimeEntryCard key={entry.id} entry={entry} index={index} controls={controls} />
         ))}
       </div>
     )}

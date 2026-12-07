@@ -1,5 +1,5 @@
 import { comicCover, comicDetailsHref, routeWithParams, webHref, type Comic } from './catalog';
-import { Artwork, Icon, SaveButton } from './components';
+import { Artwork, Icon, SaveButton, Score } from './components';
 import type { LibraryControls } from './library';
 import { currentLocationHref, currentSearchParams } from './router';
 
@@ -22,16 +22,23 @@ export function releasedAgo(iso?: string, now = Date.now()) {
   return `${Math.round(days / 365)}y ago`;
 }
 
-function LatestRelease({ item }: Readonly<{ item: Comic }>) {
+function comicFormatLabel(format?: string) {
+  return comicFormatOptions.find(([key]) => key && key === format)?.[1] ?? 'Manga';
+}
+
+function ComicCardMeta({ item }: Readonly<{ item: Comic }>) {
   const ago = releasedAgo(item.latestAt);
-  if (!ago) return null;
-  const chapter = item.latestChapter ? `Ch. ${item.latestChapter}` : 'Updated';
-  const chapterTitle = item.latestChapter ? `Chapter ${item.latestChapter}` : 'Latest chapter';
-  const releasedAt = fullDate.format(new Date(item.latestAt!));
-  return <time className="af-poster-airing af-poster-latest" dateTime={item.latestAt}
-    title={`${chapterTitle} released ${releasedAt}`}>
-    {chapter} · {ago}
-  </time>;
+  if (ago && item.latestAt) {
+    const chapter = item.latestChapter ? `Ch. ${item.latestChapter}` : 'Updated';
+    const chapterTitle = item.latestChapter ? `Chapter ${item.latestChapter}` : 'Latest chapter';
+    const releasedAt = fullDate.format(new Date(item.latestAt));
+    return <>
+      <time dateTime={item.latestAt} title={`${chapterTitle} released ${releasedAt}`}>{chapter} · {ago}</time>
+      {' · '}
+      {comicFormatLabel(item.format)}
+    </>;
+  }
+  return <>{comicFacts(item)}</>;
 }
 
 export function comicHref(item: Pick<Comic, 'id'>) {
@@ -49,7 +56,7 @@ export function readerHref(item: Pick<Comic, 'id'>, chapter: string, language: s
 }
 
 export function comicFacts(item: Comic, includeChapters = true) {
-  const format = comicFormatOptions.find(([key]) => key && key === item.format)?.[1] ?? 'Manga';
+  const format = comicFormatLabel(item.format);
   const status = comicStatusOptions.find(([key]) => key === item.status)?.[1];
   const chapters = includeChapters ? (item.chapterCount || item.lastChapter) : '';
   const chapterLabel = chapters ? `${chapters} ch` : '';
@@ -63,15 +70,12 @@ export function ComicCard({ item, controls, href, context, eager, onDismiss }: R
   return <article className="af-media-card"><a href={href || comicHref(item)}>
     <span className="af-poster">
       <Artwork src={cover} loading={eager ? 'eager' : 'lazy'} decoding="async" fallback={<Icon name="book" />} />
-      {!context && item.mal != null && item.mal > 0 && (
-        <span className="af-poster-badge">
-          <span className="sr-only">MyAnimeList score </span>
-          <span aria-hidden="true">★</span> {item.mal.toFixed(1)}
-        </span>
-      )}
-      {!context && <LatestRelease item={item} />}
     </span>
-    <strong>{item.title}</strong><span className="af-card-meta">{context || comicFacts(item)}</span>
+    <strong title={item.title}>{item.title}</strong>
+    <span className="af-card-meta">{context || <ComicCardMeta item={item} />}</span>
+    {!context && <span className="af-card-ratings">
+      <Score mal={item.mal} malDecimals={1} />
+    </span>}
   </a>
     {onDismiss ? <button type="button" className="af-icon-button af-card-save af-card-dismiss"
       aria-label={`Remove ${item.title} from Continue reading`} title="Remove from Continue reading"

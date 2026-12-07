@@ -131,8 +131,8 @@ export function UniverseSection({
             />
           </div>
           <div className="af-handoff-copy">
-            <span className="af-entity-kicker">Continue in the Manga</span>
-            <h2 id="manga-handoff-heading">{data.mangaHandoff.title}</h2>
+            <h2 id="manga-handoff-heading">Continue in the Manga</h2>
+            <p className="af-handoff-title">{data.mangaHandoff.title}</p>
             <p className="af-meta">
               {[
                 data.mangaHandoff.relationType === 'SOURCE' ? 'Original manga source' : 'Manga adaptation',
@@ -177,13 +177,12 @@ export function UniverseSection({
               return (
                 <li key={part.key} className={`af-collection-part ${isCurrent ? 'is-current' : ''}`}>
                   <a href={titleHref(part)} aria-current={isCurrent ? 'page' : undefined}>
-                    <span className="af-collection-index">#{idx + 1}</span>
-                    <div className="af-collection-poster">
-                      <Artwork src={part.poster} loading="lazy" fallback={<span className="af-placeholder">{part.title}</span>} />
-                    </div>
+                    <span className="af-poster af-collection-poster">
+                      <Artwork src={part.poster} loading="lazy" fallback={<Icon name="film" />} />
+                    </span>
                     <strong title={part.title}>{part.title}</strong>
-                    <span className="af-meta">
-                      {[part.year, status ? watchStatuses[status] : ''].filter(Boolean).join(' · ')}
+                    <span className="af-card-meta">
+                      {[`Part ${idx + 1}`, part.year, status ? watchStatuses[status] : ''].filter(Boolean).join(' · ')}
                     </span>
                   </a>
                 </li>
