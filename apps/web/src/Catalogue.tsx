@@ -164,7 +164,7 @@ function Releases({ items, controls, upcoming }: Readonly<{ items: Title[]; cont
       <div className="af-release-copy">
         <h3><a href={titleHref(item)}>{item.title}</a></h3>
         <ReleaseStatus item={item} />
-        <div className="af-meta">{item.genre}<Score rating={item.rating} mal={item.mal} ratingStatus={item.ratingStatus} /></div>
+        <div className="af-meta">{item.genre}<Score rating={item.rating} mal={item.mal} ratingStatus={item.ratingStatus} imdbId={item.imdb} /></div>
         {item.description && <p className="af-overview">{item.description}</p>}
       </div>
       <div className="af-release-save"><SaveButton item={item} controls={controls} compact /></div>

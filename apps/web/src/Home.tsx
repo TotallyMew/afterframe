@@ -1,5 +1,5 @@
 import { matchesVideoCategory, type VideoCategory } from '@afterframe/shared/discover';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { applyCatalogFact, useCatalogFacts } from './catalog-facts';
 import {
   normalizeTitle, normalizeTitles, playHref, readBrowseCache, request, resumeHref, titleHref, today, webHref, writeBrowseCache,
@@ -105,11 +105,70 @@ function collectVisibleRatingItems(
   return { keys: [...byKey.keys()].join(','), items: [...byKey.values()] };
 }
 
+const trendingTabOrder: readonly (readonly [VideoCategory | 'all', string])[] = [
+  ['all', 'All'],
+  ['movie', 'Movies'],
+  ['tv', 'TV Shows'],
+  ['anime', 'Anime'],
+];
+
+function TrendingFilterTabs({
+  value,
+  onChange,
+}: Readonly<{
+  value: VideoCategory | 'all';
+  onChange: (next: VideoCategory | 'all') => void;
+}>) {
+  const trackRef = useRef<HTMLFieldSetElement>(null);
+  const [pill, setPill] = useState<{ x: number; width: number; ready: boolean; animate: boolean }>({
+    x: 0, width: 0, ready: false, animate: false,
+  });
+  const hadRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const measure = () => {
+      const active = track.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+      if (!active || active.offsetWidth === 0) return;
+      const x = active.offsetLeft;
+      const width = active.offsetWidth;
+      const animate = hadRef.current;
+      hadRef.current = true;
+      setPill(prev => prev.x === x && prev.width === width && prev.ready && prev.animate === animate
+        ? prev : { x, width, ready: true, animate });
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(track);
+    return () => ro.disconnect();
+  }, [value]);
+
+  return (
+    <fieldset ref={trackRef} className={`af-trending-filters ${pill.ready ? 'has-indicator' : ''}`} aria-label="Filter trending">
+      {pill.ready && (
+        <span
+          className={`af-trending-indicator ${pill.animate ? 'is-animated' : ''}`}
+          style={{ transform: `translateX(${pill.x}px)`, width: `${pill.width}px` }}
+          aria-hidden="true"
+        />
+      )}
+      {trendingTabOrder.map(([key, label]) => (
+        <button type="button" key={key} aria-pressed={value === key} onClick={() => onChange(key)}>
+          {label}
+        </button>
+      ))}
+    </fieldset>
+  );
+}
+
 function FeaturedHero({
   featured,
   featuredChoices,
   featureDir,
   featureDuration,
+  featureImdb,
   featuredResume,
   expandedOverviewKey,
   controls,
@@ -121,6 +180,7 @@ function FeaturedHero({
   featuredChoices: Title[];
   featureDir: 1 | -1;
   featureDuration: number | undefined;
+  featureImdb?: string;
   featuredResume: ReturnType<typeof resumeFor>;
   expandedOverviewKey: string;
   controls: LibraryControls;
@@ -143,7 +203,7 @@ function FeaturedHero({
         <h1>{featured.title}</h1>
         <div className="af-meta af-title-facts">
           {facts.map(fact => <span key={fact}>{fact}</span>)}
-          <Score rating={featured.rating} />
+          <Score rating={featured.rating} imdbId={featureImdb ?? featured.imdb} />
         </div>
         {shortDescription && <p className={`af-overview af-home-overview ${isDescriptionExpanded ? 'is-expanded' : ''}`}>
           {isDescriptionExpanded ? fullDescription : shortDescription}
@@ -236,6 +296,7 @@ function HomeHeroSection({
   featuredChoices,
   featureDir,
   featureDuration,
+  featureImdb,
   featuredResume,
   expandedOverviewKey,
   controls,
@@ -251,6 +312,7 @@ function HomeHeroSection({
   featuredChoices: Title[];
   featureDir: 1 | -1;
   featureDuration: number | undefined;
+  featureImdb?: string;
   featuredResume: ReturnType<typeof resumeFor>;
   expandedOverviewKey: string;
   controls: LibraryControls;
@@ -269,6 +331,7 @@ function HomeHeroSection({
         featuredChoices={featuredChoices}
         featureDir={featureDir}
         featureDuration={featureDuration}
+        featureImdb={featureImdb}
         featuredResume={featuredResume}
         expandedOverviewKey={expandedOverviewKey}
         controls={controls}
@@ -352,6 +415,7 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
   const [cached] = useState(() => readBrowseCache<CachedHome>('home:shelves'));
   const [data, setData] = useState<Partial<Record<ShelfKey, ShelfResult>>>(cached?.data ?? {});
   const [filter, setFilter] = useState<VideoCategory | 'all'>('all');
+  const [filterDir, setFilterDir] = useState<'next' | 'prev'>('next');
   const [trendingByType, setTrendingByType] = useState<Partial<Record<VideoCategory, ShelfResult>>>({});
   const [featuredKey, setFeaturedKey] = useState('');
   const [featureDir, setFeatureDir] = useState<1 | -1>(1);
@@ -463,7 +527,16 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
 
   const featureIndex = featuredChoices.findIndex(item => item.key === featured?.key);
   const featureDuration = featuredDetails?.key === featured?.key ? featuredDetails?.duration : featured?.duration;
+  const featureImdb = featuredDetails?.key === featured?.key ? featuredDetails?.imdb : featured?.imdb;
   const featuredResume = featured && resumeFor(controls.library, featured);
+
+  function selectTrendingFilter(next: VideoCategory | 'all') {
+    if (next === filter) return;
+    const prevIdx = trendingTabOrder.findIndex(([key]) => key === filter);
+    const nextIdx = trendingTabOrder.findIndex(([key]) => key === next);
+    setFilterDir(nextIdx >= prevIdx ? 'next' : 'prev');
+    setFilter(next);
+  }
   const trendingResult = filter === 'all' ? data.trending : trendingByType[filter];
   const trendingLoading = !trendingResult;
   const trendingError = trendingResult && 'error' in trendingResult ? trendingResult.error : '';
@@ -507,6 +580,7 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
       featuredChoices={featuredChoices}
       featureDir={featureDir}
       featureDuration={featureDuration}
+      featureImdb={featureImdb}
       featuredResume={featuredResume}
       expandedOverviewKey={expandedOverviewKey}
       controls={controls}
@@ -525,20 +599,15 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
         <HomeResumeShelves resume={resume} reading={reading} controls={controls} notify={notify} />
       )}
       {!error && !pending && shelfStatus('trending', 'Trending this week')}
-      {shelfTitles('trending').length > 0 && <Shelf title="Trending this week" landscape contentKey={filter} busy={trendingLoading}
+      {shelfTitles('trending').length > 0 && <Shelf title="Trending this week" landscape contentKey={`${filter}-${trendingLoading ? 'loading' : 'ready'}`} contentDir={filterDir} busy={trendingLoading}
         className="af-trending-shelf" status={trendingError ? <CatalogProblem error={trendingError} retry={retryTrending} />
           : !trendingLoading && !trending.length ? <EmptyState icon="film" title={`No trending ${filterLabel} this week`}
             description="Try another category or explore the full collection." headingLevel={3} compact
-            actions={<button type="button" className="af-button af-secondary" onClick={() => setFilter('all')}>Show all titles</button>} /> : undefined}
+            actions={<button type="button" className="af-button af-secondary" onClick={() => selectTrendingFilter('all')}>Show all titles</button>} /> : undefined}
         footer={<>
           <output className="af-meta" aria-live="polite">{trendingLoading ? `Loading ${filterLabel}…` : trendingError ? 'Couldn’t load this category.' : `${trending.length} ${trending.length === 1 ? 'title' : 'titles'}`}</output>
           {filter !== 'all' && <a className="af-text-link" href={webHref(filter === 'movie' ? 'movies' : filter)}>Browse {filterLabel} <Icon name="right" /></a>}
-        </>} actions={
-        <fieldset className="af-trending-filters" aria-label="Filter trending">
-          {([['all', 'All'], ['movie', 'Movies'], ['tv', 'TV Shows'], ['anime', 'Anime']] as const).map(([value, label]) =>
-            <button type="button" key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
-        </fieldset>
-      }>
+        </>} actions={<TrendingFilterTabs value={filter} onChange={selectTrendingFilter} />}>
         {trendingLoading ? Array.from({ length: 4 }, (_, index) => <div className="af-shelf-placeholder" key={index} aria-hidden="true"><span /><span /><span /></div>)
           : trending.map((item, idx) => <MediaCard key={item.key} item={withRating(item)} controls={controls} landscape eager={idx < 4} />)}
       </Shelf>}

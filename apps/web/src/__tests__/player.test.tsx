@@ -932,4 +932,184 @@ describe('PlayerPage regressions', () => {
     fireEvent.change(searchInput, { target: { value: '55' } });
     expect(screen.getByRole('link', { name: 'The Man Named Fanzell' })).toBeTruthy();
   });
+
+  it('auto-falls back to CineSrc when Emnex servers fail across playback and stream fetch', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const requestedProviders: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
+        return Response.json({
+          id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 2 }],
+        });
+      }
+      if (url.startsWith('/api/anime/tv/95479')) {
+        return Response.json({ source: { id: 113415, episode: 1 }, emnex: true });
+      }
+      if (url.startsWith('/api/anime/stream/113415/1')) {
+        const provider = new URL(url, 'http://localhost').searchParams.get('provider') || '';
+        requestedProviders.push(provider);
+        if (provider === 'HD-2') {
+          return Response.json({ error: 'Server 2 unavailable' }, { status: 502 });
+        }
+        return Response.json({
+          provider: 'HD-1',
+          type: 'sub',
+          hls: 'https://api.emnexanime.site/hls?u=broken-hd1',
+          subtitles: [],
+          intro: null,
+          outro: null,
+          servers: [{ provider: 'HD-1', type: 'sub' }, { provider: 'HD-2', type: 'sub' }],
+          availableTypes: { sub: true, dub: false },
+        });
+      }
+      if (url === '/api/tv/95479/season/1') {
+        return Response.json({
+          episodes: [{ season_number: 1, episode_number: 1, name: 'Ryomen Sukuna', air_date: '2020-10-03' }],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const route = parsePlayerRoute('tv/95479/s1e1')!;
+    const { container } = render(<PlayerPage route={route} controls={makeControls()} />);
+
+    const video = await waitFor(() => {
+      const node = container.querySelector('video');
+      expect(node?.src).toContain('broken-hd1');
+      return node!;
+    });
+
+    // Server 1 fails playback -> tries Server 2 -> Server 2 returns 502 -> falls back to CineSrc
+    fireEvent.error(video);
+    await waitFor(() => {
+      const iframe = container.querySelector('iframe');
+      expect(iframe?.src).toContain('https://cinesrc.st/embed/tv/95479');
+    });
+    expect(requestedProviders).toEqual(['', 'HD-2']);
+  });
+
+  it('auto-falls back to CineSrc when Emnex HLS stalls during startup', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
+        return Response.json({
+          id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 1 }],
+        });
+      }
+      if (url.startsWith('/api/anime/tv/95479')) {
+        return Response.json({ source: { id: 113415, episode: 1 }, emnex: true });
+      }
+      if (url.startsWith('/api/anime/stream/113415/1')) {
+        return Response.json({
+          provider: 'HD-1',
+          type: 'sub',
+          hls: 'https://api.emnexanime.site/hls?u=stalled',
+          subtitles: [],
+          intro: null,
+          outro: null,
+          servers: [{ provider: 'HD-1', type: 'sub' }],
+          availableTypes: { sub: true, dub: false },
+        });
+      }
+      if (url === '/api/tv/95479/season/1') {
+        return Response.json({
+          episodes: [{ season_number: 1, episode_number: 1, name: 'Ryomen Sukuna', air_date: '2020-10-03' }],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    vi.useFakeTimers();
+    const route = parsePlayerRoute('tv/95479/s1e1')!;
+    const { container } = render(<PlayerPage route={route} controls={makeControls()} />);
+
+    // Flush initial async fetches + dynamic import('hls.js')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(container.querySelector('video')?.src).toContain('stalled');
+    expect(container.querySelector('iframe')).toBeNull();
+
+    // Advance past the 12s startup watchdog without loadeddata/canplay/playing
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_000);
+    });
+    expect(container.querySelector('iframe')?.src).toContain('https://cinesrc.st/embed/tv/95479');
+  });
+
+  it('auto-falls back to CineSrc immediately on fatal hls.js manifestLoadError', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const { default: Hls } = await import('hls.js');
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    vi.spyOn(Hls, 'isSupported').mockReturnValue(true);
+    const startLoadSpy = vi.spyOn(Hls.prototype, 'startLoad').mockImplementation(() => {});
+    vi.spyOn(Hls.prototype, 'loadSource').mockImplementation(() => {});
+    vi.spyOn(Hls.prototype, 'attachMedia').mockImplementation(() => {});
+    vi.spyOn(Hls.prototype, 'destroy').mockImplementation(() => {});
+    vi.spyOn(Hls.prototype, 'on').mockImplementation(function (this: InstanceType<typeof Hls>, event: string, cb: (...args: unknown[]) => void) {
+      handlers.set(event, cb);
+      return this;
+    } as never);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
+        return Response.json({
+          id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 1 }],
+        });
+      }
+      if (url.startsWith('/api/anime/tv/95479')) {
+        return Response.json({ source: { id: 113415, episode: 1 }, emnex: true });
+      }
+      if (url.startsWith('/api/anime/stream/113415/1')) {
+        return Response.json({
+          provider: 'HD-1',
+          type: 'sub',
+          hls: 'https://api.emnexanime.site/hls?u=bad-manifest',
+          subtitles: [],
+          intro: null,
+          outro: null,
+          servers: [{ provider: 'HD-1', type: 'sub' }],
+          availableTypes: { sub: true, dub: false },
+        });
+      }
+      if (url === '/api/tv/95479/season/1') {
+        return Response.json({
+          episodes: [{ season_number: 1, episode_number: 1, name: 'Ryomen Sukuna', air_date: '2020-10-03' }],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const route = parsePlayerRoute('tv/95479/s1e1')!;
+    const { container } = render(<PlayerPage route={route} controls={makeControls()} />);
+
+    await waitFor(() => expect(handlers.has(Hls.Events.ERROR)).toBe(true));
+    act(() => {
+      handlers.get(Hls.Events.ERROR)?.(Hls.Events.ERROR, {
+        fatal: true,
+        type: Hls.ErrorTypes.NETWORK_ERROR,
+        details: Hls.ErrorDetails.MANIFEST_LOAD_ERROR,
+      });
+    });
+
+    await waitFor(() => {
+      expect(container.querySelector('iframe')?.src).toContain('https://cinesrc.st/embed/tv/95479');
+    });
+    // Must not call startLoad() on a fatal manifest load error (which is a no-op in hls.js)
+    expect(startLoadSpy).not.toHaveBeenCalled();
+  });
 });

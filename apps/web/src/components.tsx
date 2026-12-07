@@ -117,22 +117,28 @@ export function SaveButton({ item, controls, compact = false, size = 'default' }
 }
 
 export function useOptionalRating<T>(url?: string) {
-  const [result, setResult] = useState<{ url: string; value?: T; failed?: boolean }>();
+  const [result, setResult] = useState<{ url: string; value?: T; malId?: number; failed?: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const [retrying, setRetrying] = useState(false);
   useEffect(() => {
     if (!url) return;
     const task = new AbortController();
-    request<{ rating: T | null }>(url, { signal: task.signal })
-      .then(({ rating }) => {
-        if (!task.signal.aborted) setResult({ url, value: rating ?? undefined });
+    request<{ rating: T | null; malId?: number }>(url, { signal: task.signal })
+      .then(({ rating, malId }) => {
+        if (!task.signal.aborted) {
+          setResult({
+            url,
+            value: rating ?? undefined,
+            malId: Number.isSafeInteger(malId) && (malId ?? 0) > 0 ? malId : undefined,
+          });
+        }
       })
       .catch(() => { if (!task.signal.aborted) setResult({ url, failed: true }); })
       .finally(() => { if (!task.signal.aborted) setRetrying(false); });
     return () => task.abort();
   }, [url, attempt]);
   const current = result?.url === url ? result : undefined;
-  return { value: current?.value, failed: current?.failed, retrying, retry: () => {
+  return { value: current?.value, malId: current?.malId, failed: current?.failed, retrying, retry: () => {
     setRetrying(true);
     setAttempt(count => count + 1);
   } };
@@ -145,14 +151,79 @@ export function RatingProblem({ name, rating }: Readonly<{ name: string; rating:
   </>}</output>;
 }
 
-export function Score({ rating, mal, ratingStatus, malDecimals = 2 }: Readonly<{ rating?: CatalogRating; mal?: number; ratingStatus?: Title['ratingStatus']; malDecimals?: 1 | 2 }>) {
+const imdbIdPattern = /^tt\d{5,12}$/i;
+
+function externalImdbUrl(imdbId?: string | null): string | undefined {
+  if (typeof imdbId !== 'string') return undefined;
+  const trimmed = imdbId.trim();
+  return imdbIdPattern.test(trimmed) ? `https://www.imdb.com/title/${encodeURIComponent(trimmed)}/` : undefined;
+}
+
+function externalMalUrl(malId?: number | null, malType: 'anime' | 'manga' = 'anime'): string | undefined {
+  if (typeof malId !== 'number' || !Number.isSafeInteger(malId) || malId < 1) return undefined;
+  return `https://myanimelist.net/${malType}/${malId}`;
+}
+
+export function Score({
+  rating,
+  mal,
+  ratingStatus,
+  malDecimals = 2,
+  imdbId,
+  malId,
+  malType = 'anime',
+}: Readonly<{
+  rating?: CatalogRating;
+  mal?: number;
+  ratingStatus?: Title['ratingStatus'];
+  malDecimals?: 1 | 2;
+  imdbId?: string | null;
+  malId?: number | null;
+  malType?: 'anime' | 'manga';
+}>) {
+  const imdbHref = externalImdbUrl(imdbId);
+  const malHref = externalMalUrl(malId, malType);
+  const imdbTitle = rating?.votes
+    ? `${rating.votes.toLocaleString()} IMDb votes${imdbHref ? ' · Open on IMDb' : ''}`
+    : (imdbHref ? 'Open on IMDb' : undefined);
+  const malTitle = malHref ? 'Open on MyAnimeList' : undefined;
   return <>
-    {rating && rating.score > 0 && <span className="af-score" title={rating.votes ? `${rating.votes.toLocaleString()} IMDb votes` : undefined}><span aria-hidden="true">★</span> {rating.score.toFixed(1)} <small>IMDb</small></span>}
+    {rating && rating.score > 0 && (
+      imdbHref ? (
+        <a
+          className="af-score af-score-link"
+          href={imdbHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={imdbTitle}
+          aria-label={`IMDb ${rating.score.toFixed(1)} (opens on IMDb in a new tab)`}
+        >
+          <span aria-hidden="true">★</span> {rating.score.toFixed(1)} <small>IMDb</small>
+        </a>
+      ) : (
+        <span className="af-score" title={imdbTitle}><span aria-hidden="true">★</span> {rating.score.toFixed(1)} <small>IMDb</small></span>
+      )
+    )}
     {!rating && ratingStatus && ratingStatus !== 'rated' && <span className="af-meta af-rating-empty"
       title={ratingStatus === 'unrated' ? 'No IMDb score is available from the ratings provider yet.' : 'The IMDb ratings provider could not be reached. Try again later.'}>
       {ratingStatus === 'unrated' ? 'IMDb score unavailable' : 'IMDb unavailable'}
     </span>}
-    {mal != null && mal > 0 && <span className="af-score"><span aria-hidden="true">★</span> {mal.toFixed(malDecimals)} <small>MAL</small></span>}
+    {mal != null && mal > 0 && (
+      malHref ? (
+        <a
+          className="af-score af-score-link"
+          href={malHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={malTitle}
+          aria-label={`MyAnimeList ${mal.toFixed(malDecimals)} (opens on MyAnimeList in a new tab)`}
+        >
+          <span aria-hidden="true">★</span> {mal.toFixed(malDecimals)} <small>MAL</small>
+        </a>
+      ) : (
+        <span className="af-score"><span aria-hidden="true">★</span> {mal.toFixed(malDecimals)} <small>MAL</small></span>
+      )
+    )}
   </>;
 }
 
@@ -196,9 +267,9 @@ export const MediaCard = memo(function MediaCard({ item, controls, href, context
   </article>;
 });
 
-export function Shelf({ title, children, href, hrefLabel = 'View all', actions, landscape = false, contentKey, busy = false, status, footer, className = '' }: Readonly<{
+export function Shelf({ title, children, href, hrefLabel = 'View all', actions, landscape = false, contentKey, contentDir, busy = false, status, footer, className = '' }: Readonly<{
   title: string; children: ReactNode; href?: string; hrefLabel?: string; actions?: ReactNode; landscape?: boolean;
-  contentKey?: string; busy?: boolean; status?: ReactNode; footer?: ReactNode; className?: string;
+  contentKey?: string; contentDir?: 'next' | 'prev'; busy?: boolean; status?: ReactNode; footer?: ReactNode; className?: string;
 }>) {
   const rail = useRef<HTMLDivElement>(null);
   const railId = useId();
@@ -267,7 +338,7 @@ export function Shelf({ title, children, href, hrefLabel = 'View all', actions, 
         </div>}
       </div>}
     </header>
-    {status ? <div id={railId} className="af-shelf-state">{status}</div> : <div key={contentKey} id={railId} className={`af-rail ${landscape ? 'af-wide-rail' : ''}`} ref={rail}
+    {status ? <div id={railId} className="af-shelf-state">{status}</div> : <div key={contentKey} id={railId} className={`af-rail ${landscape ? 'af-wide-rail' : ''}`} data-dir={contentDir} ref={rail}
       tabIndex={0} role="group" aria-label={`${title} titles`}
       aria-busy={busy || undefined} onWheel={() => { pendingScroll.current = null; }} onTouchStart={() => { pendingScroll.current = null; }}
       onPointerDown={() => { pendingScroll.current = null; }} onKeyDown={() => { pendingScroll.current = null; }}>{children}</div>}

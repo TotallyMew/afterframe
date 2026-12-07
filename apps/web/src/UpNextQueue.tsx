@@ -193,7 +193,7 @@ export function UpNextQueue({ controls }: Readonly<{ controls: LibraryControls }
         </div>
       </header>
 
-      <div className="af-up-next-rail">
+      <div key={filter} className="af-up-next-rail">
         {visible.map(entry => (
           <article key={entry.key} className={`af-up-next-card ${entry.freshRelease ? 'is-fresh' : ''}`}>
             <a className="af-up-next-poster" href={entry.detailsHref}>
@@ -203,6 +203,9 @@ export function UpNextQueue({ controls }: Readonly<{ controls: LibraryControls }
                 alt={entry.title}
                 fallback={<Icon name={entry.kind === 'read' ? 'book' : 'film'} />}
               />
+              <span className="af-up-next-poster-overlay" aria-hidden="true">
+                <Icon name={entry.kind === 'read' ? 'book' : 'play'} size="sm" />
+              </span>
             </a>
             <div className="af-up-next-body">
               <div className="af-up-next-badges">

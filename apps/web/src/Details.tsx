@@ -348,7 +348,7 @@ function EpisodeThumbnail({
   const fallback = <span className="af-still-fallback" aria-hidden="true"><Icon name="film" /></span>;
   if (image && protect) {
     return (
-      <span className="af-still af-spoiler-still">
+      <span className={`af-still af-spoiler-still ${revealed ? 'is-revealed' : ''}`}>
         <Artwork src={image} className={revealed ? undefined : 'af-blurred'} loading="lazy" fallback={fallback} />
         <button type="button" className="af-eye" aria-label={`${revealed ? 'Hide' : 'Reveal'} thumbnail for ${episodeName}`}
           title={`${revealed ? 'Hide' : 'Reveal'} thumbnail`} aria-pressed={revealed} onClick={onRevealToggle}><Icon name="eye" /></button>
@@ -904,7 +904,7 @@ function DetailsHeroSection({
             <div className="af-meta af-details-meta af-title-facts af-tabular">
               <span>{videoKindLabel(item)}</span>
               {facts.map(fact => <span key={fact}>{fact}</span>)}
-              <span className="af-title-scores"><Score rating={imdb.value ?? item.rating} mal={mal.value} /></span>
+              <span className="af-title-scores"><Score rating={imdb.value ?? item.rating} mal={mal.value} imdbId={item.imdb} malId={mal.malId} malType="anime" /></span>
             </div>
             {genres && <p className="af-details-genres">{genres}</p>}
             <RatingProblem name="IMDb" rating={imdb} /><RatingProblem name="MyAnimeList" rating={mal} />

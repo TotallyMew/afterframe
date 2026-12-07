@@ -44,7 +44,7 @@ function EpisodeThumbnail({
   const fallback = <span className="af-still-fallback" aria-hidden="true"><Icon name="film" /></span>;
   if (image && protect) {
     return (
-      <button type="button" className="af-still" aria-label={`Reveal thumbnail for ${episodeName}`}
+      <button type="button" className={`af-still ${revealed ? 'is-revealed' : ''}`} aria-label={`${revealed ? 'Hide' : 'Reveal'} thumbnail for ${episodeName}`}
         aria-pressed={revealed} onClick={onToggleReveal}>
         <Artwork src={image} className={revealed ? undefined : 'af-blurred'} loading="lazy" fallback={fallback} />
         <span className="af-eye"><Icon name="eye" /><span>{revealed ? 'Hide' : 'Reveal'}</span></span>

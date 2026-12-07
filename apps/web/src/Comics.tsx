@@ -585,7 +585,7 @@ function ComicDetailsHero({
             <div className="af-meta af-details-meta af-title-facts">
               <span>{comicFacts(item, false)}</span>
               {chapterFact && <a href="#chapters" className="af-fact-link af-tabular">{chapterFact}</a>}
-              <span className="af-title-scores"><Score mal={mal.value} /></span>
+              <span className="af-title-scores"><Score mal={mal.value} malId={item.malId} malType="manga" /></span>
             </div>
             {item.genres?.length ? <p className="af-details-genres">{item.genres.slice(0, 3).map(g => g.name).join(', ')}</p> : null}
             <RatingProblem name="MyAnimeList" rating={mal} />

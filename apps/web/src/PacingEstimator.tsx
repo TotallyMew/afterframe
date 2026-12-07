@@ -421,42 +421,70 @@ function FinishPlan({ estimate, unit, dailyMinutes, pace, options, onPaceChange,
   headingPrefix?: string;
 }>) {
   const id = useId();
+  const [open, setOpen] = useState(false);
+  const [explainOpen, setExplainOpen] = useState(false);
+  const panelId = `${id}-panel`;
+  const explainId = `${id}-explain`;
   const dailyCadence = estimate.daysNeeded === 1 ? 'today' : 'per day';
   return (
-    <section className="af-pacing-card" aria-label={unit === 'episode' ? 'Time to finish estimator' : 'Reading time estimator'}>
-      <div className="af-pacing-copy">
-        <div className="af-pacing-result" role="status" aria-atomic="true">
-          <h2 className="af-pacing-heading">
-            {headingPrefix ? `${headingPrefix} · ` : ''}
-            {estimate.daysNeeded === 1 ? 'Finish today' : <>Finish around <span>{estimate.finishDateLabel}</span></>}
-          </h2>
-          <p className="af-pacing-workload">
-            <span>{estimate.remainingUnits} {unit}{estimate.remainingUnits === 1 ? '' : 's'} left</span>
-            <span aria-hidden="true"> · </span>
-            <span>About {estimate.formattedTime} {unit === 'episode' ? 'to watch' : 'to read'}</span>
-            <span className="sr-only"> At about {dailyMinutes} {dailyCadence}.</span>
-          </p>
+    <section className={`af-pacing-card ${open ? 'is-open' : ''}`} aria-label={unit === 'episode' ? 'Time to finish estimator' : 'Reading time estimator'}>
+      <div className="af-pacing-header">
+        <div className="af-pacing-copy">
+          <div className="af-pacing-result" role="status" aria-atomic="true">
+            <h2 className="af-pacing-heading">
+              {headingPrefix ? `${headingPrefix} · ` : ''}
+              {estimate.daysNeeded === 1 ? 'Finish today' : <>Finish around <span>{estimate.finishDateLabel}</span></>}
+            </h2>
+            <p className="af-pacing-workload">
+              <span>{estimate.remainingUnits} {unit}{estimate.remainingUnits === 1 ? '' : 's'} left</span>
+              <span aria-hidden="true"> · </span>
+              <span>About {estimate.formattedTime} {unit === 'episode' ? 'to watch' : 'to read'}</span>
+              <span className="sr-only"> At about {dailyMinutes} {dailyCadence}.</span>
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="af-pacing-toggle"
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={() => setOpen(v => !v)}
+        >
+          <span>Adjust pace</span>
+        </button>
+      </div>
+      <div id={panelId} className={`af-pacing-collapse ${open ? 'is-open' : ''}`}>
+        <div className="af-pacing-collapse-inner">
+          <div className="af-pacing-controls">
+            {paceControls ?? <><label id={`${id}-label`} htmlFor={`${id}-pace`}>Daily pace</label>
+            <AfSelect
+              id={`${id}-pace`}
+              ariaLabelledBy={`${id}-label`}
+              className="af-pacing-select"
+              value={pace}
+              options={options ?? []}
+              onChange={onPaceChange}
+            /></>}
+            <p className="af-pacing-daily" aria-hidden="true">About {dailyMinutes} {dailyCadence}</p>
+            <div className={`af-pacing-explanation ${explainOpen ? 'is-open' : ''}`}>
+              <button
+                type="button"
+                className="af-pacing-explain-toggle"
+                aria-expanded={explainOpen}
+                aria-controls={explainId}
+                onClick={() => setExplainOpen(v => !v)}
+              >
+                How it&apos;s estimated
+              </button>
+              <div id={explainId} className={`af-pacing-explain-collapse ${explainOpen ? 'is-open' : ''}`}>
+                <div className="af-pacing-explain-inner">
+                  <p>{explanation} {estimate.daysNeeded === 1 ? 'Starts today.' : `About ${estimate.daysNeeded} days, starting today.`}</p>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
-      <details className="af-pacing-disclosure">
-        <summary>Adjust pace</summary>
-      <div className="af-pacing-controls">
-        {paceControls ?? <><label id={`${id}-label`} htmlFor={`${id}-pace`}>Daily pace</label>
-        <AfSelect
-          id={`${id}-pace`}
-          ariaLabelledBy={`${id}-label`}
-          className="af-pacing-select"
-          value={pace}
-          options={options ?? []}
-          onChange={onPaceChange}
-        /></>}
-        <p className="af-pacing-daily" aria-hidden="true">About {dailyMinutes} {dailyCadence}</p>
-        <details className="af-pacing-explanation">
-          <summary>How it's estimated</summary>
-          <p>{explanation} {estimate.daysNeeded === 1 ? 'Starts today.' : `About ${estimate.daysNeeded} days, starting today.`}</p>
-        </details>
-      </div>
-      </details>
     </section>
   );
 }

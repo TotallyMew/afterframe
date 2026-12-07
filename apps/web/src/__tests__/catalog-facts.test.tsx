@@ -99,3 +99,24 @@ it('skips live /api/catalog/facts for already-rated released titles and reuses s
   expect(secondUpdates[0]['movie-10'].rating?.score).toBe(8.4);
   expect(secondUpdates[0]['tv-11'].mal).toBe(8.92);
 });
+
+it('links IMDb and MAL ratings to external pages in a new tab when valid IDs are provided', () => {
+  const { rerender } = render(<Score rating={{ score: 9.1, votes: 50000 }} mal={8.95} imdbId="tt0111161" malId={52991} malType="anime" />);
+  const imdbLink = screen.getByRole('link', { name: /IMDb 9\.1/i });
+  expect(imdbLink.getAttribute('href')).toBe('https://www.imdb.com/title/tt0111161/');
+  expect(imdbLink.getAttribute('target')).toBe('_blank');
+  expect(imdbLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+  const malLink = screen.getByRole('link', { name: /MyAnimeList 8\.95/i });
+  expect(malLink.getAttribute('href')).toBe('https://myanimelist.net/anime/52991');
+  expect(malLink.getAttribute('target')).toBe('_blank');
+  expect(malLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+  rerender(<Score mal={9.05} malId={126287} malType="manga" />);
+  const mangaMalLink = screen.getByRole('link', { name: /MyAnimeList 9\.05/i });
+  expect(mangaMalLink.getAttribute('href')).toBe('https://myanimelist.net/manga/126287');
+
+  // Invalid IDs stay plain non-link spans
+  rerender(<Score rating={{ score: 7.5 }} mal={7.2} imdbId="javascript:alert(1)" malId={-5} />);
+  expect(screen.queryByRole('link')).toBeNull();
+});
