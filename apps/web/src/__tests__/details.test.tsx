@@ -69,6 +69,59 @@ describe('Episode ratings navigation', () => {
     expect(screen.getByRole('link', { name: /Play S1 E1:.*rated 9.0/ })).toBeTruthy();
     expect(screen.getByLabelText(/S1 E2:.*not rated/)).toBeTruthy();
   });
+
+  it('identifies IMDb and TMDB scores visibly and in accessible names', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ seasons: [
+      { season_number: 1, name: 'Season 1', episodes: [
+        { ...episode(1), vote_average: 9.1, rating_source: 'imdb' },
+        { ...episode(2), vote_average: 7.2, rating_source: 'tmdb' },
+      ] },
+    ] }));
+    render(<EpisodeRatingsHeatmap item={item} controls={makeControls()} />);
+    const imdb = await screen.findByRole('link', { name: /Play S1 E1:.*rated 9.1 · IMDb/ });
+    const tmdb = screen.getByRole('link', { name: /Play S1 E2:.*rated 7.2 · TMDB/ });
+    expect(within(imdb).getByText('IMDb')).toBeTruthy();
+    expect(within(tmdb).getByText('TMDB')).toBeTruthy();
+  });
+
+  it('requests IMDb scores for later pages and seasons without hiding unrated seasons', async () => {
+    const seasons = [
+      { season_number: 1, name: 'Season 1', episodes: Array.from({ length: 31 }, (_, i) => ({ ...episode(i + 1), vote_average: i < 30 ? 8.2 : null })) },
+      { season_number: 2, name: 'Season 2', episodes: [{ ...episode(1), vote_average: null }] },
+    ];
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input), window.location.origin);
+      const current = structuredClone(seasons);
+      if (url.searchParams.get('page') === '1') current[0].episodes[30].vote_average = 9.5;
+      if (url.searchParams.get('season') === '2') current[1].episodes[0].vote_average = 8.7;
+      return Response.json({ seasons: current });
+    });
+    render(<EpisodeRatingsHeatmap item={item} controls={makeControls()} />);
+    await screen.findByRole('link', { name: /Play S1 E1:/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Next episode ratings' }));
+    expect(await screen.findByRole('link', { name: /Play S1 E31:.*rated 9.5/ })).toBeTruthy();
+    expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/ratings-map?season=1&page=1'))).toBe(true);
+    await choose('Ratings season', 'Season 2');
+    expect(await screen.findByRole('link', { name: /Play S2 E1:.*rated 8.7/ })).toBeTruthy();
+    expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/ratings-map?season=2&page=0'))).toBe(true);
+  });
+
+  it('retains the grid and supports retry when a page update fails', async () => {
+    let recover = false;
+    const seasons = [{ season_number: 1, name: 'Season 1', episodes: Array.from({ length: 31 }, (_, i) => episode(i + 1)) }];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input).includes('page=1') && !recover) return Response.json({ error: 'Unavailable' }, { status: 503 });
+      return Response.json({ seasons });
+    });
+    render(<EpisodeRatingsHeatmap item={item} controls={makeControls()} />);
+    await screen.findByRole('link', { name: /Play S1 E1:/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Next episode ratings' }));
+    await screen.findByRole('alert');
+    expect(screen.getByRole('link', { name: /Play S1 E31:/ })).toBeTruthy();
+    recover = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry ratings' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
 });
 
 function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls {

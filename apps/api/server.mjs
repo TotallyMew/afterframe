@@ -522,7 +522,7 @@ async function handleImdbAndFactsRoutes(request, response, pathname, searchParam
   return UNHANDLED;
 }
 
-async function handleTitleExtraRoutes(request, response, pathname, send) {
+async function handleTitleExtraRoutes(request, response, pathname, searchParams, send) {
   const related = /^\/api\/(movie|tv)\/([1-9]\d{0,9})\/related$/.exec(pathname);
   if (related) {
     if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
@@ -534,7 +534,14 @@ async function handleTitleExtraRoutes(request, response, pathname, send) {
   if (ratingsMapRoute) {
     if (enforceRateLimit(request, response, 'ratings-map', { limit: 20, windowMs: 60_000 })) return;
     if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
-    return send(200, await tvRatingsMap(ratingsMapRoute[1]), publicCatalogCache);
+    const season = searchParams.get('season');
+    const page = searchParams.get('page');
+    if ((season !== null && !/^[1-9]\d{0,3}$/.test(season)) || (page !== null && !/^(0|[1-9]\d{0,3})$/.test(page))) {
+      return send(400, { error: 'Invalid ratings season or page.' });
+    }
+    return send(200, await tvRatingsMap(ratingsMapRoute[1], {
+      season: Number(season || 0), page: Number(page || 0), clientIp: clientAddress(request),
+    }), publicCatalogCache);
   }
   const universeRoute = /^\/api\/title\/(movie|tv)\/([1-9]\d{0,9})\/universe$/.exec(pathname);
   if (universeRoute) {
@@ -671,7 +678,7 @@ async function dispatchGetRoutes(request, response, pathname, searchParams, send
   if (animeResult !== UNHANDLED) return animeResult;
   const imdbResult = await handleImdbAndFactsRoutes(request, response, pathname, searchParams, send);
   if (imdbResult !== UNHANDLED) return imdbResult;
-  const extraResult = await handleTitleExtraRoutes(request, response, pathname, send);
+  const extraResult = await handleTitleExtraRoutes(request, response, pathname, searchParams, send);
   if (extraResult !== UNHANDLED) return extraResult;
   const segmentResult = await handleSegmentsAndArchiveRoutes(request, response, pathname, searchParams, send);
   if (segmentResult !== UNHANDLED) return segmentResult;

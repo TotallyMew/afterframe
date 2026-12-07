@@ -86,15 +86,40 @@ async function fetchSeasonRatings(id, entry) {
       vote_average: typeof ep.vote_average === 'number' && ep.vote_average > 0 ? Math.round(ep.vote_average * 10) / 10 : null,
       vote_count: typeof ep.vote_count === 'number' ? ep.vote_count : 0,
       air_date: ep.air_date || undefined,
-    }));
+      rating_source: ep.vote_average > 0 ? 'tmdb' : null,
+      source_season_number: ep.source_season_number ?? entry.season_number,
+      source_episode_number: ep.source_episode_number ?? ep.episode_number,
+    })).sort((a, b) => a.episode_number - b.episode_number);
     return { season_number: entry.season_number, name: entry.name || `Season ${entry.season_number}`, episodes };
   } catch {
     return { season_number: entry.season_number, name: entry.name || `Season ${entry.season_number}`, episodes: [] };
   }
 }
 
-export async function tvRatingsMap(id) {
-  return cacheMetadata(`ratings-map:v2:tv:${id}`, 12 * 3600000, async () => {
+const ratingsPageSize = 30;
+const imdbIdPattern = /^tt\d{7,12}$/;
+
+async function imdbEpisodeRating(id, episode, clientIp) {
+  if (!episode.air_date || episode.air_date > new Date().toISOString().slice(0, 10)) return episode;
+  try {
+    const season = episode.source_season_number;
+    const number = episode.source_episode_number;
+    const imdbId = await cacheMetadata(`ratings-map:episode-id:tv:${id}:${season}:${number}`,
+      value => value ? 30 * 86400000 : 3600000, async () => {
+        const external = await tmdb(`/tv/${id}/season/${season}/episode/${number}/external_ids`);
+        return imdbIdPattern.test(external?.imdb_id || '') ? external.imdb_id : null;
+      });
+    if (!imdbId) return episode;
+    const rating = await imdbRating(imdbId, true, clientIp);
+    return rating ? { ...episode, vote_average: rating.score, vote_count: rating.votes, rating_source: 'imdb', imdb_id: imdbId } : episode;
+  } catch {
+    // Keep genuine TMDB scores available during an IMDb/OMDb outage or quota limit.
+    return episode;
+  }
+}
+
+export async function tvRatingsMap(id, { season = 0, page = 0, clientIp = '' } = {}) {
+  const data = await cacheMetadata(`ratings-map:v3:tv:${id}`, 12 * 3600000, async () => {
     const details = await titleMetadata('tv', id);
     const regular = (details?.seasons ?? [])
       .filter(entry => entry.season_number > 0 && entry.episode_count > 0)
@@ -106,6 +131,21 @@ export async function tvRatingsMap(id) {
     });
     return { seasons: seasons.filter(Boolean) };
   });
+  const selected = season ? data.seasons.find(entry => entry.season_number === season) : data.seasons.find(entry => entry.episodes.length > 0);
+  if (!selected) return data;
+  const episodes = selected.episodes.slice(page * ratingsPageSize, (page + 1) * ratingsPageSize);
+  if (!episodes.length) return data;
+  const rated = await cacheMetadata(`ratings-map:imdb:v1:tv:${id}:${selected.season_number}:${page}`,
+    values => values.every(ep => ep.rating_source === 'imdb') ? 12 * 3600000 : 3600000, async () => {
+      const results = new Array(episodes.length);
+      await runWorkerQueue(episodes, 4, async (episode, index) => {
+        results[index] = await imdbEpisodeRating(id, episode, clientIp);
+      });
+      return results;
+    });
+  const byNumber = new Map(rated.map(ep => [ep.episode_number, ep]));
+  return { seasons: data.seasons.map(entry => entry === selected
+    ? { ...entry, episodes: entry.episodes.map(ep => byNumber.get(ep.episode_number) ?? ep) } : entry) };
 }
 
 async function loadVirtualAnimeSeason(id, seasonNumber, parent, refresh) {

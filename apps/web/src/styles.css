@@ -2208,6 +2208,7 @@ h3:focus:not(:focus-visible) {
   font-weight: 500;
 }
 .af-heatmap-score { font-size: 1rem; font-weight: 700; }
+.af-heatmap-rating-source { font-size: .625rem; line-height: 1.2; }
 .af-heatmap-cell {
   display: grid;
   place-items: center;

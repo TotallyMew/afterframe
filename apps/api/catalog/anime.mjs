@@ -378,6 +378,8 @@ export function sliceVirtualSeason(rawS1Data, vSeason) {
     .filter(ep => Number.isSafeInteger(ep?.episode_number) && ep.episode_number >= vSeason.start && ep.episode_number <= vSeason.end)
     .map(ep => ({
       ...ep,
+      source_season_number: ep.source_season_number ?? ep.season_number ?? 1,
+      source_episode_number: ep.source_episode_number ?? ep.episode_number,
       season_number: vSeason.season,
       episode_number: ep.episode_number - vSeason.start + 1,
     }));

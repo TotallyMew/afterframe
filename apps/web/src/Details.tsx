@@ -134,7 +134,7 @@ function TrailerModal({ video, title, open, onOpenChange }: Readonly<{
 type RatingsMapSeason = {
   season_number: number;
   name: string;
-  episodes: { episode_number: number; name: string; vote_average: number | null; vote_count: number; air_date?: string }[];
+  episodes: { episode_number: number; name: string; vote_average: number | null; vote_count: number; air_date?: string; rating_source?: 'imdb' | 'tmdb' | null }[];
 };
 
 function ratingTier(score: number): 'great' | 'good' | 'mixed' | 'low' {
@@ -156,6 +156,8 @@ export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title
   const [visible, setVisible] = useState(false);
   const [seasons, setSeasons] = useState<RatingsMapSeason[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [ratingsPending, setRatingsPending] = useState(false);
+  const [ratingsAttempt, setRatingsAttempt] = useState(0);
   const [sourceMode, setSourceMode] = useState<'catalog' | 'personal'>('catalog');
   const [selection, setSelection] = useState<{ season: number | null; page: number }>({ season: null, page: 0 });
 
@@ -178,13 +180,18 @@ export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title
   useEffect(() => {
     if (!visible) return;
     const task = new AbortController();
-    request<{ seasons: RatingsMapSeason[] }>(`/api/tv/${item.id}/ratings-map`, { signal: task.signal })
+    setRatingsPending(true);
+    setFailed(false);
+    const query = selection.season !== null || selection.page > 0
+      ? `?${selection.season !== null ? `season=${selection.season}&` : ''}page=${selection.page}` : '';
+    request<{ seasons: RatingsMapSeason[] }>(`/api/tv/${item.id}/ratings-map${query}`, { signal: task.signal })
       .then(data => {
         if (!task.signal.aborted && Array.isArray(data.seasons)) setSeasons(data.seasons);
       })
-      .catch(() => { if (!task.signal.aborted) setFailed(true); });
+      .catch(() => { if (!task.signal.aborted) setFailed(true); })
+      .finally(() => { if (!task.signal.aborted) setRatingsPending(false); });
     return () => task.abort();
-  }, [visible, item.id]);
+  }, [visible, item.id, selection.season, selection.page, ratingsAttempt]);
 
   const personalRatingsCount = useMemo(
     () => Object.keys(controls.library.ratings).filter(key => key.startsWith(`${item.key}/`)).length,
@@ -192,10 +199,9 @@ export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title
   );
 
   const populated = useMemo(
-    () => (seasons ?? []).filter(s => s.episodes.some(ep => (ep.vote_average != null && ep.vote_average > 0)
-      || savedRating(controls.library.ratings[episodeKey(item, { episode_number: ep.episode_number, name: ep.name, season_number: s.season_number })]) > 0))
+    () => (seasons ?? []).filter(s => s.episodes.length > 0)
       .sort((a, b) => a.season_number - b.season_number),
-    [seasons, controls.library.ratings, item],
+    [seasons],
   );
   const activeSeason = populated.find(s => s.season_number === selection.season) ?? populated[0];
   const episodes = useMemo(
@@ -212,13 +218,13 @@ export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title
     return { value: String(index), label: first === last ? `Episode ${first}` : `Episodes ${first}–${last}` };
   });
 
-  if (failed || (seasons !== null && populated.length === 0)) return null;
+  if ((failed && seasons === null) || (seasons !== null && populated.length === 0)) return null;
 
   return <section ref={hostRef} className="af-section af-heatmap-section" id="ratings-map" aria-labelledby="ratings-map-heading">
     <header className="af-section-head">
       <div>
         <h2 id="ratings-map-heading">Ratings by episode</h2>
-        <p className="af-meta">Select any episode score to start watching</p>
+        <p className="af-meta">IMDb scores, with TMDB fallback. Select a score to start watching.</p>
       </div>
       <div className="af-heatmap-controls">
         {personalRatingsCount > 0 && (
@@ -266,17 +272,19 @@ export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title
             onChange={value => setSelection({ season: activeSeason.season_number, page: Number(value) })}
           />}
         </div>
-        <ol className="af-heatmap-grid" aria-label={`${activeSeason.name} episode ratings`}>
+        <ol className="af-heatmap-grid" role="list" aria-label={`${activeSeason.name} episode ratings`} aria-busy={ratingsPending || undefined}>
           {visibleEpisodes.map(ep => {
             const season = activeSeason.season_number;
             const myScore = savedRating(controls.library.ratings[episodeKey(item, { episode_number: ep.episode_number, name: ep.name, season_number: season })]);
             const score = sourceMode === 'personal' ? (myScore > 0 ? myScore : null) : ep.vote_average;
             const playable = isAired(ep);
+            const source = sourceMode === 'personal' ? 'Yours' : ep.rating_source === 'imdb' ? 'IMDb' : 'TMDB';
             const mySuffix = myScore > 0 && sourceMode === 'catalog' ? ` · Your rating ${myScore}/10` : '';
-            const label = `S${season} E${ep.episode_number}: ${ep.name}, ${score == null ? 'not rated' : `rated ${score.toFixed(1)}${mySuffix}`}`;
+            const label = `S${season} E${ep.episode_number}: ${ep.name}, ${score == null ? 'not rated' : `rated ${score.toFixed(1)} · ${source}${mySuffix}`}`;
             const content = <>
               <span className="af-heatmap-episode">E{ep.episode_number}</span>
               <strong className="af-heatmap-score">{score == null ? '–' : sourceMode === 'personal' ? score : score.toFixed(1)}</strong>
+              {score != null && <span className="af-heatmap-rating-source">{source}</span>}
             </>;
             return <li key={ep.episode_number}>
               {playable && score != null ? <a
@@ -288,7 +296,7 @@ export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title
               >{content}</a> : <span
                 className={`af-heatmap-cell ${score == null ? 'is-unrated' : 'is-upcoming'}`}
                 data-tier={score == null ? undefined : ratingTier(score)}
-                aria-label={`${label}${playable ? '' : ', not aired yet'}`}
+                role="img" aria-label={`${label}${playable ? '' : ', not aired yet'}`}
                 title={label}
               >{content}</span>}
             </li>;
@@ -296,6 +304,7 @@ export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title
         </ol>
         <div className="af-heatmap-footer">
           <p className="af-meta" role="status">Showing {pageStart + 1}–{pageStart + visibleEpisodes.length} of {episodes.length} episodes</p>
+          {failed && <p className="af-meta" role="alert">Couldn’t update these ratings. <button type="button" className="af-text-link" onClick={() => setRatingsAttempt(value => value + 1)}>Retry ratings</button></p>}
           {pageCount > 1 && <nav className="af-heatmap-pagination" aria-label="Episode ratings pages">
             <button type="button" className="af-button af-secondary af-control-compact" disabled={page === 0}
               aria-label="Previous episode ratings" onClick={() => setSelection({ season: activeSeason.season_number, page: page - 1 })}>
