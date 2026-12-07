@@ -1,0 +1,51 @@
+name: Production Uptime Monitor
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  healthcheck:
+    name: Check Afterframe Health & Status
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify /api/health and /api/status
+        env:
+          AFTERFRAME_PUBLIC_URL: ${{ vars.AFTERFRAME_PUBLIC_URL || 'https://web-production-ad1cb218.up.railway.app' }}
+        run: |
+          node -e '
+            const base = process.env.AFTERFRAME_PUBLIC_URL.replace(/\/+$/, "");
+            async function check(path, validate) {
+              let lastErr = null;
+              for (let attempt = 1; attempt <= 3; attempt++) {
+                try {
+                  const res = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(10000), redirect: "error" });
+                  const text = await res.text();
+                  if (res.status !== 200) throw new Error(`${path} returned HTTP ${res.status}: ${text.slice(0, 120)}`);
+                  const json = JSON.parse(text);
+                  validate(json, res.headers);
+                  return json;
+                } catch (err) {
+                  lastErr = err;
+                  if (attempt < 3) await new Promise(r => setTimeout(r, 3000));
+                }
+              }
+              throw lastErr;
+            }
+            Promise.all([
+              check("/api/health", (body, headers) => {
+                if (body.status !== "ok") throw new Error("Unhealthy status payload");
+                if (!headers.get("content-security-policy")) throw new Error("Missing CSP header");
+                if (!headers.get("strict-transport-security")) throw new Error("Missing HSTS header");
+              }),
+              check("/api/status", body => {
+                if (typeof body.connected !== "boolean") throw new Error("Invalid /api/status payload");
+              }),
+            ]).then(() => console.log("Afterframe production healthcheck passed."))
+              .catch(err => { console.error(err); process.exit(1); });
+          '

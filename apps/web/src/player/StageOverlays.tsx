@@ -175,8 +175,8 @@ function VideoErrorOverlay({
     <p>The video could not load.</p>
     <div className="af-actions">
       <button type="button" className="af-button af-secondary" onClick={onRetry}>Retry</button>
-      {!direct
-        ? <button type="button" className="af-button af-primary" onClick={onTryDirect}>Try direct stream</button>
+      {direct
+        ? <button type="button" className="af-button af-primary" onClick={onTryDirect}>Try relay stream</button>
         : sourcePage && <a className="af-button af-primary" href={sourcePage} target="_blank" rel="noopener noreferrer">Open source</a>}
     </div>
   </div>;

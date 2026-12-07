@@ -3,8 +3,10 @@ import { promisify } from 'node:util';
 import { comicChapterIdPattern, comicIdPattern } from '@afterframe/shared/comic-ids';
 import { preferenceDefaults } from '@afterframe/shared/playback';
 import { hasUnwatchedRelease, isSpecialEpisodeKey, ratingOnTen, watchStatuses, watchStatus } from '@afterframe/shared/library';
-import { isPrivateIp } from '../http-settings.mjs';
+import { isPrivateIp, publicOrigin } from '../http-settings.mjs';
+import { logSecurityEvent } from '../security-log.mjs';
 import { openAccountStorage } from './account-storage.mjs';
+import { verifyTurnstile } from './turnstile.mjs';
 
 const db = await openAccountStorage();
 export const accountStorageHealth = db.health;
@@ -20,16 +22,42 @@ const maxAge = 30 * 24 * 60 * 60;
 const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${process.env.AFTERFRAME_ORIGIN ? '; Secure' : ''}`;
 const maxConcurrentHashes = 2;
 const maxQueuedHashes = 16;
+const maxQueuedHashesPerIp = 2;
 const maxSessionsPerAccount = 20;
 const maxLibraryRowsPerAccount = 25_000;
+const maxLibraryBytesPerAccount = 10 * 1024 * 1024;
+const maxPlaybackVersionsPerAccount = 30_000;
+const recoveryCodeTtlMs = 180 * 24 * 60 * 60 * 1000;
 const maxFollowedSeriesPerAccount = 150;
 const maxNotificationsPerAccount = 200;
 const readNotificationRetentionMs = 90 * 24 * 60 * 60 * 1000;
 const followStatusPriority = { watching: 0, completed: 1, hold: 2, planned: 3 };
 let activeHashes = 0;
 const hashQueue = [];
+const queuedHashesByIp = new Map();
 const attempts = new Map();
 const MAX_ATTEMPT_KEYS = 10_000;
+let signupDay = '';
+let dailySignups = 0;
+
+function maxRowBytesForKind(kind) {
+  return ['saved', 'reading', 'rewatches'].includes(kind) ? 65_536 : 16_384;
+}
+
+function minimalWatchedItem(item) {
+  return {
+    key: item.key,
+    type: item.type,
+    title: item.title,
+    ...(Number.isSafeInteger(item.id) ? { id: item.id } : {}),
+    ...(item.year ? { year: item.year } : {}),
+    ...(item.poster ? { poster: item.poster } : {}),
+    ...(item.originalLanguage ? { originalLanguage: item.originalLanguage } : {}),
+    ...(Array.isArray(item.genreIds) ? { genreIds: item.genreIds } : {}),
+    ...(Array.isArray(item.originCountries) ? { originCountries: item.originCountries } : {}),
+    ...(Number.isSafeInteger(item.totalEpisodes) ? { totalEpisodes: item.totalEpisodes } : {}),
+  };
+}
 
 function safeTimestamp(value, fallback, ceiling) {
   const numeric = typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : fallback;
@@ -50,10 +78,18 @@ export function clientAddress(request) {
   return remote;
 }
 
-async function derivePasswordHash(password, salt) {
+async function derivePasswordHash(password, salt, ip = 'unknown') {
   if (activeHashes >= maxConcurrentHashes) {
-    if (hashQueue.length >= maxQueuedHashes) return null;
-    await new Promise(resolve => hashQueue.push(resolve));
+    const ipQueued = queuedHashesByIp.get(ip) || 0;
+    if (hashQueue.length >= maxQueuedHashes || ipQueued >= maxQueuedHashesPerIp) return null;
+    queuedHashesByIp.set(ip, ipQueued + 1);
+    try {
+      await new Promise(resolve => hashQueue.push(resolve));
+    } finally {
+      const nextCount = (queuedHashesByIp.get(ip) || 1) - 1;
+      if (nextCount <= 0) queuedHashesByIp.delete(ip);
+      else queuedHashesByIp.set(ip, nextCount);
+    }
   }
   activeHashes++;
   try {
@@ -76,14 +112,26 @@ const removeSession = db.prepare('DELETE FROM sessions WHERE token_hash = ?');
 const removeAccountSessions = db.prepare('DELETE FROM sessions WHERE account_id = ?');
 const removeOtherSessions = db.prepare('DELETE FROM sessions WHERE account_id = ? AND token_hash <> ?');
 const updatePassword = db.prepare('UPDATE accounts SET salt = ?, password_hash = ? WHERE id = ?');
-const createRecovery = db.prepare('INSERT INTO recovery_codes VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET code_hash = excluded.code_hash');
-const consumeRecovery = db.prepare('DELETE FROM recovery_codes WHERE account_id = ? AND code_hash = ?');
+const deleteAccountRow = db.prepare('DELETE FROM accounts WHERE id = ?');
+const createRecovery = db.prepare('INSERT INTO recovery_codes (account_id, code_hash, expires) VALUES (?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET code_hash = excluded.code_hash, expires = excluded.expires');
+const hasRecovery = db.prepare('SELECT 1 AS ok FROM recovery_codes WHERE account_id = ? AND code_hash = ? AND (expires IS NULL OR expires > ?)');
+const consumeRecovery = db.prepare('DELETE FROM recovery_codes WHERE account_id = ? AND code_hash = ? AND (expires IS NULL OR expires > ?)');
+const deleteRecovery = db.prepare('DELETE FROM recovery_codes WHERE account_id = ?');
 const expireSessions = db.prepare('DELETE FROM sessions WHERE expires <= ?');
 const sessionAccount = db.prepare('SELECT accounts.id, accounts.username FROM sessions JOIN accounts ON accounts.id = sessions.account_id WHERE token_hash = ? AND expires > ?');
 const listLibrary = db.prepare('SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY rowid',
   'SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY sequence');
 const listVersions = db.prepare('SELECT kind, key, updated FROM playback_versions WHERE account_id = ?');
-const countLibraryRows = db.prepare("SELECT COUNT(*) AS total FROM library WHERE account_id = ? AND kind <> 'notifications'");
+const libraryUsage = db.prepare(
+  "SELECT COUNT(*) AS total, COALESCE(SUM(length(value)), 0) AS bytes FROM library WHERE account_id = ? AND kind <> 'notifications'",
+  "SELECT COUNT(*) AS total, COALESCE(SUM(octet_length(value)), 0) AS bytes FROM library WHERE account_id = ? AND kind <> 'notifications'");
+const libraryEtagStats = db.prepare(
+  'SELECT COUNT(*) AS total, COALESCE(SUM(length(value)), 0) AS bytes, COALESCE(MAX(rowid), 0) AS max_seq FROM library WHERE account_id = ?',
+  'SELECT COUNT(*) AS total, COALESCE(SUM(octet_length(value)), 0) AS bytes, COALESCE(MAX(sequence), 0) AS max_seq FROM library WHERE account_id = ?');
+const versionEtagStats = db.prepare('SELECT COUNT(*) AS total, COALESCE(MAX(updated), 0) AS max_upd FROM playback_versions WHERE account_id = ?');
+const prunePlaybackVersions = db.prepare(
+  'DELETE FROM playback_versions WHERE rowid IN (SELECT rowid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC LIMIT -1 OFFSET ?)',
+  'DELETE FROM playback_versions WHERE ctid IN (SELECT ctid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC OFFSET ?)');
 const setEntry = db.prepare('INSERT INTO library (account_id, kind, key, value) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, kind, key) DO UPDATE SET value = excluded.value');
 const removeEntry = db.prepare('DELETE FROM library WHERE account_id = ? AND kind = ? AND key = ?');
 const getEntry = db.prepare('SELECT value FROM library WHERE account_id = ? AND kind = ? AND key = ?');
@@ -168,8 +216,9 @@ function hashToken(token) {
 function sessionToken(request) {
   const header = request.headers.cookie;
   if (typeof header !== 'string' || !header) return undefined;
-  return /(?:^|;\s*)__Host-afterframe_session=([a-f0-9]{64})(?:;|$)/.exec(header)?.[1]
-    ?? /(?:^|;\s*)afterframe_session=([a-f0-9]{64})(?:;|$)/.exec(header)?.[1];
+  const hostCookie = /(?:^|;\s*)__Host-afterframe_session=([a-f0-9]{64})(?:;|$)/.exec(header)?.[1];
+  if (hostCookie || publicOrigin) return hostCookie;
+  return /(?:^|;\s*)afterframe_session=([a-f0-9]{64})(?:;|$)/.exec(header)?.[1];
 }
 
 export async function currentAccount(request) {
@@ -798,35 +847,71 @@ function pruneExpiredAttempts(now) {
   }
 }
 
-function recordAttemptKey(key, now) {
-  if (!attempts.has(key) && attempts.size >= MAX_ATTEMPT_KEYS) {
-    const oldest = attempts.keys().next().value;
-    if (oldest) attempts.delete(oldest);
+const attemptsPruneTimer = setInterval(() => pruneExpiredAttempts(Date.now()), 60_000);
+attemptsPruneTimer.unref();
+
+function recordAttemptKey(key, now, windowMs = 15 * 60_000) {
+  const existing = attempts.get(key);
+  if (existing && now < existing.expires) {
+    existing.count++;
+    return existing.count;
   }
-  const entry = attempts.get(key) || { count: 0, expires: now + 15 * 60000 };
-  entry.count++;
+  if (!attempts.has(key) && attempts.size >= MAX_ATTEMPT_KEYS) {
+    pruneExpiredAttempts(now);
+    if (attempts.size >= MAX_ATTEMPT_KEYS) {
+      const oldest = attempts.keys().next().value;
+      if (oldest) attempts.delete(oldest);
+    }
+  }
+  const entry = { count: 1, expires: now + windowMs };
   attempts.set(key, entry);
+  return entry.count;
+}
+
+function getAttemptCount(key, now) {
+  const entry = attempts.get(key);
+  if (!entry) return 0;
+  if (now >= entry.expires) {
+    attempts.delete(key);
+    return 0;
+  }
+  return entry.count;
+}
+
+async function computeAccountEtag(account) {
+  const [libStats, verStats, notifRows] = await Promise.all([
+    libraryEtagStats.get(account.id),
+    versionEtagStats.get(account.id),
+    listAccountNotifications.all(account.id),
+  ]);
+  const hash = createHash('sha256')
+    .update(`${account.id}:${account.username}:${libStats?.total || 0}:${libStats?.bytes || 0}:${libStats?.max_seq || 0}:${verStats?.total || 0}:${verStats?.max_upd || 0}`);
+  for (const row of notifRows) hash.update(`|${row.key}:${row.value}`);
+  return `W/"${hash.digest('hex').slice(0, 16)}"`;
 }
 
 async function handleGetAccount(request, account) {
-  const payload = { account, library: account ? await readLibrary(account.id) : null };
-  if (!account) return { code: 200, body: payload };
-  const etag = `W/"${createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16)}"`;
+  if (!account) return { code: 200, body: { account: null, library: null } };
+  const etag = await computeAccountEtag(account);
   const validators = request.headers?.['if-none-match']?.split(',').map(v => v.trim().replace(/^W\//, ''));
   const headers = { etag, 'cache-control': 'private, no-cache' };
   if (validators?.includes('*') || validators?.includes(etag.slice(2))) {
     return { code: 304, body: null, headers };
   }
-  return { code: 200, body: payload, headers };
+  return { code: 200, body: { account, library: await readLibrary(account.id) }, headers };
+}
+
+function clearSessionCookies(response) {
+  const cleared = cookie === legacyCookie
+    ? `${cookie}=; ${cookieFlags}; Max-Age=0`
+    : [`${cookie}=; ${cookieFlags}; Max-Age=0`, `${legacyCookie}=; ${cookieFlags}; Max-Age=0`];
+  response.setHeader('Set-Cookie', cleared);
 }
 
 async function handleSignOut(request, response) {
   const token = sessionToken(request);
   if (token) await removeSession.run(hashToken(token));
-  const cleared = cookie === legacyCookie
-    ? `${cookie}=; ${cookieFlags}; Max-Age=0`
-    : [`${cookie}=; ${cookieFlags}; Max-Age=0`, `${legacyCookie}=; ${cookieFlags}; Max-Age=0`];
-  response.setHeader('Set-Cookie', cleared);
+  clearSessionCookies(response);
   return { code: 200, body: { account: null } };
 }
 
@@ -837,30 +922,111 @@ async function handleRecoveryCode(request, account, body) {
     return status(400, 'Enter your current password to generate a recovery code.');
   }
   const now = Date.now();
-  pruneExpiredAttempts(now);
-  const limitKey = `recovery-code:${clientAddress(request)}:${account.id}`;
-  if ((attempts.get(limitKey)?.count || 0) >= 8) {
+  const ip = clientAddress(request);
+  const limitKey = `recovery-code:${ip}:${account.id}`;
+  if (getAttemptCount(limitKey, now) >= 8) {
+    logSecurityEvent('auth_rate_limited', { scope: 'recovery-code', ip, accountId: account.id });
     return status(429, 'Too many attempts. Try again in 15 minutes.');
   }
-  const attemptEntry = attempts.get(limitKey) || { count: 0, expires: now + 15 * 60000 };
-  attemptEntry.count++;
-  attempts.set(limitKey, attemptEntry);
+  recordAttemptKey(limitKey, now);
   const record = await accountById.get(account.id);
   if (!record) return status(401, 'Sign in first.');
-  const derived = await derivePasswordHash(currentPassword, record.salt);
+  const derived = await derivePasswordHash(currentPassword, record.salt, ip);
   if (!derived) return status(429, 'Too many account requests are in progress. Try again in a moment.');
   if (!timingSafeEqual(derived, Buffer.from(record.password_hash, 'hex'))) {
+    logSecurityEvent('auth_failed', { action: 'recovery-code', ip, accountId: account.id });
     return status(401, 'Current password is incorrect.');
   }
   attempts.delete(limitKey);
   const code = randomBytes(24).toString('hex');
-  await createRecovery.run(account.id, hashToken(code));
-  return { code: 200, body: { code } };
+  await createRecovery.run(account.id, hashToken(code), now + recoveryCodeTtlMs);
+  logSecurityEvent('recovery_code_generated', { ip, accountId: account.id });
+  return { code: 200, body: { code, expiresAt: now + recoveryCodeTtlMs } };
+}
+
+async function handleRevokeRecoveryCode(request, account) {
+  if (!account) return status(401, 'Sign in first.');
+  await deleteRecovery.run(account.id);
+  logSecurityEvent('recovery_code_revoked', { ip: clientAddress(request), accountId: account.id });
+  return { code: 200, body: { ok: true } };
+}
+
+async function handleChangePassword(request, response, account, body) {
+  if (!account) return status(401, 'Sign in first.');
+  const currentPassword = body?.currentPassword;
+  const newPassword = body?.newPassword;
+  if (typeof currentPassword !== 'string' || currentPassword.length < 8 || currentPassword.length > 128
+    || typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) {
+    return status(400, 'Enter your current password and a new password of 8–128 characters.');
+  }
+  const now = Date.now();
+  const ip = clientAddress(request);
+  const limitKey = `change-password:${ip}:${account.id}`;
+  if (getAttemptCount(limitKey, now) >= 8) {
+    logSecurityEvent('auth_rate_limited', { scope: 'change-password', ip, accountId: account.id });
+    return status(429, 'Too many attempts. Try again in 15 minutes.');
+  }
+  recordAttemptKey(limitKey, now);
+  const record = await accountById.get(account.id);
+  if (!record) return status(401, 'Sign in first.');
+  const derivedCurrent = await derivePasswordHash(currentPassword, record.salt, ip);
+  if (!derivedCurrent) return status(429, 'Too many account requests are in progress. Try again in a moment.');
+  if (!timingSafeEqual(derivedCurrent, Buffer.from(record.password_hash, 'hex'))) {
+    logSecurityEvent('auth_failed', { action: 'change-password', ip, accountId: account.id });
+    return status(401, 'Current password is incorrect.');
+  }
+  const salt = randomBytes(24).toString('hex');
+  const nextHash = await derivePasswordHash(newPassword, salt, ip);
+  if (!nextHash) return status(429, 'Too many account requests are in progress. Try again in a moment.');
+  const nextToken = randomBytes(32).toString('hex');
+  await db.transaction(async () => {
+    await db.lockAccount(account.id);
+    await updatePassword.run(salt, nextHash.toString('hex'), account.id);
+    await removeAccountSessions.run(account.id);
+    await addSession.run(hashToken(nextToken), account.id, Date.now() + maxAge * 1000);
+  });
+  attempts.delete(limitKey);
+  response.setHeader('Set-Cookie', `${cookie}=${nextToken}; ${cookieFlags}; Max-Age=${maxAge}`);
+  logSecurityEvent('password_changed', { ip, accountId: account.id });
+  return { code: 200, body: { ok: true } };
+}
+
+async function handleDeleteAccount(request, response, account, body) {
+  if (!account) return status(401, 'Sign in first.');
+  const password = body?.password;
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+    return status(400, 'Enter your password to delete this account.');
+  }
+  const now = Date.now();
+  const ip = clientAddress(request);
+  const limitKey = `delete-account:${ip}:${account.id}`;
+  if (getAttemptCount(limitKey, now) >= 5) {
+    logSecurityEvent('auth_rate_limited', { scope: 'delete-account', ip, accountId: account.id });
+    return status(429, 'Too many attempts. Try again in 15 minutes.');
+  }
+  recordAttemptKey(limitKey, now);
+  const record = await accountById.get(account.id);
+  if (!record) return status(401, 'Sign in first.');
+  const derived = await derivePasswordHash(password, record.salt, ip);
+  if (!derived) return status(429, 'Too many account requests are in progress. Try again in a moment.');
+  if (!timingSafeEqual(derived, Buffer.from(record.password_hash, 'hex'))) {
+    logSecurityEvent('auth_failed', { action: 'delete-account', ip, accountId: account.id });
+    return status(401, 'Password is incorrect.');
+  }
+  await db.transaction(async () => {
+    await db.lockAccount(account.id);
+    await deleteAccountRow.run(account.id);
+  });
+  attempts.delete(limitKey);
+  clearSessionCookies(response);
+  logSecurityEvent('account_deleted', { ip, accountId: account.id });
+  return { code: 200, body: { account: null, deleted: true } };
 }
 
 async function handleRevokeOther(request, account) {
   if (!account) return status(401, 'Sign in first.');
   await removeOtherSessions.run(account.id, hashToken(sessionToken(request)));
+  logSecurityEvent('sessions_revoked', { ip: clientAddress(request), accountId: account.id });
   return { code: 200, body: { ok: true } };
 }
 
@@ -925,12 +1091,27 @@ function resolvePreviousRevision(version, prior) {
 }
 
 function applyLibraryEntryChange({ accountId, kind, key, entry, timestamp, expectedAt }) {
+  const serialized = entry === null ? null : JSON.stringify(entry);
+  const nextBytes = serialized === null ? 0 : Buffer.byteLength(serialized, 'utf8');
+  if (nextBytes > maxRowBytesForKind(kind)) {
+    return Promise.resolve(status(413, 'This library entry exceeds the maximum allowed size.'));
+  }
   return db.transaction(async () => {
     await db.lockAccount(accountId);
     const entryBefore = await getEntry.get(accountId, kind, key);
-    if (!entryBefore && entry !== null) {
-      const count = Number((await countLibraryRows.get(accountId))?.total || 0);
-      if (count >= maxLibraryRowsPerAccount) return status(400, 'Library storage limit reached.');
+    const prevBytes = entryBefore?.value ? Buffer.byteLength(entryBefore.value, 'utf8') : 0;
+    if (serialized !== null) {
+      const usage = await libraryUsage.get(accountId);
+      const totalRows = Number(usage?.total || 0);
+      const totalBytes = Number(usage?.bytes || 0);
+      if (!entryBefore && totalRows >= maxLibraryRowsPerAccount) {
+        logSecurityEvent('storage_quota_exceeded', { accountId, kind, reason: 'rows' });
+        return status(400, 'Library storage limit reached.');
+      }
+      if (totalBytes - prevBytes + nextBytes > maxLibraryBytesPerAccount) {
+        logSecurityEvent('storage_quota_exceeded', { accountId, kind, reason: 'bytes' });
+        return status(400, 'Library storage limit reached.');
+      }
     }
     const prior = JSON.parse(entryBefore?.value || 'null');
     const previous = resolvePreviousRevision(await getVersion.get(accountId, kind, key), prior);
@@ -938,9 +1119,12 @@ function applyLibraryEntryChange({ accountId, kind, key, entry, timestamp, expec
       return { code: 200, body: { ok: true, stale: true } };
     }
     const revision = Math.max(previous + 1, timestamp);
-    if (entry === null) await removeEntry.run(accountId, kind, key);
-    else await setEntry.run(accountId, kind, key, JSON.stringify(entry));
+    if (serialized === null) await removeEntry.run(accountId, kind, key);
+    else await setEntry.run(accountId, kind, key, serialized);
     await setVersion.run(accountId, kind, key, revision);
+    if (serialized === null) {
+      await prunePlaybackVersions.run(accountId, maxPlaybackVersionsPerAccount);
+    }
     return { code: 200, body: { ok: true, revision, prior } };
   });
 }
@@ -989,8 +1173,21 @@ function collectImportOps(incoming) {
 }
 
 function recordImportedEntry(state, composite, kind, key, entry, version, isNew) {
-  state.writes.push({ kind, key, serialized: JSON.stringify(entry), version });
+  const serialized = JSON.stringify(entry);
+  const nextBytes = Buffer.byteLength(serialized, 'utf8');
+  if (nextBytes > maxRowBytesForKind(kind)) {
+    state.skipped++;
+    return;
+  }
+  const prevBytes = state.byteMap.get(composite) || 0;
+  if (state.totalBytes - prevBytes + nextBytes > maxLibraryBytesPerAccount) {
+    state.skipped++;
+    return;
+  }
+  state.writes.push({ kind, key, serialized, version });
   if (isNew) state.rowCount++;
+  state.totalBytes = state.totalBytes - prevBytes + nextBytes;
+  state.byteMap.set(composite, nextBytes);
   state.existingMap.set(composite, entry);
   state.versionMap.set(composite, version);
   state.counts[kind]++;
@@ -1035,10 +1232,22 @@ function planSingleImportOp({ kind, key, entry }, state) {
 
 function planLibraryImport(validOps, existingRows, existingVersionRows, now, counts) {
   const existingMap = new Map();
-  for (const row of existingRows) existingMap.set(`${row.kind}\0${row.key}`, JSON.parse(row.value));
+  const byteMap = new Map();
+  let rowCount = 0;
+  let totalBytes = 0;
+  for (const row of existingRows) {
+    const composite = `${row.kind}\0${row.key}`;
+    existingMap.set(composite, JSON.parse(row.value));
+    if (row.kind !== 'notifications') {
+      const size = Buffer.byteLength(row.value, 'utf8');
+      rowCount++;
+      totalBytes += size;
+      byteMap.set(composite, size);
+    }
+  }
   const versionMap = new Map();
   for (const row of existingVersionRows) versionMap.set(`${row.kind}\0${row.key}`, Number(row.updated));
-  const state = { existingMap, versionMap, rowCount: existingRows.length, now, counts, writes: [], skipped: 0, totalImported: 0 };
+  const state = { existingMap, byteMap, versionMap, rowCount, totalBytes, now, counts, writes: [], skipped: 0, totalImported: 0 };
   for (const op of validOps) planSingleImportOp(op, state);
   return state;
 }
@@ -1050,6 +1259,7 @@ async function applyImportWrites(accountId, writes) {
   const payload = JSON.stringify(writes);
   await setImportEntries.run(accountId, payload);
   await setImportVersions.run(accountId, payload);
+  await prunePlaybackVersions.run(accountId, maxPlaybackVersionsPerAccount);
 }
 
 async function handleLibraryImport(account, body) {
@@ -1086,15 +1296,27 @@ async function handleMarkEpisodes(account, body) {
     return status(400, 'Invalid episode batch.');
   }
   const updated = Date.now();
-  const entry = JSON.stringify({ item: cleanItem, updated });
-  const mediaKeys = JSON.stringify([...new Set(episodes)].map(episode => `${cleanItem.key}/${episode}`));
-  await db.transaction(async () => {
+  const compactItem = minimalWatchedItem(cleanItem);
+  const entry = JSON.stringify({ item: compactItem, updated });
+  const uniqueEpisodes = [...new Set(episodes)];
+  const entryBytes = Buffer.byteLength(entry, 'utf8');
+  const mediaKeys = JSON.stringify(uniqueEpisodes.map(episode => `${cleanItem.key}/${episode}`));
+  return db.transaction(async () => {
     await db.lockAccount(account.id);
+    const usage = await libraryUsage.get(account.id);
+    const totalRows = Number(usage?.total || 0);
+    const totalBytes = Number(usage?.bytes || 0);
+    if (totalRows + uniqueEpisodes.length > maxLibraryRowsPerAccount
+      || totalBytes + uniqueEpisodes.length * entryBytes > maxLibraryBytesPerAccount) {
+      logSecurityEvent('storage_quota_exceeded', { accountId: account.id, kind: 'watched', action: 'mark-episodes' });
+      return status(400, 'Library storage limit reached.');
+    }
     await setWatchedEpisodes.run(account.id, entry, mediaKeys);
     await clearEpisodeProgress.run(account.id, mediaKeys);
     await setEpisodeVersions.run(account.id, updated, mediaKeys);
+    await prunePlaybackVersions.run(account.id, maxPlaybackVersionsPerAccount);
+    return { code: 200, body: { ok: true, updated } };
   });
-  return { code: 200, body: { ok: true, updated } };
 }
 
 function applyCompleteSeries({ accountId, key, episodes, validTotalEpisodes }) {
@@ -1107,14 +1329,29 @@ function applyCompleteSeries({ accountId, key, episodes, validTotalEpisodes }) {
     const version = await getVersion.get(accountId, 'saved', key);
     const updated = Math.max(Date.now(), Number(version?.updated ?? 0) + 1);
     const saved = { ...previous, totalEpisodes: validTotalEpisodes ?? previous.totalEpisodes, watchStatus: 'completed', completedAt: updated };
-    const entry = JSON.stringify({ item: saved, updated });
-    await setEntry.run(accountId, 'saved', key, JSON.stringify(saved));
+    const savedSerialized = JSON.stringify(saved);
+    const compactWatched = minimalWatchedItem(saved);
+    const entry = JSON.stringify({ item: compactWatched, updated });
+    const uniqueEpisodes = [...new Set(episodes)];
+    const entryBytes = Buffer.byteLength(entry, 'utf8');
+    if (uniqueEpisodes.length) {
+      const usage = await libraryUsage.get(accountId);
+      const totalRows = Number(usage?.total || 0);
+      const totalBytes = Number(usage?.bytes || 0);
+      if (totalRows + uniqueEpisodes.length > maxLibraryRowsPerAccount
+        || totalBytes + uniqueEpisodes.length * entryBytes > maxLibraryBytesPerAccount) {
+        logSecurityEvent('storage_quota_exceeded', { accountId, kind: 'watched', action: 'complete-series' });
+        return status(400, 'Library storage limit reached.');
+      }
+    }
+    await setEntry.run(accountId, 'saved', key, savedSerialized);
     await setVersion.run(accountId, 'saved', key, updated);
-    if (episodes.length) {
-      const mediaKeys = JSON.stringify([...new Set(episodes)].map(episode => `${key}/${episode}`));
+    if (uniqueEpisodes.length) {
+      const mediaKeys = JSON.stringify(uniqueEpisodes.map(episode => `${key}/${episode}`));
       await setWatchedEpisodes.run(accountId, entry, mediaKeys);
       await clearEpisodeProgress.run(accountId, mediaKeys);
       await setEpisodeVersions.run(accountId, updated, mediaKeys);
+      await prunePlaybackVersions.run(accountId, maxPlaybackVersionsPerAccount);
     }
     return { code: 200, body: { saved, updated } };
   });
@@ -1126,7 +1363,7 @@ async function handleCompleteSeries(account, body) {
   if (accountId !== account.id) return status(409, 'The signed-in account changed. Reload to update the library.');
   const key = item?.key;
   if (item?.type !== 'tv' || typeof key !== 'string' || !/^[\w.-]{1,100}$/.test(key)
-    || !Array.isArray(episodes) || episodes.length > 10000 || !episodes.every(episode => typeof episode === 'string' && /^[\w-]{1,40}$/.test(episode))) {
+    || !Array.isArray(episodes) || episodes.length > 2500 || !episodes.every(episode => typeof episode === 'string' && /^[\w-]{1,40}$/.test(episode))) {
     return status(400, 'Invalid series completion.');
   }
   const validTotalEpisodes = Number.isSafeInteger(item.totalEpisodes) && item.totalEpisodes > 0 && item.totalEpisodes <= 100_000
@@ -1136,15 +1373,27 @@ async function handleCompleteSeries(account, body) {
 }
 
 function checkAndRecordAuthAttempts(path, ip, username, now) {
-  pruneExpiredAttempts(now);
   const limitKey = `${path}:${ip}:${username.toLowerCase()}`;
-  const addressKey = `${path}:ip:${ip}`;
-  const globalUserKey = `${path}:user:${username.toLowerCase()}`;
-  if ((attempts.get(limitKey)?.count || 0) >= 8 || (attempts.get(addressKey)?.count || 0) >= 60 || (attempts.get(globalUserKey)?.count || 0) >= 40) {
-    return { limited: true, limitKey, globalUserKey };
+  const unifiedIpKey = `auth:ip:${ip}`;
+  const ipLimit = publicOrigin ? 15 : 60;
+  if (getAttemptCount(limitKey, now) >= 8 || getAttemptCount(unifiedIpKey, now) >= ipLimit) {
+    logSecurityEvent('auth_rate_limited', { scope: path, ip });
+    return { limited: true, limitKey };
   }
-  for (const key of [limitKey, addressKey, globalUserKey]) recordAttemptKey(key, now);
-  return { limited: false, limitKey, globalUserKey };
+  if (path.endsWith('/create')) {
+    const signupIpKey = `signup:ip:${ip}`;
+    const hourlyCap = Math.max(1, Number(process.env.AFTERFRAME_SIGNUP_PER_HOUR) || (publicOrigin ? 5 : 30));
+    const dailyCap = Math.max(1, Number(process.env.AFTERFRAME_MAX_DAILY_SIGNUPS) || (publicOrigin ? 25 : 1000));
+    const today = new Date(now).toISOString().slice(0, 10);
+    if (today !== signupDay) { signupDay = today; dailySignups = 0; }
+    if (getAttemptCount(signupIpKey, now) >= hourlyCap || dailySignups >= dailyCap) {
+      logSecurityEvent('auth_rate_limited', { scope: 'signup-cap', ip });
+      return { limited: true, limitKey };
+    }
+  }
+  recordAttemptKey(limitKey, now);
+  recordAttemptKey(unifiedIpKey, now);
+  return { limited: false, limitKey };
 }
 
 function validateAuthActionContext({ creating, resetting, existing, body }) {
@@ -1161,18 +1410,22 @@ function validateAuthActionContext({ creating, resetting, existing, body }) {
   return { resetCode };
 }
 
-async function handlePasswordReset({ existing, resetCode, salt, passwordHash, limitKey, globalUserKey }) {
+async function handlePasswordReset({ existing, resetCode, salt, passwordHash, limitKey, ip }) {
   if (!existing) return status(400, 'The username or recovery code is invalid.');
+  const now = Date.now();
   const reset = await db.transaction(async () => {
     await db.lockAccount(existing.id);
-    if (!(await consumeRecovery.run(existing.id, hashToken(resetCode))).changes) return false;
+    if (!(await consumeRecovery.run(existing.id, hashToken(resetCode), now)).changes) return false;
     await updatePassword.run(salt, passwordHash.toString('hex'), existing.id);
     await removeAccountSessions.run(existing.id);
     return true;
   });
-  if (!reset) return status(400, 'The username or recovery code is invalid.');
+  if (!reset) {
+    logSecurityEvent('auth_failed', { action: 'reset', ip, accountId: existing.id });
+    return status(400, 'The username or recovery code is invalid.');
+  }
   attempts.delete(limitKey);
-  attempts.delete(globalUserKey);
+  logSecurityEvent('password_reset', { ip, accountId: existing.id });
   return { code: 200, body: { ok: true } };
 }
 
@@ -1208,8 +1461,9 @@ function isPasswordMatch(existing, passwordHash) {
   return Boolean(existing) && timingSafeEqual(passwordHash, Buffer.from(existing.password_hash, 'hex'));
 }
 
-async function finishSessionAuth(request, response, { creating, existing, username, salt, passwordHash, limitKey, globalUserKey }) {
+async function finishSessionAuth(request, response, { creating, existing, username, salt, passwordHash, limitKey, ip }) {
   if (!creating && !isPasswordMatch(existing, passwordHash)) {
+    logSecurityEvent('auth_failed', { action: 'signin', ip });
     return status(401, 'Username or password is incorrect.');
   }
   const token = randomBytes(32).toString('hex');
@@ -1220,8 +1474,15 @@ async function finishSessionAuth(request, response, { creating, existing, userna
   if (!user) {
     return creating ? status(409, 'That username is already in use.') : status(401, 'Username or password is incorrect.');
   }
+  if (creating) {
+    const now = Date.now();
+    const today = new Date(now).toISOString().slice(0, 10);
+    if (today !== signupDay) { signupDay = today; dailySignups = 0; }
+    dailySignups++;
+    recordAttemptKey(`signup:ip:${ip}`, now, 60 * 60_000);
+    logSecurityEvent('account_created', { ip, accountId: user.id });
+  }
   attempts.delete(limitKey);
-  attempts.delete(globalUserKey);
   response.setHeader('Set-Cookie', `${cookie}=${token}; ${cookieFlags}; Max-Age=${maxAge}`);
   return { code: creating ? 201 : 200, body: { account: user, library: await readLibrary(user.id) } };
 }
@@ -1230,27 +1491,47 @@ async function handleAuthAction(request, response, path, body) {
   const credentials = parseAuthCredentials(body);
   if (!credentials) return status(400, 'Enter a valid username and a password of at least 8 characters.');
   const { username, password } = credentials;
-  const { limited, limitKey, globalUserKey } = checkAndRecordAuthAttempts(path, clientAddress(request), username, Date.now());
+  const ip = clientAddress(request);
+  const now = Date.now();
+  const { limited, limitKey } = checkAndRecordAuthAttempts(path, ip, username, now);
   if (limited) return status(429, 'Too many attempts. Try again in 15 minutes.');
-  const existing = await accountByName.get(username);
   const creating = path.endsWith('/create');
   const resetting = path.endsWith('/reset');
+  if (creating) {
+    const turnstile = await verifyTurnstile(body?.turnstileToken, ip);
+    if (!turnstile.ok) return status(400, turnstile.error || 'Verification failed.');
+  }
+  const existing = await accountByName.get(username);
   const validated = validateAuthActionContext({ creating, resetting, existing, body });
   if (validated.error) return validated.error;
-  const salt = creating || resetting ? randomBytes(24).toString('hex') : existing?.salt || guestSalt;
-  const passwordHash = await derivePasswordHash(password, salt);
-  if (!passwordHash) return status(429, 'Too many account requests are in progress. Try again in a moment.');
   if (resetting) {
-    return handlePasswordReset({ existing, resetCode: validated.resetCode, salt, passwordHash, limitKey, globalUserKey });
+    // Verify high-entropy 192-bit recovery code BEFORE spending scrypt CPU/RAM.
+    const validRecovery = existing ? await hasRecovery.get(existing.id, hashToken(validated.resetCode), now) : null;
+    if (!validRecovery) {
+      logSecurityEvent('auth_failed', { action: 'reset', ip });
+      return status(400, 'The username or recovery code is invalid.');
+    }
+  }
+  const salt = creating || resetting ? randomBytes(24).toString('hex') : existing?.salt || guestSalt;
+  const passwordHash = await derivePasswordHash(password, salt, ip);
+  if (!passwordHash) {
+    logSecurityEvent('auth_rate_limited', { scope: 'scrypt-queue', ip });
+    return status(429, 'Too many account requests are in progress. Try again in a moment.');
+  }
+  if (resetting) {
+    return handlePasswordReset({ existing, resetCode: validated.resetCode, salt, passwordHash, limitKey, ip });
   }
   return finishSessionAuth(request, response, {
-    creating, existing, username, salt, passwordHash, limitKey, globalUserKey,
+    creating, existing, username, salt, passwordHash, limitKey, ip,
   });
 }
 
 const POST_ACCOUNT_HANDLERS = {
   '/api/account/signout': (request, response) => handleSignOut(request, response),
   '/api/account/recovery-code': (request, _response, account, body) => handleRecoveryCode(request, account, body),
+  '/api/account/revoke-recovery-code': (request, _response, account) => handleRevokeRecoveryCode(request, account),
+  '/api/account/change-password': (request, response, account, body) => handleChangePassword(request, response, account, body),
+  '/api/account/delete': (request, response, account, body) => handleDeleteAccount(request, response, account, body),
   '/api/account/revoke-other': (request, _response, account) => handleRevokeOther(request, account),
   '/api/account/notifications-read-all': (_request, _response, account, body) => handleNotificationsReadAll(account, body),
   '/api/account/notifications-clear-read': (_request, _response, account, body) => handleNotificationsClearRead(account, body),

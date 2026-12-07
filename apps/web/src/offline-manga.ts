@@ -43,7 +43,7 @@ export function readAutoCacheConfig(): AutoCacheConfig {
   try {
     const raw = JSON.parse(localStorage.getItem(AUTO_CACHE_KEY) || 'null');
     if (raw && typeof raw === 'object') {
-      const count = raw.count === 3 || raw.count === 10 ? raw.count : 5;
+      const count = raw.count === 5 || raw.count === 10 ? raw.count : 3;
       return {
         enabled: Boolean(raw.enabled),
         count,
@@ -51,7 +51,7 @@ export function readAutoCacheConfig(): AutoCacheConfig {
       };
     }
   } catch { /* ignore */ }
-  return { enabled: false, count: 5, evictRead: true };
+  return { enabled: false, count: 3, evictRead: true };
 }
 
 export function writeAutoCacheConfig(config: AutoCacheConfig): void {
@@ -129,6 +129,19 @@ async function deleteRecord(key: string): Promise<void> {
   });
 }
 
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new Error('Caching aborted.')); return; }
+    const onAbort = () => { clearTimeout(timer); reject(new Error('Caching aborted.')); };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function cacheChapterOffline(options: {
   comicId: string;
   comicTitle: string;
@@ -137,13 +150,16 @@ export async function cacheChapterOffline(options: {
   language: string;
   pages: readonly string[];
   signal?: AbortSignal;
+  paceMs?: number;
 }): Promise<OfflineChapterMeta> {
-  const { comicId, comicTitle, chapterId, chapterLabel, language, pages, signal } = options;
+  const { comicId, comicTitle, chapterId, chapterLabel, language, pages, signal, paceMs = 0 } = options;
   const storedPages: { url: string; blob: Blob }[] = [];
   let totalBytes = 0;
 
-  for (const url of pages) {
+  for (let i = 0; i < pages.length; i++) {
+    const url = pages[i];
     if (signal?.aborted) throw new Error('Caching aborted.');
+    if (i > 0 && paceMs > 0) await sleepWithAbort(paceMs, signal);
     const response = await fetch(url, { signal });
     if (!response.ok) throw new Error(`Could not cache page (${response.status}).`);
     const blob = await response.blob();
@@ -279,6 +295,7 @@ export async function runSmartAutoCache(options: {
           language: next.language,
           pages,
           signal,
+          paceMs: 250,
         });
         cached++;
       }

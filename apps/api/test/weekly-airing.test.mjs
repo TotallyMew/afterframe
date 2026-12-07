@@ -89,12 +89,13 @@ test('season matching uses parent titles and aliases while cour/part numbers nev
 });
 
 test('weekly schedules resolve unmapped season-qualified anime through the parent catalog', async context => {
-  const start = from + 240;
+  const offsetSec = 1 * 86400;
+  const start = from + offsetSec;
   context.mock.method(globalThis, 'fetch', async () => json({ data: { Page: { pageInfo: { hasNextPage: false }, airingSchedules: [-7, 0, 7].map((offset, index) => ({
     id: 500 + index, episode: index + 1, airingAt: start + offset * 86400,
     media: { id: 900002, countryOfOrigin: 'JP', format: 'TV', title: { english: 'Blue Box Season 2' } },
   })) } } }));
-  const result = await weeklyAiringSchedule(params('anime', 240), now, async path => path === '/tv/259140'
+  const result = await weeklyAiringSchedule(params('anime', offsetSec), now, async path => path === '/tv/259140'
     ? { seasons: [{ season_number: 1, episode_count: 37 }] }
     : { results: [{ id: 259140, name: 'Blue Box', genre_ids: [16], original_language: 'ja' }] });
   assert.equal(result.results.length, 1);
@@ -155,25 +156,27 @@ test('temporary catalog failures are retried instead of cached as unavailable', 
 });
 
 test('a split cour reuses its verified prequel catalog season, rather than inventing a new season', async context => {
-  const start = from + 300;
+  const offsetSec = 2 * 86400;
+  const start = from + offsetSec;
   context.mock.method(globalThis, 'fetch', async () => json({ data: { Page: { pageInfo: { hasNextPage: false }, airingSchedules: [-7, 0, 7].map((offset, index) => ({
     id: 700 + index, episode: index + 1, airingAt: start + offset * 86400,
     media: { id: 900015, countryOfOrigin: 'JP', format: 'TV', title: { english: 'Example Second Season', romaji: 'Example Second Season Part 2' }, relations: { edges: [
       { relationType: 'PREQUEL', node: { id: 123, type: 'ANIME', title: { english: 'Example Second Season' } } },
     ] } },
   })) } } }));
-  const result = await weeklyAiringSchedule(params('anime', 300), now);
+  const result = await weeklyAiringSchedule(params('anime', offsetSec), now);
   assert.equal(result.results[0].catalog, 'tv/456');
   assert.equal(result.results[0].catalogSeason, 2);
 });
 
 test('unmatched weekly anime are hidden by default and remain available through an explicit opt-in', async context => {
-  const start = from + 360;
+  const offsetSec = 3 * 86400;
+  const start = from + offsetSec;
   context.mock.method(globalThis, 'fetch', async () => json({ data: { Page: { pageInfo: { hasNextPage: false }, airingSchedules: [-7, 0, 7].map((offset, index) => ({
     id: 800 + index, episode: index + 1, airingAt: start + offset * 86400,
     media: { id: 900016, countryOfOrigin: 'JP', format: 'TV', title: { english: 'Unmatched weekly anime' } },
   })) } } }));
-  const request = params('anime', 360);
+  const request = params('anime', offsetSec);
   const hidden = await weeklyAiringSchedule(request, now);
   assert.deepEqual(hidden.results, []);
   assert.equal(hidden.unavailableCount, 1);
@@ -184,7 +187,8 @@ test('unmatched weekly anime are hidden by default and remain available through 
 });
 
 test('shorts and children’s anime need their own opt-in, independently of catalog availability', async context => {
-  const start = from + 420;
+  const offsetSec = 4 * 86400;
+  const start = from + offsetSec;
   const media = [
     { id: 123, title: { english: 'Main weekly anime' }, format: 'TV' },
     { id: 900017, title: { english: 'Weekly short' }, format: 'TV_SHORT' },
@@ -196,7 +200,7 @@ test('shorts and children’s anime need their own opt-in, independently of cata
   }))) } } }));
   const tmdb = async (path, values) => ({ results: ['Weekly short', 'Children’s weekly anime'].includes(values.query)
     ? [{ id: 17, name: values.query, original_language: 'ja', genre_ids: [16] }] : [] });
-  const request = params('anime', 420);
+  const request = params('anime', offsetSec);
   const normal = await weeklyAiringSchedule(request, now, tmdb);
   assert.deepEqual(normal.results.map(item => item.title), ['Main weekly anime']);
   assert.equal(normal.unavailableCount, 0);
@@ -235,5 +239,5 @@ test('combines TV broadcasts and streaming, deduplicates episodes and respects t
 
 test('provider failures reject instead of returning a misleading empty week', async context => {
   context.mock.method(globalThis, 'fetch', async () => new Response('', { status: 503 }));
-  await assert.rejects(weeklyAiringSchedule(params('anime', 120), now), /temporarily unavailable/);
+  await assert.rejects(weeklyAiringSchedule(params('anime', 5 * 86400), now), /temporarily unavailable/);
 });

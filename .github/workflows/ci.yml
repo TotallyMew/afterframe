@@ -1,0 +1,76 @@
+name: Security & Quality CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, Typecheck, Test & Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies cleanly
+        run: npm ci --ignore-scripts
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run API & Web test suites
+        run: npm test
+
+      - name: Run Anime API test suite
+        run: npm run test:anime
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Audit production dependencies (high/critical)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Verify no accidental secrets committed
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const files = execFileSync("git", ["ls-files"]).toString().split("\n").filter(Boolean);
+            const fs = require("node:fs");
+            const patterns = [
+              /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+              /\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{20,}\b/,
+              /\bsk_live_[A-Za-z0-9]{16,}\b/,
+              /\beyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}\b/,
+            ];
+            const hits = [];
+            for (const file of files) {
+              if (file.endsWith(".png") || file.endsWith(".woff2") || file.endsWith(".ico") || file === "package-lock.json") continue;
+              const text = fs.readFileSync(file, "utf8");
+              for (const re of patterns) {
+                if (re.test(text)) hits.push(`${file} matched ${re}`);
+              }
+            }
+            if (hits.length) {
+              console.error("Potential secrets detected:\n" + hits.join("\n"));
+              process.exit(1);
+            }
+            console.log(`Scanned ${files.length} tracked files: 0 secrets detected.`);
+          '

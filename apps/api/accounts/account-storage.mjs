@@ -50,17 +50,21 @@ const postgresSchema = `
   );
   CREATE INDEX IF NOT EXISTS library_account_seq ON library (account_id, sequence);
   CREATE INDEX IF NOT EXISTS library_saved ON library (account_id) WHERE kind = 'saved';
+  CREATE INDEX IF NOT EXISTS library_saved_type ON library ((value::jsonb->>'type')) WHERE kind = 'saved';
   CREATE TABLE IF NOT EXISTS provider_credentials (provider TEXT PRIMARY KEY, credential TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS recovery_codes (
     account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
-    code_hash TEXT NOT NULL
+    code_hash TEXT NOT NULL,
+    expires BIGINT
   );
+  ALTER TABLE recovery_codes ADD COLUMN IF NOT EXISTS expires BIGINT;
   CREATE TABLE IF NOT EXISTS release_snapshots (series_id BIGINT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS playback_versions (
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     kind TEXT NOT NULL, key TEXT NOT NULL, updated BIGINT NOT NULL,
     PRIMARY KEY (account_id, kind, key)
   );
+  CREATE INDEX IF NOT EXISTS playback_versions_account_updated ON playback_versions (account_id, updated DESC);
 `;
 
 function sqliteStorage(path) {
@@ -105,13 +109,13 @@ function sqliteStorage(path) {
 }
 
 async function postgresStorage(connectionString) {
-  const poolMax = Math.min(30, Math.max(2, Number(process.env.AFTERFRAME_PG_MAX) || 10));
+  const poolMax = Math.min(20, Math.max(2, Number(process.env.AFTERFRAME_PG_MAX) || 8));
   const pool = new pg.Pool({
     connectionString,
     max: poolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5000,
-    statement_timeout: 10_000,
+    statement_timeout: 5_000,
     allowExitOnIdle: true,
   });
   pool.on('error', error => console.error('Account database connection error:', error.code || error.name));

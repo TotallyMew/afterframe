@@ -231,7 +231,7 @@ export function VideoStage({
   const emnexResumeTimeRef = useRef<number | null>(null);
   const emnexTimingsRef = useRef<{ intro: { start: number; end: number } | null; outro: { start: number; end: number } | null }>({ intro: null, outro: null });
 
-  const [direct, setDirect] = useState(false);
+  const [direct, setDirect] = useState(true);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [embedStatus, setEmbedStatus] = useState<{ message: string; canRetry: boolean }>({ message: media.embed ? 'Loading player…' : '', canRetry: false });
@@ -1754,7 +1754,7 @@ export function VideoStage({
           videoRef.current?.load();
           void videoRef.current?.play().catch(() => {});
         }}
-        onTryDirect={() => { setVideoError(false); setDirect(true); }}
+        onTryDirect={() => { setVideoError(false); setDirect(prev => !prev); }}
       />
 
       <StagePlayerOverlay

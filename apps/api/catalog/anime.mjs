@@ -1,4 +1,31 @@
 import { cacheMetadata } from './metadata.mjs';
+import { assertPublicHost, fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
+
+const allowedMappingHosts = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
+
+async function fetchMappingWithValidatedRedirects(startUrl, headers) {
+  let current = new URL(startUrl);
+  for (let hop = 0; hop <= 3; hop++) {
+    if (current.protocol !== 'https:' || current.username || current.password || !allowedMappingHosts.has(current.hostname.toLowerCase())) {
+      throw new Error('Anime mapping redirect target is not allowed.');
+    }
+    await assertPublicHost(current.hostname);
+    const response = await fetch(current, {
+      headers: hop === 0 ? headers : {},
+      redirect: 'manual',
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      if (!location || hop === 3) throw new Error('Anime mapping redirect limit exceeded.');
+      current = new URL(location, current);
+      continue;
+    }
+    return response;
+  }
+  throw new Error('Anime mapping redirect limit exceeded.');
+}
 
 const mappingUrl = 'https://github.com/anibridge/anibridge-mappings/releases/download/v3/mappings.min.json';
 const dubsUrl = 'https://raw.githubusercontent.com/MAL-Dubs/MAL-Dubs/main/data/dubInfo.json';
@@ -109,7 +136,7 @@ export async function animeDubInfo() {
       throw new Error('Anime dub metadata is temporarily unavailable.');
     }
     dubsEtag = response.headers.get('etag') || '';
-    const data = await response.json();
+    const data = await readJsonWithLimit(response, 8 * 1024 * 1024);
     const toIdSet = list => new Set((Array.isArray(list) ? list : []).map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
     const dubbed = toIdSet(data?.dubbed);
     const incomplete = toIdSet(data?.incomplete);
@@ -223,7 +250,7 @@ async function animeMappings() {
   if (mapping && Date.now() < mappingExpiry) return mapping;
   mappingRequest ??= (async () => {
     const headers = mappingEtag && mapping ? { 'if-none-match': mappingEtag } : {};
-    const response = await fetch(mappingUrl, { headers, signal: AbortSignal.timeout(12000) });
+    const response = await fetchMappingWithValidatedRedirects(mappingUrl, headers);
     if (response.status === 304 && mapping) {
       await response.body?.cancel();
       mappingExpiry = Date.now() + day;
@@ -234,7 +261,7 @@ async function animeMappings() {
       throw new Error('Anime episode mappings are temporarily unavailable.');
     }
     mappingEtag = response.headers.get('etag') || '';
-    const data = await response.json();
+    const data = await readJsonWithLimit(response, 25 * 1024 * 1024);
     const entries = Object.entries(data).filter(([key]) => /^tmdb_(?:show|movie):/.test(key));
     if (!entries.length) throw new Error('Anime episode mappings are invalid.');
     mapping = new Map(entries);
@@ -450,17 +477,16 @@ export async function animeMalSource(type, id, season, episode) {
   const anilist = matchAnimeEpisode(targets, resolvedEp, 'anilist');
   if (!anilist) return null;
   const malId = await cacheMetadata(`anilist-mal:${anilist.id}`, 7 * 86400000, async () => {
-    const response = await fetch('https://graphql.anilist.co', {
+    const response = await fetchWithRetry('https://graphql.anilist.co', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ query: 'query($id:Int!) { Media(id:$id,type:ANIME) { idMal } }', variables: { id: anilist.id } }),
-      signal: AbortSignal.timeout(4500),
-    });
+    }, { timeoutMs: 4500, retries: 0, hostKey: 'anilist' });
     if (!response.ok) {
       await response.body?.cancel();
       return null;
     }
-    return (await response.json()).data?.Media?.idMal || null;
+    return (await readJsonWithLimit(response, 256 * 1024)).data?.Media?.idMal || null;
   }).catch(() => null);
   return malId ? { malId, episode: anilist.episode } : null;
 }
@@ -482,13 +508,15 @@ export async function animeCatalogForMal(malId) {
   const direct = collect(`mal:${malId}`);
   if (direct.length) return direct;
   const anilistId = await cacheMetadata(`mal-anilist:${malId}`, 7 * 86400000, async () => {
-    const response = await fetch('https://graphql.anilist.co', {
+    const response = await fetchWithRetry('https://graphql.anilist.co', {
       method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ query: 'query($id:Int!) { Media(idMal:$id,type:ANIME) { id } }', variables: { id: malId } }),
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!response.ok) throw new Error('Anime ID matching is temporarily unavailable.');
-    return (await response.json()).data?.Media?.id ?? null;
+    }, { timeoutMs: 6000, retries: 0, hostKey: 'anilist' });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error('Anime ID matching is temporarily unavailable.');
+    }
+    return (await readJsonWithLimit(response, 256 * 1024)).data?.Media?.id ?? null;
   });
   return anilistId ? collect(`anilist:${anilistId}`) : [];
 }
@@ -840,7 +868,7 @@ export async function emnexServers(animeId, episode, idType = 'anilist', refresh
       await response.body?.cancel();
       throw Object.assign(new Error('EmnexAnime servers are unavailable.'), { upstreamStatus: response.status });
     }
-    const data = await response.json();
+    const data = await readJsonWithLimit(response, 256 * 1024);
     const list = Array.isArray(data?.servers) ? data.servers : [];
     const seen = new Set();
     const servers = [];
@@ -874,7 +902,7 @@ export async function emnexStream(animeId, episode, { type = 'sub', provider = '
       await response.body?.cancel();
       throw Object.assign(new Error('EmnexAnime stream is unavailable.'), { upstreamStatus: response.status });
     }
-    const data = await response.json();
+    const data = await readJsonWithLimit(response, 512 * 1024);
     const hls = sanitizeEmnexUrl(data?.hls);
     if (!hls) {
       throw Object.assign(new Error('EmnexAnime did not return a playable stream.'), { upstreamStatus: 404 });
@@ -917,6 +945,10 @@ export async function emnexEpisode(animeId, episode, { type = 'sub', provider = 
     } else if (requestedType === 'sub' && !hasSub && hasDub) {
       effectiveType = 'dub';
       fallbackFrom = 'sub';
+      effectiveProvider = '';
+    }
+    // Never forward arbitrary unverified provider names into Emnex cache keys or upstream calls.
+    if (effectiveProvider && !servers.some(entry => entry.provider === effectiveProvider && entry.type === effectiveType)) {
       effectiveProvider = '';
     }
   }

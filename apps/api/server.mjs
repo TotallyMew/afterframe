@@ -20,9 +20,11 @@ import { basicTitle, catalogFacts, connectionStatus, discover, hasTmdbCredential
 import { loadSegments } from './catalog/segments.mjs';
 import { realtimeHub } from './realtime.mjs';
 import { relayArchive } from './archive-stream.mjs';
-import { checkRateLimit } from './rate-limit.mjs';
+import { checkGlobalCeiling, checkRateLimit } from './rate-limit.mjs';
 import { serveFile } from './static.mjs';
-import { applySecurityHeaders, compressBuffer, negotiateEncoding, publicOrigin } from './http-settings.mjs';
+import { applySecurityHeaders, compressBuffer, isPrivateIp, negotiateEncoding, publicOrigin } from './http-settings.mjs';
+import { canSpendEgress, consumeProviderBudget, createByteCapStream, isFeatureDisabled } from './budget.mjs';
+import { logSecurityEvent } from './security-log.mjs';
 
 const port = Number(process.env.PORT || 4173);
 const localPort = Number(process.env.AFTERFRAME_WEB_PORT || port);
@@ -31,7 +33,17 @@ const allowedImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'ima
 const publicCatalogCache = { 'cache-control': 'public, max-age=60, stale-while-revalidate=300' };
 const longCatalogCache = { 'cache-control': 'public, max-age=3600, stale-while-revalidate=3600' };
 let activeArchiveStreams = 0;
-const maxConcurrentArchiveStreams = 12;
+const activeArchiveByIp = new Map();
+const maxConcurrentArchiveStreams = 6;
+const maxConcurrentArchiveStreamsPerIp = 2;
+let activeComicMedia = 0;
+const activeComicMediaByIp = new Map();
+const maxConcurrentComicMedia = 24;
+const maxConcurrentComicMediaPerIp = 4;
+const maxComicPageBytes = 10 * 1024 * 1024;
+const maxComicCoverBytes = 2 * 1024 * 1024;
+const HEALTH_CACHE_TTL_MS = 5_000;
+let cachedHealth = { ok: false, checkedAt: 0, inflight: null };
 
 function siteJsonRequest(request) {
   return request.headers.origin === (publicOrigin?.origin || `http://${request.headers.host}`)
@@ -93,18 +105,46 @@ function accountMaxBodyBytes(pathname) {
   return 16_384;
 }
 
-async function handleHealthRoute(send) {
-  try { await accountStorageHealth(); }
-  catch { return send(503, { status: 'unavailable' }); }
-  return send(200, { status: 'ok' });
+function isRailwayHealthRequest(request) {
+  return request.headers?.host === 'healthcheck.railway.app'
+    && request.method === 'GET'
+    && request.url === '/api/health'
+    && isPrivateIp(request.socket?.remoteAddress || '127.0.0.1');
+}
+
+async function getCachedHealth() {
+  const now = Date.now();
+  if (cachedHealth.checkedAt && now - cachedHealth.checkedAt < HEALTH_CACHE_TTL_MS) {
+    return cachedHealth.ok;
+  }
+  if (!cachedHealth.inflight) {
+    cachedHealth.inflight = accountStorageHealth()
+      .then(() => { cachedHealth.ok = true; cachedHealth.checkedAt = Date.now(); return true; })
+      .catch(() => { cachedHealth.ok = false; cachedHealth.checkedAt = Date.now(); return false; })
+      .finally(() => { cachedHealth.inflight = null; });
+  }
+  return cachedHealth.inflight;
+}
+
+async function handleHealthRoute(request, response, send) {
+  if (!isRailwayHealthRequest(request) && enforceRateLimit(request, response, 'health', { limit: 30, windowMs: 60_000 })) {
+    return;
+  }
+  const ok = await getCachedHealth();
+  return ok ? send(200, { status: 'ok' }) : send(503, { status: 'unavailable' });
 }
 
 function enforceApiRateLimit(request, response, pathname) {
+  const ceiling = checkGlobalCeiling();
+  if (!ceiling.allowed) {
+    void json(response, 429, { error: 'Afterframe is temporarily busy. Try again shortly.' }, { 'retry-after': String(ceiling.retryAfterSeconds) }, request);
+    return true;
+  }
   if (pathname === '/api/import/mal/preview' && request.method === 'POST') {
-    return enforceRateLimit(request, response, 'mal-preview', { limit: 600, windowMs: 15 * 60000 });
+    return false;
   }
   if (pathname === '/api/account/import-mal' && request.method === 'POST') {
-    return enforceRateLimit(request, response, 'mal-apply', { limit: 150, windowMs: 15 * 60000 });
+    return enforceRateLimit(request, response, 'mal-apply', { limit: 40, windowMs: 15 * 60000 });
   }
   if (pathname === '/api/account/import' && request.method === 'POST') {
     return enforceRateLimit(request, response, 'account-import', { limit: 5, windowMs: 15 * 60_000 });
@@ -176,12 +216,13 @@ async function fetchMalMangaRatings(ids, offset = 0, ratings = {}) {
   return fetchMalMangaRatings(ids, offset + 4, ratings);
 }
 
-async function handleMalGetRoutes(pathname, searchParams, send) {
+async function handleMalGetRoutes(request, response, pathname, searchParams, send) {
   const mal = /^\/api\/mal\/(anime|manga)\/([1-9]\d{0,9})$/.exec(pathname);
   if (mal) {
     return send(200, { rating: await malRating(mal[1], mal[2], searchParams.get('status') === '1') }, publicCatalogCache);
   }
   if (pathname === '/api/mal/manga/batch') {
+    if (enforceRateLimit(request, response, 'mal-batch', { limit: 20, windowMs: 60_000 })) return;
     const ids = [...new Set((searchParams.get('ids') || '').split(','))].filter(id => /^[1-9]\d{0,9}$/.test(id)).slice(0, 24);
     const ratings = await fetchMalMangaRatings(ids);
     return send(200, { ratings }, publicCatalogCache);
@@ -195,7 +236,8 @@ async function handleMalGetRoutes(pathname, searchParams, send) {
   return UNHANDLED;
 }
 
-async function handleRecommendationsRoute(request, send) {
+async function handleRecommendationsRoute(request, response, send) {
+  if (request.method === 'POST' && enforceRateLimit(request, response, 'recommendations', { limit: 15, windowMs: 60_000 })) return;
   const account = await currentAccount(request);
   let library = account ? await readLibrary(account.id) : undefined;
   if (!account && request.method === 'POST') {
@@ -210,19 +252,22 @@ async function handleRecommendationsRoute(request, send) {
 
 async function dispatchPreGetRoutes(request, response, pathname, searchParams, send) {
   if (pathname === '/api/airing-schedule' && request.method === 'GET') {
+    if (enforceRateLimit(request, response, 'airing-schedule', { limit: 20, windowMs: 60_000 })) return;
     return send(200, await weeklyAiringSchedule(searchParams, Date.now(), hasTmdbCredential() ? tmdb : null), publicCatalogCache);
   }
   if (pathname === '/api/anime-discovery' && request.method === 'GET') {
+    if (enforceRateLimit(request, response, 'anime-discovery', { limit: 20, windowMs: 60_000 })) return;
     return send(200, await seasonalAnime(searchParams, tmdb, hasTmdbCredential()), publicCatalogCache);
   }
   if (request.method === 'GET') {
-    const malResult = await handleMalGetRoutes(pathname, searchParams, send);
+    const malResult = await handleMalGetRoutes(request, response, pathname, searchParams, send);
     if (malResult !== UNHANDLED) return malResult;
   }
   if (pathname === '/api/recommendations' && ['GET', 'POST'].includes(request.method)) {
-    return handleRecommendationsRoute(request, send);
+    return handleRecommendationsRoute(request, response, send);
   }
   if (pathname === '/api/recommendations/seed' && request.method === 'POST') {
+    if (enforceRateLimit(request, response, 'recommendations', { limit: 15, windowMs: 60_000 })) return;
     if (!siteJsonRequest(request)) return send(403, { error: 'Open Afterframe on its configured address to generate focused recommendations.' });
     const parsed = await readJsonBody(request, 65_536);
     if (parsed.tooLarge) return send(413, { error: 'Seed payload is too large.' });
@@ -235,13 +280,39 @@ async function dispatchPreGetRoutes(request, response, pathname, searchParams, s
   return UNHANDLED;
 }
 
+function partyCookieName(code) {
+  return `af_party_${String(code || '').toUpperCase()}`;
+}
+
+function readCookieValue(request, name) {
+  const raw = request.headers?.cookie;
+  if (typeof raw !== 'string' || !raw) return '';
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return '';
+}
+
+function setPartyCookie(response, code, memberToken) {
+  if (!memberToken || typeof response.setHeader !== 'function') return;
+  const upper = String(code || '').toUpperCase();
+  const flags = `Path=/api/party/${upper}; HttpOnly; SameSite=Strict; Max-Age=7200${publicOrigin ? '; Secure' : ''}`;
+  response.setHeader('Set-Cookie', `${partyCookieName(upper)}=${memberToken}; ${flags}`);
+}
+
 async function handleRealtimeRoutes(request, response, pathname, send) {
   if (pathname === '/api/party' && request.method === 'POST') {
     if (enforceRateLimit(request, response, 'realtime-create', { limit: 20, windowMs: 60_000 })) return;
     if (!siteJsonRequest(request)) return send(403, { error: 'Open Afterframe on its configured address to create a Watch Party.' });
     const parsed = await readJsonBody(request, 16_384);
+    if (parsed.tooLarge) return send(413, { error: 'Watch Party payload is too large.' });
     if (parsed.invalid) return send(400, { error: 'Invalid Watch Party payload.' });
-    return send(200, realtimeHub.createParty(parsed.value || {}), { 'cache-control': 'no-store' });
+    const created = realtimeHub.createParty(parsed.value || {}, clientAddress(request));
+    if (created.error) return send(created.status || 429, { error: created.error }, { 'cache-control': 'no-store' });
+    setPartyCookie(response, created.code, created.memberToken);
+    return send(200, created, { 'cache-control': 'no-store' });
   }
   const partyMatch = /^\/api\/party\/([A-Za-z0-9]{6})(?:\/(join|state|chat|leave|resync))?$/.exec(pathname);
   if (partyMatch) {
@@ -253,26 +324,34 @@ async function handleRealtimeRoutes(request, response, pathname, send) {
     if (action && request.method === 'POST') {
       if (!siteJsonRequest(request)) return send(403, { error: 'Invalid origin.' });
       const parsed = await readJsonBody(request, 16_384);
+      if (parsed.tooLarge) return send(413, { error: 'Watch Party request is too large.' });
       if (parsed.invalid) return send(400, { error: 'Invalid Watch Party request.' });
+      const cookieToken = readCookieValue(request, partyCookieName(code));
+      const payload = parsed.value && typeof parsed.value === 'object'
+        ? { ...parsed.value, memberToken: parsed.value.memberToken || cookieToken }
+        : { memberToken: cookieToken };
       if (action === 'join') {
         const joined = realtimeHub.joinParty(code, parsed.value?.name);
-        return joined ? send(200, joined, { 'cache-control': 'no-store' }) : send(404, { error: 'Watch Party room not found.' });
+        if (!joined) return send(404, { error: 'Watch Party room not found.' });
+        if (joined.full) return send(409, { error: 'This Watch Party room is full.' });
+        setPartyCookie(response, joined.code, joined.memberToken);
+        return send(200, joined, { 'cache-control': 'no-store' });
       }
       if (action === 'leave') {
-        realtimeHub.leaveParty(code, parsed.value?.memberToken || parsed.value?.memberId);
+        realtimeHub.leaveParty(code, payload.memberToken || parsed.value?.memberId);
         return send(200, { ok: true }, { 'cache-control': 'no-store' });
       }
       if (action === 'state') {
-        const res = realtimeHub.updatePartyState(code, parsed.value);
+        const res = realtimeHub.updatePartyState(code, payload);
         return send(res.status, res.error ? { error: res.error } : { room: res.room }, { 'cache-control': 'no-store' });
       }
       if (action === 'resync') {
-        const res = realtimeHub.requestPartyResync(code, parsed.value);
+        const res = realtimeHub.requestPartyResync(code, payload);
         return send(res.status, res.error ? { error: res.error } : { ok: true, room: res.room }, { 'cache-control': 'no-store' });
       }
       if (action === 'chat') {
         if (enforceRateLimit(request, response, 'party-chat', { limit: 60, windowMs: 60_000 })) return;
-        const res = realtimeHub.postPartyChat(code, parsed.value);
+        const res = realtimeHub.postPartyChat(code, payload);
         return send(res.status, res.error ? { error: res.error } : { message: res.message }, { 'cache-control': 'no-store' });
       }
     }
@@ -280,7 +359,9 @@ async function handleRealtimeRoutes(request, response, pathname, send) {
   if (pathname === '/api/pair' && request.method === 'POST') {
     if (enforceRateLimit(request, response, 'realtime-create', { limit: 20, windowMs: 60_000 })) return;
     if (!siteJsonRequest(request)) return send(403, { error: 'Invalid origin.' });
-    return send(200, realtimeHub.createPairSession(), { 'cache-control': 'no-store' });
+    const created = realtimeHub.createPairSession();
+    if (created.error) return send(created.status || 503, { error: created.error }, { 'cache-control': 'no-store' });
+    return send(200, created, { 'cache-control': 'no-store' });
   }
   const pairMatch = /^\/api\/pair\/([A-Za-z0-9]{6})(?:\/(command|now-playing))?$/.exec(pathname);
   if (pairMatch) {
@@ -292,6 +373,7 @@ async function handleRealtimeRoutes(request, response, pathname, send) {
     if (action && request.method === 'POST') {
       if (!siteJsonRequest(request)) return send(403, { error: 'Invalid origin.' });
       const parsed = await readJsonBody(request, 16_384);
+      if (parsed.tooLarge) return send(413, { error: 'Remote command payload is too large.' });
       if (parsed.invalid) return send(400, { error: 'Invalid remote command.' });
       if (action === 'command') {
         const res = realtimeHub.sendPairCommand(code, parsed.value);
@@ -308,7 +390,8 @@ async function handleRealtimeRoutes(request, response, pathname, send) {
   return UNHANDLED;
 }
 
-async function handleComicsGetRoute(pathname, searchParams, send) {
+async function handleComicsGetRoute(request, response, pathname, searchParams, send) {
+  if (pathname === '/api/comics/counts' && enforceRateLimit(request, response, 'comics-counts', { limit: 15, windowMs: 60_000 })) return;
   const result = await comicsApi(pathname, searchParams);
   let cacheHeaders = {};
   if (result.status === 200) {
@@ -336,10 +419,17 @@ function sendEmnexError(error, send, notFoundMessage, unavailableMessage, includ
 }
 
 async function handleEmnexStreamRoute(request, response, match, searchParams, send) {
+  if (isFeatureDisabled('emnex')) return send(503, { error: 'EmnexAnime is temporarily disabled.' });
   if (!hasEmnexKey()) return send(503, { error: 'EmnexAnime is not configured on this server.' });
+  if (enforceRateLimit(request, response, 'emnex-stream', { limit: 15, windowMs: 60_000 })) return;
   const params = parseEmnexStreamParams(searchParams);
   if (params.error) return send(400, { error: params.error });
   if (params.refresh && enforceRateLimit(request, response, 'anime-refresh', { limit: 6, windowMs: 60_000 })) return;
+  const ip = clientAddress(request);
+  const budget = consumeProviderBudget('emnex', ip, { dailyGlobal: 1500, dailyPerIp: 120 });
+  if (!budget.allowed) {
+    return send(429, { error: 'Daily anime stream lookup quota reached. Try again later.' });
+  }
   const [, animeId, episode] = match;
   try {
     const stream = await emnexEpisode(Number(animeId), Number(episode), params);
@@ -355,8 +445,10 @@ async function handleEmnexStreamRoute(request, response, match, searchParams, se
   }
 }
 
-async function handleEmnexServersRoute(match, searchParams, send) {
+async function handleEmnexServersRoute(request, response, match, searchParams, send) {
+  if (isFeatureDisabled('emnex')) return send(503, { error: 'EmnexAnime is temporarily disabled.' });
   if (!hasEmnexKey()) return send(503, { error: 'EmnexAnime is not configured on this server.' });
+  if (enforceRateLimit(request, response, 'emnex-servers', { limit: 20, windowMs: 60_000 })) return;
   const [, animeId, episode] = match;
   const idType = searchParams.get('idType') || 'anilist';
   if (idType !== 'anilist' && idType !== 'mal') return send(400, { error: 'Invalid anime identifier type.' });
@@ -396,16 +488,17 @@ async function handleAnimeSourceRoute(match, searchParams, send) {
 async function handleAnimeGetRoutes(request, response, pathname, searchParams, send) {
   const fillerRoute = /^\/api\/anime\/tv\/([1-9]\d{0,9})\/filler$/.exec(pathname);
   if (fillerRoute) {
+    if (enforceRateLimit(request, response, 'anime-filler', { limit: 15, windowMs: 60_000 })) return;
     if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
     const guide = await animeFillerGuide(Number(fillerRoute[1]), await titleMetadata('tv', fillerRoute[1]), {
       loadSeason: season => titleMetadata('tv', fillerRoute[1], String(season)),
     });
-    return send(200, guide, guide.status === 'available' ? publicCatalogCache : { 'Cache-Control': 'public, max-age=60' });
+    return send(200, guide, guide.status === 'available' ? publicCatalogCache : { 'cache-control': 'public, max-age=60' });
   }
   const emnexStreamRoute = /^\/api\/anime\/stream\/([1-9]\d{0,9})\/([1-9]\d{0,4})$/.exec(pathname);
   if (emnexStreamRoute) return handleEmnexStreamRoute(request, response, emnexStreamRoute, searchParams, send);
   const emnexServersRoute = /^\/api\/anime\/servers\/([1-9]\d{0,9})\/([1-9]\d{0,4})$/.exec(pathname);
-  if (emnexServersRoute) return handleEmnexServersRoute(emnexServersRoute, searchParams, send);
+  if (emnexServersRoute) return handleEmnexServersRoute(request, response, emnexServersRoute, searchParams, send);
   const anime = /^\/api\/anime\/(movie|tv)\/([1-9]\d{0,9})$/.exec(pathname);
   if (anime) return handleAnimeSourceRoute(anime, searchParams, send);
   return UNHANDLED;
@@ -413,21 +506,22 @@ async function handleAnimeGetRoutes(request, response, pathname, searchParams, s
 
 async function handleImdbAndFactsRoutes(request, response, pathname, searchParams, send) {
   if (pathname === '/api/imdb') {
-    if (enforceRateLimit(request, response, 'imdb-lookup', { limit: 30, windowMs: 60_000 })) return;
-    return send(200, { rating: await imdbRating(searchParams.get('id'), searchParams.get('status') === '1') }, publicCatalogCache);
+    if (enforceRateLimit(request, response, 'imdb-lookup', { limit: 10, windowMs: 60_000 })) return;
+    return send(200, { rating: await imdbRating(searchParams.get('id'), searchParams.get('status') === '1', clientAddress(request)) }, publicCatalogCache);
   }
   if (pathname === '/api/imdb/cached') {
     const keys = [...new Set((searchParams.get('titles') || '').split(','))].filter(key => /^(movie|tv):[1-9]\d{0,9}$/.test(key)).slice(0, 100);
     return send(200, keys.length ? await cachedFacts(keys) : { ratings: {}, facts: {} }, publicCatalogCache);
   }
   if (pathname === '/api/catalog/facts') {
+    if (enforceRateLimit(request, response, 'catalog-facts', { limit: 20, windowMs: 60_000 })) return;
     const keys = [...new Set((searchParams.get('titles') || '').split(','))].filter(key => /^(movie|tv):[1-9]\d{0,9}$/.test(key)).slice(0, 20);
     return send(200, { facts: keys.length && hasTmdbCredential() ? await catalogFacts(keys) : {} }, publicCatalogCache);
   }
   return UNHANDLED;
 }
 
-async function handleTitleExtraRoutes(pathname, send) {
+async function handleTitleExtraRoutes(request, response, pathname, send) {
   const related = /^\/api\/(movie|tv)\/([1-9]\d{0,9})\/related$/.exec(pathname);
   if (related) {
     if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
@@ -437,6 +531,7 @@ async function handleTitleExtraRoutes(pathname, send) {
   }
   const ratingsMapRoute = /^\/api\/tv\/([1-9]\d{0,9})\/ratings-map$/.exec(pathname);
   if (ratingsMapRoute) {
+    if (enforceRateLimit(request, response, 'ratings-map', { limit: 20, windowMs: 60_000 })) return;
     if (!hasTmdbCredential()) return send(503, { error: 'Connect the catalog in Settings to use the full catalog.' });
     return send(200, await tvRatingsMap(ratingsMapRoute[1]), publicCatalogCache);
   }
@@ -453,8 +548,9 @@ async function handleTitleExtraRoutes(pathname, send) {
   return UNHANDLED;
 }
 
-async function handleSegmentsAndArchiveRoutes(pathname, searchParams, send) {
+async function handleSegmentsAndArchiveRoutes(request, response, pathname, searchParams, send) {
   if (pathname === '/api/segments') {
+    if (enforceRateLimit(request, response, 'segments', { limit: 30, windowMs: 60_000 })) return;
     const result = await loadSegments(searchParams);
     return send(result.status, result.body, result.status === 200 ? longCatalogCache : {});
   }
@@ -568,15 +664,15 @@ async function handleTmdbCatalogRoutes(pathname, searchParams, send) {
 
 async function dispatchGetRoutes(request, response, pathname, searchParams, send) {
   if (pathname === '/api/comics' || pathname.startsWith('/api/comics/')) {
-    return handleComicsGetRoute(pathname, searchParams, send);
+    return handleComicsGetRoute(request, response, pathname, searchParams, send);
   }
   const animeResult = await handleAnimeGetRoutes(request, response, pathname, searchParams, send);
   if (animeResult !== UNHANDLED) return animeResult;
   const imdbResult = await handleImdbAndFactsRoutes(request, response, pathname, searchParams, send);
   if (imdbResult !== UNHANDLED) return imdbResult;
-  const extraResult = await handleTitleExtraRoutes(pathname, send);
+  const extraResult = await handleTitleExtraRoutes(request, response, pathname, send);
   if (extraResult !== UNHANDLED) return extraResult;
-  const segmentResult = await handleSegmentsAndArchiveRoutes(pathname, searchParams, send);
+  const segmentResult = await handleSegmentsAndArchiveRoutes(request, response, pathname, searchParams, send);
   if (segmentResult !== UNHANDLED) return segmentResult;
   return handleTmdbCatalogRoutes(pathname, searchParams, send);
 }
@@ -584,19 +680,25 @@ async function dispatchGetRoutes(request, response, pathname, searchParams, send
 export async function handleApi(request, response, url) {
   const send = (statusCode, body, extraHeaders = {}) => json(response, statusCode, body, extraHeaders, request);
   const { pathname, searchParams } = url;
-  if (pathname === '/api/health' && request.method === 'GET') return handleHealthRoute(send);
+  if (pathname === '/api/health' && request.method === 'GET') return handleHealthRoute(request, response, send);
   if (enforceApiRateLimit(request, response, pathname)) return;
   if (pathname === '/api/status' && request.method === 'GET') return send(200, connectionStatus());
   if (request.method === 'GET') {
     const partyEvents = /^\/api\/party\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
     if (partyEvents) {
-      const token = searchParams.get('token') || '';
-      if (!realtimeHub.subscribeParty(partyEvents[1], request, response, token)) return send(404, { error: 'Watch Party room not found.' });
+      if (enforceRateLimit(request, response, 'sse-connect', { limit: 20, windowMs: 60_000 })) return;
+      const token = readCookieValue(request, partyCookieName(partyEvents[1])) || searchParams.get('token') || '';
+      const sub = realtimeHub.subscribeParty(partyEvents[1], request, response, token, clientAddress(request));
+      if (sub === 'limit') return send(429, { error: 'Too many active Watch Party connections.' });
+      if (!sub) return send(404, { error: 'Watch Party room not found.' });
       return;
     }
     const pairEvents = /^\/api\/pair\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
     if (pairEvents) {
-      if (!realtimeHub.subscribePair(pairEvents[1], request, response)) return send(404, { error: 'Pairing code not found.' });
+      if (enforceRateLimit(request, response, 'sse-connect', { limit: 20, windowMs: 60_000 })) return;
+      const sub = realtimeHub.subscribePair(pairEvents[1], request, response, clientAddress(request));
+      if (sub === 'limit') return send(429, { error: 'Too many active TV pairing connections.' });
+      if (!sub) return send(404, { error: 'Pairing code not found.' });
       return;
     }
   }
@@ -607,6 +709,9 @@ export async function handleApi(request, response, url) {
     return handleConnectionRoute(request, response);
   }
   if (pathname === '/api/import/mal/preview' && request.method === 'POST') {
+    const account = await currentAccount(request);
+    const previewPolicy = account ? { limit: 80, windowMs: 15 * 60_000 } : { limit: 15, windowMs: 15 * 60_000 };
+    if (enforceRateLimit(request, response, account ? 'mal-preview-auth' : 'mal-preview-anon', previewPolicy)) return;
     if (!siteJsonRequest(request)) return send(403, { error: 'Open Afterframe on its configured address to import your list.' });
     const parsed = await readJsonBody(request, 100000);
     const entries = parsed.value?.entries;
@@ -628,11 +733,13 @@ export async function handleApi(request, response, url) {
 }
 
 function isAllowedHost(request) {
-  const railwayHealth = request.headers.host === 'healthcheck.railway.app'
-    && request.method === 'GET'
-    && request.url === '/api/health';
-  if (railwayHealth) return true;
+  if (isRailwayHealthRequest(request)) return true;
   return publicOrigin ? request.headers.host === publicOrigin.host : localHosts.has(request.headers.host);
+}
+
+function isCrossSiteRequest(request) {
+  const fetchSite = request.headers?.['sec-fetch-site'];
+  return typeof fetchSite === 'string' && fetchSite.trim().toLowerCase() === 'cross-site';
 }
 
 function attachApiLogging(request, response, pathname) {
@@ -640,59 +747,115 @@ function attachApiLogging(request, response, pathname) {
   const requestId = randomUUID();
   const started = performance.now();
   response.setHeader('x-request-id', requestId);
-  response.once('finish', () => console.log(JSON.stringify({
-    requestId, method: request.method, path: pathname,
-    status: response.statusCode, durationMs: Math.round(performance.now() - started),
-  })));
+  response.once('finish', () => {
+    if (response.statusCode === 429) {
+      logSecurityEvent('access_429', { path: pathname, ip: clientAddress(request) });
+      return;
+    }
+    console.log(JSON.stringify({
+      requestId, method: request.method, path: pathname,
+      status: response.statusCode, durationMs: Math.round(performance.now() - started),
+    }));
+  });
+}
+
+function acquireIpSlot(ipMap, ip, limit) {
+  const current = ipMap.get(ip) || 0;
+  if (current >= limit) return false;
+  ipMap.set(ip, current + 1);
+  return true;
+}
+
+function releaseIpSlot(ipMap, ip) {
+  const current = (ipMap.get(ip) || 1) - 1;
+  if (current <= 0) ipMap.delete(ip);
+  else ipMap.set(ip, current);
 }
 
 async function streamComicPage(request, response, pathname) {
-  if (enforceRateLimit(request, response, 'comic-media', { limit: 300, windowMs: 60_000 })) return;
+  if (isCrossSiteRequest(request)) return json(response, 403, { error: 'Cross-site media requests are not allowed.' });
+  const budget = canSpendEgress('comic_proxy');
+  if (!budget.allowed) return json(response, 503, { error: budget.message });
+  if (enforceRateLimit(request, response, 'comic-media', { limit: 120, windowMs: 60_000 })) return;
+  const ip = clientAddress(request);
+  if (activeComicMedia >= maxConcurrentComicMedia || !acquireIpSlot(activeComicMediaByIp, ip, maxConcurrentComicMediaPerIp)) {
+    return json(response, 503, { error: 'Too many active image requests. Try again shortly.' });
+  }
+  activeComicMedia++;
   const controller = new AbortController();
   response.once('close', () => { if (!response.writableEnded) controller.abort(); });
-  const image = await comicPageResponse(pathname, controller.signal);
-  if (!image?.body) return json(response, 404, { error: 'Comic page unavailable.' });
-  const normalizedType = image.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-  if (!allowedImageTypes.has(normalizedType)) {
-    await image.body.cancel();
-    return json(response, 502, { error: 'Comic page unavailable.' });
+  try {
+    const image = await comicPageResponse(pathname, controller.signal);
+    if (!image?.body) return json(response, 404, { error: 'Comic page unavailable.' });
+    const normalizedType = image.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    if (!allowedImageTypes.has(normalizedType)) {
+      await image.body.cancel();
+      return json(response, 502, { error: 'Comic page unavailable.' });
+    }
+    const length = image.headers.get('content-length');
+    if (length && Number(length) > maxComicPageBytes) {
+      await image.body.cancel();
+      return json(response, 413, { error: 'Comic page exceeds size limit.' });
+    }
+    response.writeHead(200, {
+      'content-type': normalizedType,
+      ...(length && /^\d+$/.test(length) ? { 'content-length': length } : {}),
+      'cache-control': 'private, max-age=1800',
+      'cross-origin-resource-policy': 'same-origin',
+    });
+    if (request.method === 'HEAD') {
+      await image.body.cancel();
+      return response.end();
+    }
+    return await pipeline(Readable.fromWeb(image.body), createByteCapStream(maxComicPageBytes, 'comic_proxy'), response);
+  } finally {
+    activeComicMedia = Math.max(0, activeComicMedia - 1);
+    releaseIpSlot(activeComicMediaByIp, ip);
   }
-  const length = image.headers.get('content-length');
-  response.writeHead(200, {
-    'content-type': normalizedType,
-    ...(length && /^\d+$/.test(length) ? { 'content-length': length } : {}),
-    'cache-control': 'private, max-age=1800',
-    'cross-origin-resource-policy': 'same-origin',
-  });
-  if (request.method === 'HEAD') {
-    await image.body.cancel();
-    return response.end();
-  }
-  return pipeline(Readable.fromWeb(image.body), response);
 }
 
 async function streamComicCover(request, response, pathname) {
-  if (enforceRateLimit(request, response, 'comic-media', { limit: 300, windowMs: 60_000 })) return;
+  if (isCrossSiteRequest(request)) return json(response, 403, { error: 'Cross-site media requests are not allowed.' });
+  const budget = canSpendEgress('comic_proxy');
+  if (!budget.allowed) return json(response, 503, { error: budget.message });
+  if (enforceRateLimit(request, response, 'comic-media', { limit: 120, windowMs: 60_000 })) return;
+  const ip = clientAddress(request);
+  if (activeComicMedia >= maxConcurrentComicMedia || !acquireIpSlot(activeComicMediaByIp, ip, maxConcurrentComicMediaPerIp)) {
+    return json(response, 503, { error: 'Too many active image requests. Try again shortly.' });
+  }
+  activeComicMedia++;
   const controller = new AbortController();
   response.once('close', () => { if (!response.writableEnded) controller.abort(); });
-  const cover = await comicCoverResponse(pathname, controller.signal);
-  if (!cover?.body) return json(response, 404, { error: 'Comic cover unavailable.' });
-  const length = cover.headers.get('content-length');
-  response.writeHead(200, {
-    'content-type': 'image/jpeg',
-    ...(length && /^\d+$/.test(length) ? { 'content-length': length } : {}),
-    'cache-control': 'public, max-age=86400',
-  });
-  if (request.method === 'HEAD') {
-    await cover.body.cancel();
-    return response.end();
+  try {
+    const cover = await comicCoverResponse(pathname, controller.signal);
+    if (!cover?.body) return json(response, 404, { error: 'Comic cover unavailable.' });
+    const length = cover.headers.get('content-length');
+    if (length && Number(length) > maxComicCoverBytes) {
+      await cover.body.cancel();
+      return json(response, 413, { error: 'Comic cover exceeds size limit.' });
+    }
+    response.writeHead(200, {
+      'content-type': 'image/jpeg',
+      ...(length && /^\d+$/.test(length) ? { 'content-length': length } : {}),
+      'cache-control': 'public, max-age=86400',
+      'cross-origin-resource-policy': 'same-origin',
+    });
+    if (request.method === 'HEAD') {
+      await cover.body.cancel();
+      return response.end();
+    }
+    return await pipeline(Readable.fromWeb(cover.body), createByteCapStream(maxComicCoverBytes, 'comic_proxy'), response);
+  } finally {
+    activeComicMedia = Math.max(0, activeComicMedia - 1);
+    releaseIpSlot(activeComicMediaByIp, ip);
   }
-  return pipeline(Readable.fromWeb(cover.body), response);
 }
 
 async function handleArchiveStream(request, response, pathname) {
-  if (enforceRateLimit(request, response, 'stream', { limit: 60, windowMs: 60_000 })) return;
-  if (activeArchiveStreams >= maxConcurrentArchiveStreams) {
+  if (isCrossSiteRequest(request)) return json(response, 403, { error: 'Cross-site media requests are not allowed.' });
+  if (enforceRateLimit(request, response, 'stream', { limit: 30, windowMs: 60_000 })) return;
+  const ip = clientAddress(request);
+  if (activeArchiveStreams >= maxConcurrentArchiveStreams || !acquireIpSlot(activeArchiveByIp, ip, maxConcurrentArchiveStreamsPerIp)) {
     return json(response, 503, { error: 'Too many active streams. Try again shortly.' });
   }
   activeArchiveStreams++;
@@ -700,6 +863,7 @@ async function handleArchiveStream(request, response, pathname) {
     return await relayArchive(request, response, pathname, json);
   } finally {
     activeArchiveStreams = Math.max(0, activeArchiveStreams - 1);
+    releaseIpSlot(activeArchiveByIp, ip);
   }
 }
 
@@ -727,9 +891,10 @@ function handleRequestError(response, error) {
 }
 
 export function createApiServer() {
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     applySecurityHeaders(response);
     if (!isAllowedHost(request)) {
+      logSecurityEvent('host_rejected', { ip: clientAddress(request) });
       return json(response, 403, { error: 'Use the configured address to open Afterframe.' });
     }
     try {
@@ -741,9 +906,17 @@ export function createApiServer() {
       return handleRequestError(response, error);
     }
   });
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxConnections = 512;
+  return server;
 }
 
 export async function startApiServer() {
+  if (process.env.NODE_ENV === 'production' && !publicOrigin && process.env.AFTERFRAME_ALLOW_LOCAL_PROD !== '1') {
+    throw new Error('AFTERFRAME_ORIGIN must be set in production.');
+  }
   await loadInitialCredentials();
   imdbDataset.start();
   const server = createApiServer();

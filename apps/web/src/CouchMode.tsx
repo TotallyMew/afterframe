@@ -447,7 +447,7 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
           if (initial && !isPlayer) applyTvFocus(initial);
           return;
         }
-        if (cmd.type === 'navigate' && cmd.href) {
+        if (cmd.type === 'navigate' && typeof cmd.href === 'string' && cmd.href.startsWith('/') && !cmd.href.startsWith('//') && !cmd.href.includes('\\')) {
           navigate(cmd.href);
           flashHud('Opening on TV…', 'Navigation');
         } else if (cmd.type === 'home') {

@@ -39,6 +39,9 @@ export function seriesQueries(item, preferred = []) {
 
 export async function sourceHtml(url, provider) {
   const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Error(`${provider} returned an invalid URL.`);
+  }
   await assertPublicHost(parsed.hostname);
   const response = await fetchWithRetry(parsed, {
     headers: { Accept: 'text/html', 'User-Agent': 'Afterframe/1.0' },

@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { cacheMetadata, peekMetadata } from '../catalog/metadata.mjs';
-import { assertPublicHost, fetchWithRetry } from '../http-client.mjs';
+import { fetchPublic, fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 import { lectorChapters, lectorPageList } from './lectormanga.mjs';
 import { scansChapters, scansPageList } from './mangascans.mjs';
 import { comicChapterIdPattern, comicChapterIdSource, comicIdSource } from '@afterframe/shared/comic-ids';
@@ -34,6 +34,12 @@ const trendingWindowDays = 60;
 const readableOnlySorts = new Set(['trending', 'newest', 'updated']);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const languagePattern = /^[a-z]{2,3}(?:-[a-z]{2,4})?$/;
+const allowedChapterLanguages = new Set([
+  'en', 'es', 'es-la', 'ja', 'ja-ro', 'ko', 'ko-ro', 'zh', 'zh-hk', 'zh-ro',
+  'fr', 'de', 'it', 'pt', 'pt-br', 'ru', 'pl', 'vi', 'id', 'tr', 'ar', 'th',
+  'uk', 'ro', 'hu', 'cs', 'nl', 'sv', 'fi', 'da', 'no', 'el', 'he', 'hi',
+  'tl', 'ms', 'my', 'fa', 'bg', 'hr', 'sr', 'sk', 'sl', 'lt', 'lv', 'et', 'ca',
+]);
 const chaptersPerPage = 50;
 const feedLimit = 500;
 const maxFeed = 10_000;
@@ -60,14 +66,14 @@ async function mangaDex(path, params = new URLSearchParams()) {
   url.search = params.toString();
   const response = await fetchWithRetry(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'Afterframe/1.0' },
-  }, { timeoutMs: 10_000, retries: 1 });
+  }, { timeoutMs: 10_000, retries: 1, hostKey: 'mangadex' });
   if (!response.ok) {
     await response.body?.cancel();
     if (response.status === 429) throw failure(429, 'MangaDex is rate limiting requests. Try again shortly.');
     if (response.status === 404) throw failure(404, 'MangaDex could not find this title or chapter.');
     throw failure(502, 'MangaDex is temporarily unavailable.');
   }
-  const result = await response.json();
+  const result = await readJsonWithLimit(response, 4 * 1024 * 1024);
   if (result.result !== 'ok') throw failure(502, 'MangaDex is temporarily unavailable.');
   return result;
 }
@@ -124,7 +130,8 @@ function sampleChapter(id, translation = '') {
     const params = readableFeedParams(translation);
     const limit = blockedGroups.size ? 25 : 1;
     params.set('limit', String(limit));
-    for (let offset = 0; offset + limit <= 10_000; offset += limit) {
+    const maxSampleOffset = limit * 5;
+    for (let offset = 0; offset < maxSampleOffset; offset += limit) {
       params.set('offset', String(offset));
       const result = await mangaDex(`/manga/${id}/feed`, params).catch(error => {
         if (error.status === 404) return { data: [], total: 0 };
@@ -416,7 +423,9 @@ async function chapters(item, search) {
   const requested = search.get('lang');
   const all = search.get('all') === '1';
   const initialLanguage = requested || 'en';
-  if (!languagePattern.test(initialLanguage)) throw failure(400, 'Choose a valid chapter language.');
+  if (!languagePattern.test(initialLanguage) || !allowedChapterLanguages.has(initialLanguage)) {
+    throw failure(400, 'Choose a valid chapter language.');
+  }
   if (search.get('scope') === 'native') {
     const { entries } = await nativeChapterFeed(item.id, initialLanguage);
     const combined = combineChapters(entries, []);
@@ -466,14 +475,13 @@ export async function comicPageResponse(pathname, signal) {
   if (!url) return null;
   let valid = false;
   try {
-    await assertPublicHost(new URL(url).hostname);
-    const response = await fetch(url, {
+    const response = await fetchPublic(url, {
       headers: { Accept: 'image/*', 'User-Agent': 'Afterframe/1.0' },
       redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     });
     const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
     const contentLength = Number(response.headers.get('content-length'));
-    const tooLarge = Number.isFinite(contentLength) && contentLength > 25 * 1024 * 1024;
+    const tooLarge = Number.isFinite(contentLength) && contentLength > 10 * 1024 * 1024;
     valid = response.ok && imageTypes.has(contentType) && !tooLarge;
     if (valid) return response;
     await response.body?.cancel();
@@ -643,6 +651,12 @@ async function chapterCounts(search) {
 async function handleComicItemRoute(match, search) {
   const [, id, subroute, chapterId] = match.map(value => value?.toLowerCase());
   if (subroute === 'related' && chapterId) throw failure(404, 'Comics route unavailable.');
+  if (subroute === 'chapters' && !chapterId) {
+    const requested = search.get('lang') || 'en';
+    if (!languagePattern.test(requested) || !allowedChapterLanguages.has(requested)) {
+      throw failure(400, 'Choose a valid chapter language.');
+    }
+  }
   const source = chapterId && chapterSource(chapterId);
   if (subroute === 'chapters' && chapterId && !source) {
     const [, body] = await Promise.all([details(id), pages(id, chapterId)]);
@@ -758,12 +772,12 @@ export async function comicCoverResponse(pathname, signal) {
   const cover = pathname.match(coverPath)?.[1];
   if (!cover) return null;
   const timeout = AbortSignal.timeout(10_000);
-  const response = await fetch(`https://uploads.mangadex.org/covers/${cover}`, {
+  const response = await fetchPublic(`https://uploads.mangadex.org/covers/${cover}`, {
     headers: { Accept: 'image/jpeg', 'User-Agent': 'Afterframe/1.0' },
     redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   const contentLength = Number(response.headers.get('content-length'));
-  const tooLarge = Number.isFinite(contentLength) && contentLength > 10 * 1024 * 1024;
+  const tooLarge = Number.isFinite(contentLength) && contentLength > 2 * 1024 * 1024;
   if (response.ok && !tooLarge && response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'image/jpeg') return response;
   await response.body?.cancel();
   return null;

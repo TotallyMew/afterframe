@@ -110,7 +110,7 @@ export function WatchPartyPage({
     if (!room?.code || !memberToken || typeof EventSource === 'undefined') return;
     const code = room.code;
     let seenMediaPath = '';
-    const source = new EventSource(`/api/party/${code}/events?token=${encodeURIComponent(memberToken)}`);
+    const source = new EventSource(`/api/party/${code}/events`);
 
     source.addEventListener('snapshot', event => {
       try {

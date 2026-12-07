@@ -1,15 +1,95 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
-import { post } from './catalog';
+import { post, request } from './catalog';
 import { Icon } from './components';
 import { guestLibrary, guestSummary, type Library, type LibraryControls, type LibraryCounts } from './library';
 import { useToast, ModalToastHost } from './Toast';
 import './Account.css';
 
 type Mode = 'signin' | 'create' | 'reset';
-type SecurityAction = 'recovery-code' | 'revoke-other';
+type SecurityAction = 'change-password' | 'recovery-code' | 'revoke-recovery-code' | 'revoke-other' | 'delete';
 type Action = Mode | SecurityAction | 'signout' | 'migrate';
 type SessionResponse = { account: NonNullable<LibraryControls['account']>; library: Partial<Library> };
+
+interface TurnstileApi {
+  render: (
+    container: HTMLElement,
+    options: {
+      sitekey: string;
+      theme?: 'auto' | 'light' | 'dark';
+      callback?: (token: string) => void;
+      'expired-callback'?: () => void;
+      'error-callback'?: () => void;
+    },
+  ) => string;
+  remove?: (widgetId: string) => void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
+
+const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+
+function TurnstileWidget({
+  siteKey,
+  resetKey,
+  onToken,
+}: Readonly<{
+  siteKey: string;
+  resetKey: number;
+  onToken: (token: string) => void;
+}>) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const onTokenRef = useRef(onToken);
+  onTokenRef.current = onToken;
+
+  useEffect(() => {
+    if (!siteKey || typeof document === 'undefined') return;
+    let active = true;
+    let widgetId = '';
+
+    const mount = () => {
+      if (!active || !hostRef.current || !window.turnstile) return;
+      hostRef.current.innerHTML = '';
+      widgetId = window.turnstile.render(hostRef.current, {
+        sitekey: siteKey,
+        theme: 'dark',
+        callback: token => { if (active) onTokenRef.current(token); },
+        'expired-callback': () => { if (active) onTokenRef.current(''); },
+        'error-callback': () => { if (active) onTokenRef.current(''); },
+      });
+    };
+
+    if (window.turnstile) {
+      mount();
+    } else {
+      let script = document.querySelector<HTMLScriptElement>(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
+      if (!script) {
+        script = document.createElement('script');
+        script.src = TURNSTILE_SCRIPT_SRC;
+        script.async = true;
+        script.defer = true;
+        document.head.appendChild(script);
+      }
+      script.addEventListener('load', mount, { once: true });
+      return () => {
+        active = false;
+        script?.removeEventListener('load', mount);
+        if (widgetId && window.turnstile?.remove) window.turnstile.remove(widgetId);
+      };
+    }
+
+    return () => {
+      active = false;
+      if (widgetId && window.turnstile?.remove) window.turnstile.remove(widgetId);
+    };
+  }, [siteKey, resetKey]);
+
+  return <div className="af-turnstile-wrap" ref={hostRef} aria-label="Human verification check" />;
+}
 
 const modes = {
   signin: { title: 'Sign in to Afterframe', submit: 'Sign in', pending: 'Signing in…' },
@@ -18,15 +98,30 @@ const modes = {
 } satisfies Record<Mode, { title: string; submit: string; pending: string }>;
 
 const securityActions = {
+  'change-password': {
+    label: 'Change password',
+    description: 'Update your password and sign out all other devices automatically.',
+    pending: 'Updating your password…',
+  },
   'recovery-code': {
     label: 'Generate recovery code',
     description: 'This replaces any recovery code you already have. Save the new code somewhere safe.',
     pending: 'Generating your recovery code…',
   },
+  'revoke-recovery-code': {
+    label: 'Revoke recovery code',
+    description: 'Invalidate any active recovery code for your account immediately.',
+    pending: 'Revoking your recovery code…',
+  },
   'revoke-other': {
     label: 'Sign out other devices',
     description: 'This device will stay signed in. Afterframe will end all your other sessions.',
     pending: 'Signing out other devices…',
+  },
+  delete: {
+    label: 'Delete account',
+    description: 'Permanently delete your account, active sessions, and synced library. This cannot be undone.',
+    pending: 'Deleting your account…',
   },
 } satisfies Record<SecurityAction, { label: string; description: string; pending: string }>;
 
@@ -47,8 +142,8 @@ function getPendingMessage(pending?: Action): string {
   if (!pending) return '';
   if (pending === 'signout') return 'Signing out…';
   if (pending === 'migrate') return 'Merging browser library…';
-  if (pending === 'recovery-code' || pending === 'revoke-other') return securityActions[pending].pending;
-  return modes[pending].pending;
+  if (Object.hasOwn(securityActions, pending)) return securityActions[pending as SecurityAction].pending;
+  return modes[pending as Mode].pending;
 }
 
 function buildMigrationSummaryParts(migration: LibraryCounts): string[] {
@@ -104,12 +199,14 @@ function AccountSignedInView({
   availableGuest,
   confirmation,
   securityPassword,
+  newSecurityPassword,
   recoveryCode,
   confirmationHeading,
   onSignOut,
   onStartMigration,
   onRequestConfirmation,
   onSecurityPasswordChange,
+  onNewSecurityPasswordChange,
   onConfirmAction,
   onDismissConfirmation,
 }: Readonly<{
@@ -119,15 +216,21 @@ function AccountSignedInView({
   availableGuest: LibraryCounts | null;
   confirmation: SecurityAction | undefined;
   securityPassword: string;
+  newSecurityPassword: string;
   recoveryCode: string;
   confirmationHeading: RefObject<HTMLHeadingElement | null>;
   onSignOut: () => void;
   onStartMigration: (guest: LibraryCounts) => void;
   onRequestConfirmation: (action: SecurityAction, source: HTMLButtonElement) => void;
   onSecurityPasswordChange: (value: string) => void;
+  onNewSecurityPasswordChange: (value: string) => void;
   onConfirmAction: (action: SecurityAction) => void;
   onDismissConfirmation: () => void;
 }>) {
+  const needsCurrentPassword = confirmation === 'recovery-code' || confirmation === 'change-password' || confirmation === 'delete';
+  const confirmDisabled = pending
+    || (needsCurrentPassword && securityPassword.length < 8)
+    || (confirmation === 'change-password' && newSecurityPassword.length < 8);
   return (
     <>
       <div className="af-account-profile">
@@ -163,7 +266,7 @@ function AccountSignedInView({
           <div className="af-account-confirm">
             <h4 ref={confirmationHeading} tabIndex={-1}>{securityActions[confirmation].label}?</h4>
             <p className="af-meta">{securityActions[confirmation].description}</p>
-            {confirmation === 'recovery-code' && (
+            {needsCurrentPassword && (
               <label className="af-account-confirm-field">
                 <span>Current password</span>
                 <input
@@ -179,11 +282,27 @@ function AccountSignedInView({
                 />
               </label>
             )}
+            {confirmation === 'change-password' && (
+              <label className="af-account-confirm-field">
+                <span>New password</span>
+                <input
+                  className="af-input"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={8}
+                  maxLength={128}
+                  required
+                  disabled={pending}
+                  value={newSecurityPassword}
+                  onChange={event => onNewSecurityPasswordChange(event.target.value)}
+                />
+              </label>
+            )}
             <div className="af-actions">
               <button
                 type="button"
                 className="af-button af-primary"
-                disabled={pending || (confirmation === 'recovery-code' && securityPassword.length < 8)}
+                disabled={confirmDisabled}
                 onClick={() => onConfirmAction(confirmation)}
               >
                 {securityActions[confirmation].label}
@@ -210,6 +329,10 @@ function AccountAuthForm({
   error,
   pending,
   libraryBusy,
+  turnstileSiteKey,
+  turnstileToken,
+  turnstileResetKey,
+  onTurnstileToken,
   usernameInput,
   onUsernameChange,
   onTogglePassword,
@@ -222,6 +345,10 @@ function AccountAuthForm({
   error: string;
   pending: boolean;
   libraryBusy: boolean;
+  turnstileSiteKey: string;
+  turnstileToken: string;
+  turnstileResetKey: number;
+  onTurnstileToken: (token: string) => void;
   usernameInput: RefObject<HTMLInputElement | null>;
   onUsernameChange: (value: string) => void;
   onTogglePassword: () => void;
@@ -258,8 +385,17 @@ function AccountAuthForm({
           onClick={onTogglePassword}>{showPassword ? 'Hide' : 'Show'}</button>
       </div>
       {mode !== 'signin' && <p id="af-account-password-hint" className="af-meta">Use at least 8 characters.</p>}
+      {mode === 'create' && turnstileSiteKey && (
+        <TurnstileWidget siteKey={turnstileSiteKey} resetKey={turnstileResetKey} onToken={onTurnstileToken} />
+      )}
       {libraryBusy && <output className="af-meta">Saving your library changes…</output>}
-      <button className="af-button af-primary" type="submit" disabled={pending || libraryBusy}>{modes[mode].submit}</button>
+      <button
+        className="af-button af-primary"
+        type="submit"
+        disabled={pending || libraryBusy || (mode === 'create' && Boolean(turnstileSiteKey) && !turnstileToken)}
+      >
+        {modes[mode].submit}
+      </button>
       <div className="af-account-links">
         {mode === 'signin' ? <>
           <button type="button" className="af-text-link" disabled={pending} onClick={() => onSwitchMode('create')}>Create an account</button>
@@ -279,6 +415,10 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
   const [showPassword, setShowPassword] = useState(false);
   const [confirmation, setConfirmation] = useState<SecurityAction>();
   const [securityPassword, setSecurityPassword] = useState('');
+  const [newSecurityPassword, setNewSecurityPassword] = useState('');
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [pending, setPending] = useState<Action>();
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
@@ -324,6 +464,19 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
     setConfirmation(undefined);
   }, [account?.id]);
 
+  useEffect(() => {
+    if (!open || account || turnstileSiteKey) return;
+    let active = true;
+    void request<{ turnstileSiteKey?: string }>('/api/status')
+      .then(info => {
+        if (active && typeof info?.turnstileSiteKey === 'string' && info.turnstileSiteKey) {
+          setTurnstileSiteKey(info.turnstileSiteKey);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [open, account, turnstileSiteKey]);
+
   const openAccount = useCallback((source: HTMLElement | null) => {
     invoker.current = source;
     restoreSecurityFocus.current = false;
@@ -347,6 +500,8 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
   function switchMode(next: Mode) {
     setMode(next);
     setShowPassword(false);
+    setTurnstileToken('');
+    setTurnstileResetKey(k => k + 1);
     setError('');
     setStatus('');
   }
@@ -378,15 +533,28 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
         setStatus('Password reset. Sign in with your new password.');
         return;
       }
-      const session = await post<SessionResponse>(`/api/account/${mode}`, fields);
-      controls.updateAccount(session.account, session.library);
-      notify({ message: `Signed in as ${session.account.username}.`, tone: 'success' });
-      const summary = guestSummary();
-      if (summary.total > 0) {
-        setMigration(summary);
-        setClearGuestAfterMerge(true);
-      } else {
-        close();
+      if (mode === 'create' && turnstileSiteKey && !turnstileToken) {
+        setError('Complete the verification check and try again.');
+        return;
+      }
+      const payload = mode === 'create' && turnstileToken ? { ...fields, turnstileToken } : fields;
+      try {
+        const session = await post<SessionResponse>(`/api/account/${mode}`, payload);
+        controls.updateAccount(session.account, session.library);
+        notify({ message: `Signed in as ${session.account.username}.`, tone: 'success' });
+        const summary = guestSummary();
+        if (summary.total > 0) {
+          setMigration(summary);
+          setClearGuestAfterMerge(true);
+        } else {
+          close();
+        }
+      } catch (error_) {
+        if (mode === 'create' && turnstileSiteKey) {
+          setTurnstileToken('');
+          setTurnstileResetKey(k => k + 1);
+        }
+        throw error_;
       }
     });
   }
@@ -422,19 +590,46 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
   function dismissConfirmation() {
     restoreSecurityFocus.current = true;
     setSecurityPassword('');
+    setNewSecurityPassword('');
     setConfirmation(undefined);
   }
 
   function performSecurityAction(action: SecurityAction) {
-    if (action === 'recovery-code' && securityPassword.length < 8) {
-      setError('Enter your current password to generate a recovery code.');
+    if ((action === 'recovery-code' || action === 'change-password' || action === 'delete') && securityPassword.length < 8) {
+      setError('Enter your current password to continue.');
       return;
     }
+    if (action === 'change-password' && newSecurityPassword.length < 8) {
+      setError('Enter a new password of at least 8 characters.');
+      return;
+    }
+    const previousId = account?.id;
     void runAction(action, async () => {
-      const payload = action === 'recovery-code' ? { password: securityPassword } : {};
+      let payload: Record<string, unknown> = {};
+      if (action === 'recovery-code' || action === 'delete') payload = { password: securityPassword };
+      else if (action === 'change-password') payload = { currentPassword: securityPassword, newPassword: newSecurityPassword };
       const result = await post<{ code?: string }>(`/api/account/${action}`, payload);
+      if (action === 'delete') {
+        try {
+          if (previousId != null) localStorage.removeItem(`afterframe.pendingPlayback.${previousId}`);
+          localStorage.removeItem('afterframe.recentSearches');
+          localStorage.removeItem('afterframe.animeShowAudio');
+        } catch { /* ignore */ }
+        controls.updateAccount(null, null);
+        notify('Account deleted.');
+        dismissConfirmation();
+        close();
+        return;
+      }
       if (action === 'recovery-code' && result.code) setRecoveryCode(result.code);
-      setStatus(action === 'recovery-code' ? 'Recovery code generated.' : 'Other devices are signed out.');
+      if (action === 'revoke-recovery-code') setRecoveryCode('');
+      const messages: Record<Exclude<SecurityAction, 'delete'>, string> = {
+        'change-password': 'Password updated and other devices signed out.',
+        'recovery-code': 'Recovery code generated.',
+        'revoke-recovery-code': 'Recovery code revoked.',
+        'revoke-other': 'Other devices are signed out.',
+      };
+      setStatus(messages[action]);
       dismissConfirmation();
     });
   }
@@ -467,6 +662,7 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
         availableGuest={availableGuest}
         confirmation={confirmation}
         securityPassword={securityPassword}
+        newSecurityPassword={newSecurityPassword}
         recoveryCode={recoveryCode}
         confirmationHeading={confirmationHeading}
         onSignOut={signOut}
@@ -475,9 +671,12 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
           securityInvoker.current = source;
           setStatus('');
           setError('');
+          setSecurityPassword('');
+          setNewSecurityPassword('');
           setConfirmation(action);
         }}
         onSecurityPasswordChange={setSecurityPassword}
+        onNewSecurityPasswordChange={setNewSecurityPassword}
         onConfirmAction={performSecurityAction}
         onDismissConfirmation={dismissConfirmation}
       />
@@ -491,6 +690,10 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
         error={error}
         pending={isBusy}
         libraryBusy={controls.libraryBusy}
+        turnstileSiteKey={turnstileSiteKey}
+        turnstileToken={turnstileToken}
+        turnstileResetKey={turnstileResetKey}
+        onTurnstileToken={setTurnstileToken}
         usernameInput={usernameInput}
         onUsernameChange={setUsername}
         onTogglePassword={() => setShowPassword(value => !value)}

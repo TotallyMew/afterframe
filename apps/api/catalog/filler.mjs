@@ -1,24 +1,33 @@
 import { isAnimeTitle } from '@afterframe/shared/discover';
 import { animeMalSource } from './anime.mjs';
 import { cacheMetadata } from './metadata.mjs';
+import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 
 const source = { name: 'MyAnimeList via Tenrai', url: 'https://tenrai.org/' };
+const maxFillerQueue = 16;
 let episodeQueue = Promise.resolve();
+let fillerQueueDepth = 0;
 
 function fetchEpisodePage(id, page) {
+  if (fillerQueueDepth >= maxFillerQueue) {
+    return Promise.reject(Object.assign(new Error('Filler data queue is busy.'), { upstreamStatus: 503 }));
+  }
+  fillerQueueDepth++;
   const task = episodeQueue.then(async () => {
-    const response = await fetch(`https://api.tenrai.org/v1/anime/${id}/episodes?page=${page}`, {
-      redirect: 'error', signal: AbortSignal.timeout(6000),
-    });
+    const response = await fetchWithRetry(`https://api.tenrai.org/v1/anime/${id}/episodes?page=${page}`, {
+      redirect: 'error',
+    }, { timeoutMs: 6000, retries: 0, hostKey: 'tenrai' });
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error('Filler data is temporarily unavailable.');
     }
-    const body = await response.json();
+    const body = await readJsonWithLimit(response, 2 * 1024 * 1024);
     if (!Array.isArray(body.data) || !body.pagination || typeof body.pagination.has_next_page !== 'boolean') {
       throw new Error('Could not read filler data.');
     }
     return body;
+  }).finally(() => {
+    fillerQueueDepth = Math.max(0, fillerQueueDepth - 1);
   });
   // Bound outbound traffic across simultaneous shows, not just each request.
   episodeQueue = task.then(() => new Promise(resolve => setTimeout(resolve, 350)), () => new Promise(resolve => setTimeout(resolve, 350)));

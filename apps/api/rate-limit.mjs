@@ -1,16 +1,59 @@
-/** @type {Map<string, { count: number; resetAt: number }>} */
+/** @type {Map<string, { count: number; limit: number; resetAt: number }>} */
 const buckets = new Map();
 const MAX_KEYS = 10_000;
+const SWEEP_INTERVAL_MS = 30_000;
 
-function evictExpiredOrOldest(now) {
-  if (buckets.size < MAX_KEYS) return;
+let globalWindowResetAt = 0;
+let globalWindowCount = 0;
+
+function sweepExpired(now) {
   for (const [entryKey, entry] of buckets) {
     if (now >= entry.resetAt) buckets.delete(entryKey);
   }
-  if (buckets.size >= MAX_KEYS) {
-    const oldest = buckets.keys().next().value;
-    if (oldest) buckets.delete(oldest);
+}
+
+const sweepTimer = setInterval(() => {
+  sweepExpired(Date.now());
+}, SWEEP_INTERVAL_MS);
+sweepTimer.unref?.();
+
+function makeRoomForKey(now) {
+  if (buckets.size < MAX_KEYS) return true;
+  sweepExpired(now);
+  if (buckets.size < MAX_KEYS) return true;
+  // Never evict an actively rate-limited offender in favor of a fresh key.
+  for (const [entryKey, entry] of buckets) {
+    if (entry.count < entry.limit) {
+      buckets.delete(entryKey);
+      return true;
+    }
   }
+  return false;
+}
+
+/**
+ * Global traffic ceiling across all IPs to contain distributed floods.
+ * @param {number} [now]
+ * @returns {{ allowed: boolean; retryAfterSeconds: number }}
+ */
+export function checkGlobalCeiling(now = Date.now()) {
+  if (process.env.AFTERFRAME_RATE_LIMIT === 'off') {
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  const limit = Math.max(60, Number(process.env.AFTERFRAME_GLOBAL_RPM) || 600);
+  if (now >= globalWindowResetAt) {
+    globalWindowResetAt = now + 60_000;
+    globalWindowCount = 1;
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  if (globalWindowCount >= limit) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((globalWindowResetAt - now) / 1000)),
+    };
+  }
+  globalWindowCount += 1;
+  return { allowed: true, retryAfterSeconds: 0 };
 }
 
 /**
@@ -27,8 +70,11 @@ export function checkRateLimit(scope, clientIp, policy, now = Date.now()) {
   const key = `${scope}:${clientIp || 'unknown'}`;
   const existing = buckets.get(key);
   if (!existing || now >= existing.resetAt) {
-    evictExpiredOrOldest(now);
-    buckets.set(key, { count: 1, resetAt: now + policy.windowMs });
+    if (existing) buckets.delete(key);
+    if (!makeRoomForKey(now)) {
+      return { allowed: false, remaining: 0, retryAfterSeconds: 5 };
+    }
+    buckets.set(key, { count: 1, limit: policy.limit, resetAt: now + policy.windowMs });
     return { allowed: true, remaining: Math.max(0, policy.limit - 1), retryAfterSeconds: 0 };
   }
   if (existing.count >= policy.limit) {
@@ -36,9 +82,12 @@ export function checkRateLimit(scope, clientIp, policy, now = Date.now()) {
     return { allowed: false, remaining: 0, retryAfterSeconds };
   }
   existing.count += 1;
+  existing.limit = policy.limit;
   return { allowed: true, remaining: Math.max(0, policy.limit - existing.count), retryAfterSeconds: 0 };
 }
 
 export function resetRateLimits() {
   buckets.clear();
+  globalWindowResetAt = 0;
+  globalWindowCount = 0;
 }

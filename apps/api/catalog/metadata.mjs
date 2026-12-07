@@ -1,8 +1,9 @@
 import pg from 'pg';
+import { readTextWithLimit } from '../http-client.mjs';
 import { imdbDataset } from './imdb-dataset.mjs';
 
 const database = process.env.DATABASE_URL?.trim();
-const pool = database ? new pg.Pool({ connectionString: database, max: 3, connectionTimeoutMillis: 2500, statement_timeout: 3500 }) : null;
+const pool = database ? new pg.Pool({ connectionString: database, max: 2, connectionTimeoutMillis: 2500, statement_timeout: 3500 }) : null;
 pool?.on('error', () => { /* Metadata remains available from TMDb. */ });
 let omdbKey = process.env.OMDB_API_KEY?.trim();
 const requests = new Map();
@@ -11,10 +12,23 @@ const writes = new Map();
 const missingRatings = new Map();
 const missingRatingsLimit = 500;
 const missingRatingsTtl = 3 * 60_000;
+const omdbMissingCache = new Map();
+const omdbMissingLimit = 2000;
+const omdbMissingTtl = 30 * 60_000;
+const omdbPerIpDay = new Map();
 let schema;
 let quotaDay;
 let used = 0;
+const maxOmdbDaily = 800;
+const maxOmdbPerIpDaily = 20;
 const refreshWindow = 36 * 3600000;
+const MAX_PERSISTED_METADATA_ROWS = 5000;
+
+const PERSISTABLE_KEY_PATTERN = /^(?:title:v2:|basic:|imdb:|comics:genres$|comics:title:|comics:related:|comics:chcount:|person:|studio:|collection:|universe:|ratings-map:|related:|filler:|mal:|aniskip:|introdb:|emnex-servers:|anilist-mal:|mal-anilist:|tv-schedule-catalog:|tv-schedule-details:|release:)/;
+
+export function isPersistableMetadataKey(key) {
+  return typeof key === 'string' && key.length <= 240 && PERSISTABLE_KEY_PATTERN.test(key);
+}
 
 async function dbQuery(sql, values) {
   if (!pool) return;
@@ -52,11 +66,13 @@ export function closeMetadataPool() {
 }
 
 function persistMetadata(key, payload, expires) {
-  if (!pool || (writes.size >= 100 && !writes.has(key))) return;
+  if (!pool || !isPersistableMetadataKey(key) || (writes.size >= 100 && !writes.has(key))) return;
+  const serialized = JSON.stringify(payload);
+  if (Buffer.byteLength(serialized, 'utf8') > 512 * 1024) return;
   const write = (writes.get(key) || Promise.resolve()).then(() => dbQuery(`
     INSERT INTO afterframe_metadata (cache_key, payload, expires_at) VALUES ($1, $2, $3)
     ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at`,
-  [key, JSON.stringify(payload), new Date(expires)]));
+  [key, serialized, new Date(expires)]));
   writes.set(key, write);
   const finish = () => { if (writes.get(key) === write) writes.delete(key); };
   void write.then(finish, finish);
@@ -72,8 +88,11 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
     return saved.payload;
   }
   if (requests.has(key)) return requests.get(key);
+  const persistable = isPersistableMetadataKey(key);
   const pending = (async () => {
-    const result = await dbQuery('SELECT payload, expires_at FROM afterframe_metadata WHERE cache_key = $1', [key]);
+    const result = persistable
+      ? await dbQuery('SELECT payload, expires_at FROM afterframe_metadata WHERE cache_key = $1', [key])
+      : undefined;
     const stored = result?.rows[0];
     if (!refresh && stored && isFresh(stored.payload, stored.expires_at.getTime())) {
       writeMemory(key, stored.payload, stored.expires_at.getTime());
@@ -83,7 +102,7 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
       const payload = await load();
       const expires = Date.now() + (typeof ttl === 'function' ? ttl(payload) : ttl);
       writeMemory(key, payload, expires);
-      persistMetadata(key, payload, expires);
+      if (persistable) persistMetadata(key, payload, expires);
       return payload;
     } catch (error) {
       if (saved || stored) return saved ? saved.payload : stored.payload;
@@ -94,7 +113,7 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
   return pending;
 }
 
-export async function imdbRating(id, strict = false) {
+export async function imdbRating(id, strict = false, clientIp = '') {
   if (!/^tt\d{7,12}$/.test(id || '')) return null;
   const official = await imdbDataset.rating(id);
   if (official) return official;
@@ -102,19 +121,42 @@ export async function imdbRating(id, strict = false) {
     if (official === undefined && strict) throw new Error('IMDb ratings are temporarily unavailable.');
     return null;
   }
+  const now = Date.now();
+  const cachedMiss = omdbMissingCache.get(id);
+  if (cachedMiss && cachedMiss > now) return null;
   return cacheMetadata(`imdb:${id}`, rating => rating ? 7 * 86400000 : 3600000, async () => {
     const day = new Date().toISOString().slice(0, 10);
-    if (day !== quotaDay) { quotaDay = day; used = 0; }
-    if (used >= 900) throw new Error('OMDb daily budget reached');
+    if (day !== quotaDay) {
+      quotaDay = day;
+      used = 0;
+      omdbPerIpDay.clear();
+    }
+    if (used >= maxOmdbDaily) throw new Error('OMDb daily budget reached');
+    if (clientIp) {
+      const ipUsed = omdbPerIpDay.get(clientIp) || 0;
+      if (ipUsed >= maxOmdbPerIpDaily) throw new Error('OMDb per-client budget reached');
+      if (omdbPerIpDay.size >= 5000 && !omdbPerIpDay.has(clientIp)) {
+        const oldest = omdbPerIpDay.keys().next().value;
+        if (oldest) omdbPerIpDay.delete(oldest);
+      }
+      omdbPerIpDay.set(clientIp, ipUsed + 1);
+    }
     used++;
     const response = await requestOmdb(omdbKey, id);
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error('OMDb unavailable');
     }
-    const data = await response.json();
+    const data = JSON.parse(await readTextWithLimit(response, 256 * 1024));
     if (data.Response !== 'True') {
-      if (/not found/i.test(data.Error || '')) return null;
+      if (/not found/i.test(data.Error || '')) {
+        if (omdbMissingCache.size >= omdbMissingLimit) {
+          const oldest = omdbMissingCache.keys().next().value;
+          if (oldest) omdbMissingCache.delete(oldest);
+        }
+        omdbMissingCache.set(id, Date.now() + omdbMissingTtl);
+        return null;
+      }
       throw new Error('OMDb lookup failed');
     }
     const score = Number(data.imdbRating);
@@ -226,7 +268,10 @@ async function refreshMetadataRows(rows, refreshTitle, index = 0) {
 export function refreshMetadataPeriodically(refreshTitle) {
   if (!pool) return () => {};
   const timer = setInterval(async () => {
-    await dbQuery("DELETE FROM afterframe_metadata WHERE expires_at < now() - interval '7 days'");
+    await dbQuery("DELETE FROM afterframe_metadata WHERE expires_at < now() - interval '24 hours'");
+    await dbQuery(`DELETE FROM afterframe_metadata WHERE cache_key IN (
+      SELECT cache_key FROM afterframe_metadata ORDER BY expires_at DESC OFFSET $1
+    )`, [MAX_PERSISTED_METADATA_ROWS]);
     const result = await dbQuery(`SELECT cache_key FROM afterframe_metadata
       WHERE (cache_key LIKE 'title:v2:%' OR cache_key LIKE 'imdb:%')
       AND expires_at <= now() AND expires_at >= $1

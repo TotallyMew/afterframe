@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { publicUrl, readPublic, expectOk } from './http.mjs';
 import { ScraperError } from './errors.mjs';
 
@@ -47,12 +48,25 @@ export class MediaRelay {
   rewrite(manifest, base, grant) {
     if (!manifest.trimStart().startsWith('#EXTM3U'))
       throw new ScraperError('INVALID_PLAYLIST', 'Source returned an invalid HLS playlist.');
+    const lines = manifest.split(/\r?\n/);
+    if (lines.length > 5000) {
+      throw new ScraperError('INVALID_PLAYLIST', 'HLS playlist exceeds maximum line count.');
+    }
+    const hosts = new Set();
     const signed = (raw) => {
       if (raw.includes('{$')) throw new ScraperError('UNSUPPORTED_PLAYLIST', 'Variable HLS URLs are not supported.');
-      return this.sign(new URL(raw, base).href, grant.referer, grant.expires);
+      const resolved = publicUrl(new URL(raw, base).href);
+      const cleanHost = resolved.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (isIP(cleanHost) || cleanHost === 'localhost' || cleanHost.endsWith('.local') || cleanHost.endsWith('.internal')) {
+        throw new ScraperError('UNSAFE_URL', 'Playlist references a disallowed host.');
+      }
+      hosts.add(cleanHost);
+      if (hosts.size > 8) {
+        throw new ScraperError('UNSAFE_URL', 'Playlist references too many distinct hosts.');
+      }
+      return this.sign(resolved.href, grant.referer, grant.expires);
     };
-    return manifest
-      .split(/\r?\n/)
+    return lines
       .map((line) => {
         const trimmed = line.trim();
         if (!trimmed) return line;
@@ -71,7 +85,7 @@ export class MediaRelay {
     // Playlists must always be fetched whole so every URI can be rewritten.
     const isPlaylist = /\.m3u8(?:[?#]|$)/i.test(grant.url);
     const upstream = await this.read(grant.url, {
-      maxBytes: isPlaylist ? 2 * 1024 * 1024 : 32 * 1024 * 1024,
+      maxBytes: isPlaylist ? 2 * 1024 * 1024 : 16 * 1024 * 1024,
       headers: { referer: grant.referer, ...(range && !isPlaylist ? { range } : {}) },
     });
     if (upstream.status === 416)

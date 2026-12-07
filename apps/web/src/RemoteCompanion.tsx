@@ -35,6 +35,25 @@ const quickDestinations = [
   ['Library', 'watchlist'],
 ] as const;
 
+function isSafeInternalPath(path: string | undefined): path is string {
+  return Boolean(path && path.startsWith('/') && !path.startsWith('//') && !path.includes('\\'));
+}
+
+function readStoredRemoteToken(code: string): string {
+  try {
+    return sessionStorage.getItem(`afterframe.remoteToken.${code}`) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredRemoteToken(code: string, token: string): void {
+  try {
+    if (token) sessionStorage.setItem(`afterframe.remoteToken.${code}`, token);
+    else sessionStorage.removeItem(`afterframe.remoteToken.${code}`);
+  } catch { /* ignore */ }
+}
+
 function vibrateTap() {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -46,6 +65,7 @@ function vibrateTap() {
 export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ initialCode?: string; controls: LibraryControls }>) {
   const [codeInput, setCodeInput] = useState(initialCode.toUpperCase());
   const [connectedCode, setConnectedCode] = useState(initialCode.length === 6 ? initialCode.toUpperCase() : '');
+  const [remoteToken, setRemoteToken] = useState(() => (initialCode.length === 6 ? readStoredRemoteToken(initialCode.toUpperCase()) : ''));
   const [tab, setTab] = useState<'remote' | 'send' | 'companion'>('remote');
   const [pairInfo, setPairInfo] = useState<PairInfo | null>(null);
   const [query, setQuery] = useState('');
@@ -68,6 +88,21 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
         .catch(() => { if (active) setError('TV session not found or expired.'); });
     };
     fetchInfo();
+    const existingToken = readStoredRemoteToken(connectedCode);
+    if (!existingToken) {
+      void post<{ ok?: boolean; remoteToken?: string; nowPlaying?: NowPlayingState }>(`/api/pair/${connectedCode}/command`, { type: 'pair' })
+        .then(res => {
+          if (!active) return;
+          if (res?.remoteToken) {
+            writeStoredRemoteToken(connectedCode, res.remoteToken);
+            setRemoteToken(res.remoteToken);
+          }
+          if (res?.nowPlaying) setPairInfo(prev => prev ? { ...prev, paired: true, nowPlaying: res.nowPlaying! } : prev);
+        })
+        .catch(() => { /* ignore until command fails */ });
+    } else {
+      setRemoteToken(existingToken);
+    }
 
     let source: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
@@ -97,7 +132,15 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
     setError('');
     if (feedback) setSending(feedback);
     try {
-      const res = await post<{ ok?: boolean; nowPlaying?: NowPlayingState }>(`/api/pair/${connectedCode}/command`, { type, ...extra });
+      const token = remoteToken || readStoredRemoteToken(connectedCode);
+      const res = await post<{ ok?: boolean; remoteToken?: string; nowPlaying?: NowPlayingState }>(
+        `/api/pair/${connectedCode}/command`,
+        { type, ...extra, ...(token ? { remoteToken: token } : {}) },
+      );
+      if (res?.remoteToken) {
+        writeStoredRemoteToken(connectedCode, res.remoteToken);
+        setRemoteToken(res.remoteToken);
+      }
       if (res?.nowPlaying) {
         setPairInfo(prev => prev ? { ...prev, paired: true, nowPlaying: res.nowPlaying! } : prev);
       }
@@ -118,7 +161,16 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
       return;
     }
     setConnectedCode(clean);
-    void post(`/api/pair/${clean}/command`, { type: 'pair' }).catch(() => {});
+    const saved = readStoredRemoteToken(clean);
+    setRemoteToken(saved);
+    void post<{ remoteToken?: string }>(`/api/pair/${clean}/command`, { type: 'pair', ...(saved ? { remoteToken: saved } : {}) })
+      .then(res => {
+        if (res?.remoteToken) {
+          writeStoredRemoteToken(clean, res.remoteToken);
+          setRemoteToken(res.remoteToken);
+        }
+      })
+      .catch(() => {});
   }
 
   async function handleSearch(event: FormEvent) {
@@ -448,7 +500,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
             <section className="af-couch-card">
               <h2>Now on TV</h2>
               <p><strong>{now?.title || 'Afterframe TV'}</strong></p>
-              {now?.path && (
+              {isSafeInternalPath(now?.path) && (
                 <a className="af-button af-secondary af-control-compact" href={now.path}>
                   Open title &amp; cast on phone
                 </a>

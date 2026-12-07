@@ -1,5 +1,6 @@
 import { cacheMetadata } from './metadata.mjs';
 import { animeMalSource } from './anime.mjs';
+import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 
 const malEndpoints = {
   anime: 'https://api.myanimelist.net/v2/anime/',
@@ -15,15 +16,15 @@ export async function malRating(type, id, strict = false) {
   return cacheMetadata(`mal:${type}:${safeId}`, 24 * 3600000, async () => {
     const url = new URL(encodeURIComponent(safeId), endpoint);
     url.searchParams.set('fields', 'mean');
-    const response = await fetch(url.href, {
-      headers: { 'X-MAL-CLIENT-ID': clientId }, redirect: 'error', signal: AbortSignal.timeout(4500),
-    });
+    const response = await fetchWithRetry(url.href, {
+      headers: { 'X-MAL-CLIENT-ID': clientId }, redirect: 'error',
+    }, { timeoutMs: 4500, retries: 0, hostKey: 'mal' });
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 404) return null;
       throw new Error('MyAnimeList is unavailable.');
     }
-    const { mean } = await response.json();
+    const { mean } = await readJsonWithLimit(response, 256 * 1024);
     return Number.isFinite(mean) && mean > 0 && mean <= 10 ? mean : null;
   }).catch(error => {
     if (strict) {

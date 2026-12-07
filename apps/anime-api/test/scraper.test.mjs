@@ -256,6 +256,17 @@ test('rewrites nested HLS variants, audio, subtitles, keys, maps and segments th
     /URI="\/v1\/media\//,
   );
   assert.throws(() => new MediaRelay({ secret: 'too-short' }), /at least 32 bytes/);
+  assert.throws(
+    () => relay.rewrite('#EXTM3U\nhttps://1.1.1.1/seg.ts', 'https://video.example/a', grant),
+    { code: 'UNSAFE_URL' },
+  );
+  const prevEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'production';
+    assert.throws(() => createAnimeServer({ apiKey: '' }), /ANIME_SCRAPER_API_KEY/);
+  } finally {
+    if (prevEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevEnv;
+  }
 });
 
 test('media relay rewrites whole playlists, forwards segment ranges and preserves partial-content headers', async () => {

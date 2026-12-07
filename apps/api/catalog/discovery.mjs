@@ -2,6 +2,7 @@ import { cacheMetadata } from './metadata.mjs';
 import { animeCatalogTitles, animeDubInfo, animeVirtualSeasonPlan } from './anime.mjs';
 import { recommendationProfile } from '@afterframe/shared/library';
 import { malRating } from './mal.mjs';
+import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 
 function buildShownSet(library, excluded) {
   const shown = new Set(excluded);
@@ -382,16 +383,16 @@ function parseSeasonalParams(params) {
 
 function fetchSeasonalAnilistPage(variables, pageNum) {
   return cacheMetadata(`anime-season:v3:${JSON.stringify({ ...variables, page: pageNum })}`, 20 * 60000, async () => {
-    const response = await fetch('https://graphql.anilist.co', {
+    const response = await fetchWithRetry('https://graphql.anilist.co', {
       method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
       redirect: 'error',
-      body: JSON.stringify({ query: seasonalQuery, variables: { ...variables, page: pageNum } }), signal: AbortSignal.timeout(9000),
-    });
+      body: JSON.stringify({ query: seasonalQuery, variables: { ...variables, page: pageNum } }),
+    }, { timeoutMs: 9000, retries: 0, hostKey: 'anilist' });
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error('Anime schedules are temporarily unavailable.');
     }
-    const result = (await response.json()).data?.Page;
+    const result = (await readJsonWithLimit(response, 2 * 1024 * 1024)).data?.Page;
     if (!Array.isArray(result?.media)) throw new Error('Anime schedules are temporarily unavailable.');
     return result;
   });
@@ -423,7 +424,7 @@ function tagAndFilterMedia(media, dubInfo, currentYear, audio) {
 async function scanFilteredSeasonalPages(variables, dubInfo, currentYear, audio, pageSize) {
   const targetStart = (variables.page - 1) * pageSize;
   const targetEnd = variables.page * pageSize;
-  const maxPage = Math.min(20, variables.page * 3);
+  const maxPage = Math.min(8, variables.page * 2);
   const allFiltered = [];
 
   async function scanPage(anilistPage) {

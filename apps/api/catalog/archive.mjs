@@ -1,5 +1,6 @@
 import { archiveCatalog } from '@afterframe/shared/catalog';
 import { archiveCategories, matchesCatalog } from '@afterframe/shared/discover';
+import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 
 export const archiveIdPattern = /^[a-z0-9][a-z0-9_.-]{0,99}$/i;
 const origin = 'https://archive.org';
@@ -45,12 +46,12 @@ function licenseFor(value) {
 }
 
 async function fetchJson(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(12500), headers: { Accept: 'application/json' } });
+  const response = await fetchWithRetry(url, { headers: { Accept: 'application/json' }, redirect: 'error' }, { timeoutMs: 12500, retries: 0, hostKey: 'archive' });
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error('The Internet Archive is temporarily unavailable.');
   }
-  return response.json();
+  return readJsonWithLimit(response, 4 * 1024 * 1024);
 }
 
 async function cached(cache, key, loader) {

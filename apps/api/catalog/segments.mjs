@@ -1,5 +1,6 @@
 import { animeMalSource } from './anime.mjs';
 import { cacheMetadata } from './metadata.mjs';
+import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 
 const verifiedCuts = {
   // Slow Horses S5E2, checked against the 47:55 CineSrc cut.
@@ -206,13 +207,13 @@ async function loadAniSkipSegments(type, id, season, episode, durationSec) {
       url.searchParams.append('types', skipType);
     }
     url.searchParams.set('episodeLength', '0');
-    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(4500) });
+    const response = await fetchWithRetry(url, { redirect: 'error' }, { timeoutMs: 4500, retries: 0, hostKey: 'aniskip' });
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 404) return null;
       throw new Error(`Segment source returned ${response.status}`);
     }
-    return response.json();
+    return readJsonWithLimit(response, 512 * 1024);
   }).catch(() => null);
   return parseAniSkipPayload(payload, durationSec);
 }
@@ -275,7 +276,7 @@ export function parseSkipDbPayload(data, durationSec) {
  */
 async function loadSkipDbSegments(type, imdbId, season, episode, durationSec) {
   if (!imdbId) return [];
-  const roundedSec = Math.round(durationSec);
+  const roundedSec = Math.max(60, Math.round(durationSec / 15) * 15);
   const scope = type === 'tv' ? `${season}:${episode}` : 'movie';
   const cacheKey = `skipdb:v1:${imdbId}:${scope}:${roundedSec}`;
   const data = await cacheMetadata(cacheKey, 6 * 3600000, async () => {
@@ -286,13 +287,13 @@ async function loadSkipDbSegments(type, imdbId, season, episode, durationSec) {
       url.searchParams.set('season', season);
       url.searchParams.set('episode', episode);
     }
-    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(4500) });
+    const response = await fetchWithRetry(url, { redirect: 'error' }, { timeoutMs: 4500, retries: 0, hostKey: 'skipdb' });
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 404) return null;
       throw new Error(`Segment source returned ${response.status}`);
     }
-    return response.json();
+    return readJsonWithLimit(response, 512 * 1024);
   }).catch(() => null);
   return parseSkipDbPayload(data, durationSec);
 }
@@ -368,7 +369,7 @@ export function parseTheIntroDbPayload(data, type, durationMs) {
  * @returns {Promise<SegmentCandidate[]>}
  */
 async function loadTheIntroDbSegments(type, id, season, episode, durationMs) {
-  const roundedSec = Math.round(durationMs / 1000);
+  const roundedSec = Math.max(60, Math.round(durationMs / 15000) * 15);
   const scope = type === 'tv' ? `${season}:${episode}` : 'movie';
   const cacheKey = `theintrodb:v4:${type}:${id}:${scope}:${roundedSec}`;
   const data = await cacheMetadata(cacheKey, 6 * 3600000, async () => {
@@ -376,17 +377,17 @@ async function loadTheIntroDbSegments(type, id, season, episode, durationMs) {
     upstream.search = new URLSearchParams({
       tmdb_id: id,
       type,
-      duration_ms: String(durationMs),
+      duration_ms: String(roundedSec * 1000),
       details: 'true',
       ...(type === 'tv' ? { season, episode } : {}),
     }).toString();
-    const response = await fetch(upstream, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+    const response = await fetchWithRetry(upstream, { redirect: 'error' }, { timeoutMs: 5000, retries: 0, hostKey: 'theintrodb' });
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 404) return null;
       throw new Error(`TheIntroDB returned ${response.status}`);
     }
-    return response.json();
+    return readJsonWithLimit(response, 512 * 1024);
   }).catch(() => null);
   return parseTheIntroDbPayload(data, type, durationMs);
 }
@@ -447,13 +448,13 @@ async function loadIntroDbSegments(type, imdbId, season, episode, durationSec) {
     url.searchParams.set('imdb_id', imdbId);
     url.searchParams.set('season', season);
     url.searchParams.set('episode', episode);
-    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(4500) });
+    const response = await fetchWithRetry(url, { redirect: 'error' }, { timeoutMs: 4500, retries: 0, hostKey: 'introdb' });
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 404) return null;
       throw new Error(`Segment source returned ${response.status}`);
     }
-    return response.json();
+    return readJsonWithLimit(response, 512 * 1024);
   }).catch(() => null);
   return parseIntroDbPayload(data, durationSec);
 }

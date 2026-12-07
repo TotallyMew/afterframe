@@ -1,5 +1,5 @@
 import { cacheMetadata } from './metadata.mjs';
-import { fetchWithRetry } from '../http-client.mjs';
+import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 import { isAnimeTitle } from '@afterframe/shared/discover';
 
 const day = 86400;
@@ -88,12 +88,12 @@ export async function tvSchedule(from, to, tmdb) {
   for (let index = 0; index < jobs.length; index += 4) {
     const batch = await Promise.all(jobs.slice(index, index + 4).map(url =>
       cacheMetadata(`weekly-tv:v1:${url}`, 30 * 60000, async () => {
-        const response = await fetchWithRetry(url, { headers: { accept: 'application/json' } }, { timeoutMs: 12000, retries: 2, baseDelayMs: 1000 });
+        const response = await fetchWithRetry(url, { headers: { accept: 'application/json' } }, { timeoutMs: 12000, retries: 2, baseDelayMs: 1000, hostKey: 'tvmaze' });
         if (!response.ok) {
           await response.body?.cancel();
           throw new Error('The TV airing schedule is temporarily unavailable. Please try again.');
         }
-        const result = await response.json();
+        const result = await readJsonWithLimit(response, 6 * 1024 * 1024);
         if (!Array.isArray(result)) throw new Error('The TV airing schedule is temporarily unavailable. Please try again.');
         return result;
       })));

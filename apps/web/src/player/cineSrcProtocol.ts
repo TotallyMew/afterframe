@@ -393,7 +393,9 @@ const cineMessageHandlers: Record<string, (data: Record<string, unknown>, ctx: C
   'cinesrc:nextepisode': handleCineNextEpisode,
   'cinesrc:sourceused': handleCineSourceUsed,
   'cinesrc:response': (data, ctx) => {
-    if (typeof data.command === 'string') cineResponseHandlers[data.command]?.(data.result, ctx);
+    if (typeof data.command === 'string' && Object.hasOwn(cineResponseHandlers, data.command)) {
+      cineResponseHandlers[data.command](data.result, ctx);
+    }
   },
   'cinesrc:error': handleCineError,
   'cinesrc:close': (_data, ctx) => {
@@ -682,7 +684,9 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       if (providerRef.current !== 'cinesrc' || event.source !== frameRef.current?.contentWindow || event.origin !== cineSrcOrigin) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data.type !== 'string') return;
-      cineMessageHandlers[data.type]?.(data, cineCtx);
+      if (Object.hasOwn(cineMessageHandlers, data.type)) {
+        cineMessageHandlers[data.type](data, cineCtx);
+      }
     };
 
     window.addEventListener('message', onMessage);

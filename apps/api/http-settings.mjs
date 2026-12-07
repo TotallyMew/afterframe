@@ -1,23 +1,46 @@
 import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
+import ipaddr from 'ipaddr.js';
 
 const brotliAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
-
-const contentPolicy = "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: https://image.tmdb.org https://s4.anilist.co https://static.tvmaze.com https://archive.org https://*.archive.org https://uploads.mangadex.org; media-src 'self' blob: https://archive.org https://*.archive.org https://upload.wikimedia.org https://api.emnexanime.site; connect-src 'self' https://api.emnexanime.site https://opensubtitles-v3.strem.io https://subs5.strem.io https://subs.bright67.online https://uploads.mangadex.org; frame-src https://cinesrc.st https://api.aniflow.cc https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
 export const publicOrigin = process.env.AFTERFRAME_ORIGIN ? new URL(process.env.AFTERFRAME_ORIGIN) : null;
 if (publicOrigin && (publicOrigin.protocol !== 'https:' || publicOrigin.href !== `${publicOrigin.origin}/`)) {
   throw new Error('AFTERFRAME_ORIGIN must be an HTTPS origin.');
 }
 
+function buildContentPolicy() {
+  const turnstile = Boolean(process.env.TURNSTILE_SITE_KEY?.trim());
+  const scriptSrc = turnstile ? "script-src 'self' https://challenges.cloudflare.com" : "script-src 'self'";
+  const frameSrc = turnstile
+    ? 'frame-src https://cinesrc.st https://api.aniflow.cc https://www.youtube-nocookie.com https://challenges.cloudflare.com'
+    : 'frame-src https://cinesrc.st https://api.aniflow.cc https://www.youtube-nocookie.com';
+  const directives = [
+    "default-src 'self'",
+    scriptSrc,
+    "worker-src 'self' blob:",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' blob: https://image.tmdb.org https://s4.anilist.co https://static.tvmaze.com https://archive.org https://*.archive.org https://uploads.mangadex.org",
+    "media-src 'self' blob: https://archive.org https://*.archive.org https://upload.wikimedia.org https://api.emnexanime.site",
+    "connect-src 'self' https://api.emnexanime.site https://opensubtitles-v3.strem.io https://subs5.strem.io https://subs.bright67.online https://uploads.mangadex.org",
+    frameSrc,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+  ];
+  if (publicOrigin) directives.push('upgrade-insecure-requests');
+  return directives.join('; ');
+}
+
 export function applySecurityHeaders(response) {
-  response.setHeader('content-security-policy', contentPolicy);
+  response.setHeader('content-security-policy', buildContentPolicy());
   response.setHeader('x-frame-options', 'DENY');
   response.setHeader('x-content-type-options', 'nosniff');
   response.setHeader('referrer-policy', 'no-referrer');
   response.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-  if (publicOrigin) response.setHeader('strict-transport-security', 'max-age=31536000');
+  if (publicOrigin) response.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains');
 }
 
 export function negotiateEncoding(acceptEncoding) {
@@ -50,22 +73,33 @@ export async function compressBuffer(buffer, encoding) {
 export function isPrivateIp(address) {
   if (typeof address !== 'string' || !address) return true;
   const clean = address.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
-  const ip = clean.startsWith('::ffff:') ? clean.slice(7) : clean;
-  if (ip === '::1' || ip === '::' || ip === '0:0:0:0:0:0:0:1' || ip === '0:0:0:0:0:0:0:0') return true;
-  if (ip.includes(':')) {
-    return /^(?:fc|fd|fe[89ab]|ff)/i.test(ip) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/i.test(ip);
+  if (!clean) return true;
+  try {
+    const parsed = ipaddr.parse(clean);
+    if (parsed.kind() === 'ipv6') {
+      const v6 = /** @type {ipaddr.IPv6} */ (parsed);
+      if (v6.isIPv4MappedAddress()) {
+        return v6.toIPv4Address().range() !== 'unicast';
+      }
+      // Check NAT64 well-known prefix 64:ff9b::/96 (embedded IPv4 in last 32 bits)
+      const parts = v6.parts;
+      if (parts[0] === 0x0064 && parts[1] === 0xff9b && parts[2] === 0 && parts[3] === 0 && parts[4] === 0 && parts[5] === 0) {
+        const embedded = ipaddr.fromByteArray([
+          (parts[6] >> 8) & 0xff, parts[6] & 0xff,
+          (parts[7] >> 8) & 0xff, parts[7] & 0xff,
+        ]);
+        if (embedded.range() !== 'unicast') return true;
+      }
+      // Reject IPv4-compatible ::/96 and 6to4 2002::/16 or any non-unicast range
+      if (parts[0] === 0 && parts[1] === 0 && parts[2] === 0 && parts[3] === 0 && parts[4] === 0 && parts[5] === 0) {
+        return true;
+      }
+      if (parts[0] === 0x2002) return true;
+      return v6.range() !== 'unicast';
+    }
+    return parsed.range() !== 'unicast';
+  } catch {
+    // Fail closed on unparseable/malformed IP literals (e.g. octal/hex/shortened IPv4).
+    return true;
   }
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = parts;
-  return a === 0
-    || a === 10
-    || a === 127
-    || (a === 100 && b >= 64 && b <= 127)
-    || (a === 169 && b === 254)
-    || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 168)
-    || (a === 192 && b === 0 && parts[2] === 0)
-    || (a === 198 && (b === 18 || b === 19))
-    || a >= 224;
 }

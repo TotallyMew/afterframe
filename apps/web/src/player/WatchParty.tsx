@@ -432,7 +432,7 @@ export function useWatchParty({
   useEffect(() => {
     if (!room?.code || !memberToken || typeof EventSource === 'undefined') return;
     const code = room.code;
-    const source = new EventSource(`/api/party/${code}/events?token=${encodeURIComponent(memberToken)}`);
+    const source = new EventSource(`/api/party/${code}/events`);
 
     source.onopen = () => {
       setConnectionState('connected');

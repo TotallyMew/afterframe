@@ -2,6 +2,7 @@ import { cacheMetadata } from './metadata.mjs';
 import { animeCatalogTitles } from './anime.mjs';
 import { fallbackAnimeCatalog, stripAnimeSeasonTitle } from './discovery.mjs';
 import { tvSchedule } from './tv-airing.mjs';
+import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 
 const day = 86400;
 const animeQuery = `query($page:Int!, $from:Int!, $to:Int!) {
@@ -23,15 +24,15 @@ function invalid(message) {
 }
 
 async function providerJson(url, options = {}) {
-  const response = await fetch(url, {
-    ...options, redirect: 'error', signal: AbortSignal.timeout(12000),
+  const response = await fetchWithRetry(url, {
+    ...options, redirect: 'error',
     headers: { accept: 'application/json', ...options.headers },
-  });
+  }, { timeoutMs: 12000, retries: 1, hostKey: 'anilist' });
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error('The airing schedule is temporarily unavailable. Please try again.');
   }
-  return response.json();
+  return readJsonWithLimit(response, 4 * 1024 * 1024);
 }
 
 export function weeklyAnimeEntries(episodes, { includeShortsAndKids = false } = {}) {
@@ -85,13 +86,16 @@ function splitCourMapping(media, mappings) {
 
 async function animeSchedule(from, to, tmdb, includeShortsAndKids) {
   const episodes = [];
+  // Quantize cache keys to UTC day boundaries so 1-second shifts cannot bust AniList pagination.
+  const dayFrom = Math.floor(from / day) * day;
+  const dayTo = Math.ceil(to / day) * day;
   // Paginate the schedule itself so multiple episodes and less popular titles are included.
   for (let page = 1; page <= 40; page++) {
-    const data = await cacheMetadata(`weekly-anime:v3:${from}:${to}:${page}`, 15 * 60000, () =>
+    const data = await cacheMetadata(`weekly-anime:v3:${dayFrom}:${dayTo}:${page}`, 15 * 60000, () =>
       providerJson('https://graphql.anilist.co', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         // Neighboring weeks distinguish weekly premieres/finales from batch or daily releases.
-        body: JSON.stringify({ query: animeQuery, variables: { page, from: from - 8 * day, to: to + 8 * day } }),
+        body: JSON.stringify({ query: animeQuery, variables: { page, from: dayFrom - 8 * day, to: dayTo + 8 * day } }),
       }));
     const result = data?.data?.Page;
     if (data.errors?.length || !Array.isArray(result?.airingSchedules)) {

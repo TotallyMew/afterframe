@@ -1,49 +1,162 @@
 import { lookup } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
-import { isPrivateIp } from './http-settings.mjs';
+import { Readable } from 'node:stream';
+import { isPrivateIp, publicOrigin } from './http-settings.mjs';
 
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const MAX_CIRCUITS = 100;
 const DNS_CACHE_TTL_MS = 60_000;
 const MAX_DNS_CACHE = 256;
+const NATIVE_FETCH = globalThis.fetch;
+const NUMERIC_IPV4_LIKE = /^(?:0x[\da-f]+|\d+|0[0-7]+)(?:\.(?:0x[\da-f]+|\d+|0[0-7]+)){0,3}$/i;
 
 /** @type {Map<string, { failures: number; openUntil: number }>} */
 const circuits = new Map();
-/** @type {Map<string, { allowed: boolean; expiresAt: number }>} */
+/** @type {Map<string, { allowed: boolean; records: Array<{ address: string; family: number }>; expiresAt: number }>} */
 const publicHostCache = new Map();
 
 /**
  * Reject hostnames that are private/reserved IP literals, localhost, or resolve to private/reserved IPs.
+ * Returns verified public DNS records when available for connection pinning.
  * @param {string} hostname
+ * @param {{ lookupFn?: typeof lookup; failClosedOnDnsError?: boolean }} [options]
+ * @returns {Promise<Array<{ address: string; family: number }>>}
  */
-export async function assertPublicHost(hostname) {
-  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+export async function assertPublicHost(hostname, options = {}) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     throw Object.assign(new Error('Refused request to non-public host.'), { statusCode: 400 });
   }
-  if (isIP(host)) {
+  const ipFamily = isIP(host);
+  if (ipFamily || NUMERIC_IPV4_LIKE.test(host)) {
     if (isPrivateIp(host)) throw Object.assign(new Error('Refused request to private address.'), { statusCode: 400 });
-    return;
+    return ipFamily ? [{ address: host, family: ipFamily }] : [];
   }
   const now = Date.now();
-  const cached = publicHostCache.get(host);
-  if (cached && now < cached.expiresAt) {
-    if (!cached.allowed) throw Object.assign(new Error('Refused request to private address.'), { statusCode: 400 });
-    return;
+  const lookupFn = options.lookupFn || lookup;
+  const useCache = !options.lookupFn;
+  if (useCache) {
+    const cached = publicHostCache.get(host);
+    if (cached && now < cached.expiresAt) {
+      if (!cached.allowed) throw Object.assign(new Error('Refused request to private address.'), { statusCode: 400 });
+      return cached.records;
+    }
   }
   try {
-    const records = await lookup(host, { all: true, verbatim: true });
-    const blocked = records.some(record => isPrivateIp(record.address));
-    if (publicHostCache.size >= MAX_DNS_CACHE) {
-      const oldest = publicHostCache.keys().next().value;
-      if (oldest) publicHostCache.delete(oldest);
+    const records = await lookupFn(host, { all: true, verbatim: true });
+    if (!Array.isArray(records) || records.length === 0) {
+      throw Object.assign(new Error('Refused request to unresolved host.'), { statusCode: 400 });
     }
-    publicHostCache.set(host, { allowed: !blocked, expiresAt: now + DNS_CACHE_TTL_MS });
+    const blocked = records.some(record => isPrivateIp(record.address));
+    if (useCache) {
+      if (publicHostCache.size >= MAX_DNS_CACHE) {
+        const oldest = publicHostCache.keys().next().value;
+        if (oldest) publicHostCache.delete(oldest);
+      }
+      publicHostCache.set(host, { allowed: !blocked, records: blocked ? [] : records, expiresAt: now + DNS_CACHE_TTL_MS });
+    }
     if (blocked) throw Object.assign(new Error('Refused request to private address.'), { statusCode: 400 });
+    return records;
   } catch (error) {
     if (error?.statusCode === 400) throw error;
-    // Allow network-layer fetch to handle unresolved hostnames (also preserves offline mocked tests).
+    const failClosed = options.failClosedOnDnsError ?? Boolean(publicOrigin);
+    if (failClosed) {
+      throw Object.assign(new Error('Refused request to host whose DNS could not be verified.'), { statusCode: 400 });
+    }
+    // In local/offline mocked tests without publicOrigin, allow mocked fetch to proceed.
+    return [];
   }
+}
+
+/**
+ * Perform an HTTPS request pinned directly to a previously validated public IP
+ * while preserving full TLS SNI and certificate verification for the target hostname.
+ * @param {URL} url
+ * @param {RequestInit} init
+ * @param {{ address: string; family: number }} record
+ * @param {typeof httpsRequest} [requestImpl]
+ * @returns {Promise<Response>}
+ */
+export function fetchPinnedHttps(url, init = {}, record, requestImpl = httpsRequest) {
+  return new Promise((resolve, reject) => {
+    /** @type {Record<string, string>} */
+    const headers = {};
+    if (init.headers) {
+      const normalized = new Headers(init.headers);
+      normalized.forEach((value, key) => { headers[key] = value; });
+    }
+    const req = requestImpl({
+      protocol: 'https:',
+      hostname: url.hostname,
+      port: url.port ? Number(url.port) : 443,
+      path: `${url.pathname}${url.search}`,
+      method: init.method || 'GET',
+      headers,
+      servername: url.hostname,
+      rejectUnauthorized: true,
+      lookup(_hostname, opts, callback) {
+        if (opts?.all) callback(null, [{ address: record.address, family: record.family }]);
+        else callback(null, record.address, record.family);
+      },
+    }, res => {
+      const status = res.statusCode || 502;
+      const responseHeaders = new Headers();
+      for (const [key, value] of Object.entries(res.headers)) {
+        if (Array.isArray(value)) {
+          for (const item of value) responseHeaders.append(key, item);
+        } else if (value !== undefined) {
+          responseHeaders.set(key, value);
+        }
+      }
+      if (status >= 300 && status < 400 && (init.redirect || 'error') === 'error') {
+        res.resume();
+        reject(new TypeError('Unexpected redirect response.'));
+        return;
+      }
+      const noBody = status === 204 || status === 304 || (init.method || 'GET').toUpperCase() === 'HEAD';
+      if (noBody) res.resume();
+      const body = noBody ? null : /** @type {any} */ (Readable.toWeb(res));
+      resolve(new Response(body, { status, headers: responseHeaders }));
+    });
+    const onAbort = () => {
+      const reason = init.signal?.reason || new DOMException('Aborted', 'AbortError');
+      req.destroy(reason instanceof Error ? reason : new Error('Aborted'));
+    };
+    if (init.signal) {
+      if (init.signal.aborted) {
+        onAbort();
+        return;
+      }
+      init.signal.addEventListener('abort', onAbort, { once: true });
+      req.once('close', () => init.signal?.removeEventListener('abort', onAbort));
+    }
+    req.once('error', reject);
+    if (init.body && typeof init.body === 'string') req.end(init.body);
+    else if (init.body instanceof Uint8Array || Buffer.isBuffer(init.body)) req.end(init.body);
+    else req.end();
+  });
+}
+
+/**
+ * Validate target URL is HTTPS on a verified public IP and execute a DNS-pinned request
+ * in production (falling back to globalThis.fetch when fetch is mocked in unit tests).
+ * @param {string | URL} targetUrl
+ * @param {RequestInit} [init]
+ * @returns {Promise<Response>}
+ */
+export async function fetchPublic(targetUrl, init = {}) {
+  const url = targetUrl instanceof URL ? targetUrl : new URL(targetUrl);
+  if (url.protocol !== 'https:' || url.username || url.password) {
+    throw Object.assign(new Error('Refused request to non-HTTPS or credentialed URL.'), { statusCode: 400 });
+  }
+  const records = await assertPublicHost(url.hostname);
+  /** @type {RequestInit} */
+  const requestInit = { redirect: 'error', ...init };
+  if (globalThis.fetch === NATIVE_FETCH && records.length > 0) {
+    return fetchPinnedHttps(url, requestInit, records[0]);
+  }
+  return fetch(url, requestInit);
 }
 
 /**
@@ -82,6 +195,16 @@ export async function readTextWithLimit(response, maxBytes) {
     reader.releaseLock();
   }
   return Buffer.concat(chunks, total).toString('utf8');
+}
+
+/**
+ * Read a Response body as JSON with a strict byte ceiling (defaults to 2 MiB).
+ * @param {Response} response
+ * @param {number} [maxBytes]
+ */
+export async function readJsonWithLimit(response, maxBytes = 2 * 1024 * 1024) {
+  const text = await readTextWithLimit(response, maxBytes);
+  return JSON.parse(text);
 }
 
 /**

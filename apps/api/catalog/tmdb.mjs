@@ -4,7 +4,8 @@ import { animeVirtualSeasonPlan, enrichAnimeDetails, enrichAnimeSeason, sliceVir
 import { catalogAnimeRating } from './mal.mjs';
 import { cacheMetadata, cachedRatings, hasOmdbKey, imdbRating, peekMetadata, setOmdbKey } from './metadata.mjs';
 import { providerCredential } from '../accounts/accounts.mjs';
-import { fetchWithRetry } from '../http-client.mjs';
+import { turnstileSiteKey } from '../accounts/turnstile.mjs';
+import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 import { publicOrigin } from '../http-settings.mjs';
 
 const tmdbKeyPattern = /^[a-f0-9]{32}$/i;
@@ -28,7 +29,13 @@ export function setTmdbCredential(value) {
 }
 
 export function connectionStatus() {
-  return { connected: Boolean(tmdbCredential), omdbConnected: hasOmdbKey(), managedIntegrations: Boolean(publicOrigin) };
+  const siteKey = turnstileSiteKey();
+  return {
+    connected: Boolean(tmdbCredential),
+    omdbConnected: hasOmdbKey(),
+    managedIntegrations: Boolean(publicOrigin),
+    ...(siteKey ? { turnstileSiteKey: siteKey } : {}),
+  };
 }
 
 export async function tmdb(path, params = {}, credential = tmdbCredential) {
@@ -38,12 +45,12 @@ export async function tmdb(path, params = {}, credential = tmdbCredential) {
   if (apiKey) url.searchParams.set('api_key', credential);
   const response = await fetchWithRetry(url, {
     headers: { ...(credential && !apiKey ? { Authorization: `Bearer ${credential}` } : {}), Accept: 'application/json' },
-  }, { timeoutMs: 12000, retries: 1 });
+  }, { timeoutMs: 12000, retries: 1, hostKey: 'tmdb' });
   if (!response.ok) {
     await response.body?.cancel();
     throw Object.assign(new Error('TMDB request failed'), { upstreamStatus: response.status });
   }
-  return response.json();
+  return readJsonWithLimit(response, 4 * 1024 * 1024);
 }
 
 export function rawTitleMetadata(type, id, season, refresh = false) {

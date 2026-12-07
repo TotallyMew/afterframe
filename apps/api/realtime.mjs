@@ -1,10 +1,17 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_PATTERN = /^[A-Z2-9]{6}$/;
 const WATCH_MEDIA_PATH_PATTERN = /^\/(?:movie\/[1-9]\d{0,9}\/watch|tv\/[1-9]\d{0,9}\/s\d{1,4}e[1-9]\d{0,3}|edition\/[\w.-]+\/watch(?:\/[\w-]+)?)$/i;
 const MAX_ROOMS = 200;
 const MAX_PAIRS = 200;
+const MAX_MEMBERS_PER_ROOM = 20;
+const MAX_CLIENTS_PER_ROOM = 25;
+const MAX_CLIENTS_PER_PAIR = 4;
+const MAX_SSE_PER_IP = 4;
+const MAX_SSE_GLOBAL = 200;
+const MAX_ACTIVE_ROOMS_PER_IP = 2;
+const MAX_SSE_LIFETIME_MS = 4 * 3600_000;
 const ROOM_TTL_MS = 2 * 3600_000;
 const PAIR_TTL_MS = 4 * 3600_000;
 const DEFAULT_DISCONNECT_GRACE_MS = 15_000;
@@ -25,11 +32,27 @@ function generatePublicId() {
   return `m_${randomBytes(6).toString('hex')}`;
 }
 
+function tokensEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
 function sanitizeMediaPath(value) {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim().slice(0, 240);
   if (!trimmed) return '';
   return WATCH_MEDIA_PATH_PATTERN.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeAppPath(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim().slice(0, 240);
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\') || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
 }
 
 function projectPlaybackTime(playback, now) {
@@ -47,7 +70,7 @@ function cleanText(value, maxLen, fallback = '') {
 }
 
 function writeSse(res, event, payload) {
-  if (res.writableEnded) return false;
+  if (res.writableEnded || res.destroyed) return false;
   try {
     res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
     return true;
@@ -66,8 +89,33 @@ export function createRealtimeHub(options = {}) {
   const disconnectGraceMs = Number.isFinite(options.disconnectGraceMs) && options.disconnectGraceMs >= 0
     ? options.disconnectGraceMs
     : DEFAULT_DISCONNECT_GRACE_MS;
+  const maxSseLifetimeMs = Number.isFinite(options.maxSseLifetimeMs) && options.maxSseLifetimeMs > 0
+    ? options.maxSseLifetimeMs
+    : MAX_SSE_LIFETIME_MS;
   const parties = new Map();
   const pairs = new Map();
+  const sseByIp = new Map();
+  let totalSseClients = 0;
+
+  function acquireSseSlot(clientIp) {
+    if (totalSseClients >= MAX_SSE_GLOBAL) return false;
+    if (clientIp) {
+      const count = sseByIp.get(clientIp) || 0;
+      if (count >= MAX_SSE_PER_IP) return false;
+      sseByIp.set(clientIp, count + 1);
+    }
+    totalSseClients += 1;
+    return true;
+  }
+
+  function releaseSseSlot(clientIp) {
+    totalSseClients = Math.max(0, totalSseClients - 1);
+    if (clientIp) {
+      const next = (sseByIp.get(clientIp) || 1) - 1;
+      if (next <= 0) sseByIp.delete(clientIp);
+      else sseByIp.set(clientIp, next);
+    }
+  }
 
   function clearRoomTimers(room) {
     for (const member of room.members.values()) {
@@ -89,6 +137,17 @@ export function createRealtimeHub(options = {}) {
     for (const [code, session] of pairs) {
       if (now - session.updatedAt > PAIR_TTL_MS && session.clients.size === 0) pairs.delete(code);
     }
+  }
+
+  function evictIdleEntry(map, onDelete) {
+    for (const [code, entry] of map) {
+      if (entry.clients.size === 0) {
+        onDelete?.(entry);
+        map.delete(code);
+        return true;
+      }
+    }
+    return false;
   }
 
   function partySnapshot(room, now = Date.now()) {
@@ -141,15 +200,22 @@ export function createRealtimeHub(options = {}) {
     return true;
   }
 
-  function createParty({ hostName = 'Host', mediaPath = '', title = '', currentTime = 0, paused = true, playbackRate = 1, hostOnly = false }) {
+  function createParty(
+    { hostName = 'Host', mediaPath = '', title = '', currentTime = 0, paused = true, playbackRate = 1, hostOnly = false },
+    clientIp = '',
+  ) {
     prune();
-    if (parties.size >= MAX_ROOMS) {
-      const oldest = parties.keys().next().value;
-      if (oldest) {
-        const oldRoom = parties.get(oldest);
-        if (oldRoom) clearRoomTimers(oldRoom);
-        parties.delete(oldest);
+    if (clientIp) {
+      let activeForIp = 0;
+      for (const room of parties.values()) {
+        if (room.creatorIp === clientIp) activeForIp++;
       }
+      if (activeForIp >= MAX_ACTIVE_ROOMS_PER_IP) {
+        return { error: 'Too many active Watch Party rooms from this network.', status: 429 };
+      }
+    }
+    if (parties.size >= MAX_ROOMS && !evictIdleEntry(parties, clearRoomTimers)) {
+      return { error: 'Watch Party capacity is temporarily full. Try again shortly.', status: 503 };
     }
     let code = generateCode();
     while (parties.has(code)) code = generateCode();
@@ -168,6 +234,7 @@ export function createRealtimeHub(options = {}) {
     };
     const room = {
       code,
+      creatorIp: clientIp || '',
       hostId,
       hostOnly: Boolean(hostOnly),
       playback: {
@@ -202,6 +269,9 @@ export function createRealtimeHub(options = {}) {
     const normalized = String(code || '').trim().toUpperCase();
     const room = CODE_PATTERN.test(normalized) ? parties.get(normalized) : null;
     if (!room) return null;
+    if (room.members.size >= MAX_MEMBERS_PER_ROOM) {
+      return { full: true };
+    }
     const memberId = generatePublicId();
     const memberToken = generateToken();
     const name = cleanText(displayName, 32, 'Guest');
@@ -242,7 +312,6 @@ export function createRealtimeHub(options = {}) {
 
     const now = Date.now();
 
-    // Lightweight host browsing status update while browsing Afterframe before picking a video
     const isBrowsingOnly = typeof body.browsing === 'string'
       && body.mediaPath === undefined
       && body.title === undefined
@@ -262,7 +331,6 @@ export function createRealtimeHub(options = {}) {
       return { status: 200, room: partySnapshot(room, now) };
     }
 
-    // Non-playback metadata/settings update (hostOnly toggle or hydrated title): never rewind or broadcast playback
     const isSettingsOrTitleOnly = (typeof body.hostOnly === 'boolean' || typeof body.title === 'string')
       && body.mediaPath === undefined
       && body.currentTime === undefined
@@ -391,10 +459,13 @@ export function createRealtimeHub(options = {}) {
     return { status: 200, message: entry };
   }
 
-  function subscribeParty(code, request, response, memberToken = '') {
+  function subscribeParty(code, request, response, memberToken = '', clientIp = '') {
     const normalized = String(code || '').trim().toUpperCase();
     const room = CODE_PATTERN.test(normalized) ? parties.get(normalized) : null;
     if (!room) return false;
+    if (room.clients.size >= MAX_CLIENTS_PER_ROOM || !acquireSseSlot(clientIp)) {
+      return 'limit';
+    }
     response.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-store',
@@ -411,13 +482,14 @@ export function createRealtimeHub(options = {}) {
       member.connections.add(response);
     }
     writeSse(response, 'snapshot', partySnapshot(room));
-    const keepalive = setInterval(() => {
-      if (!response.writableEnded) response.write(': ping\n\n');
-    }, 25_000);
-    keepalive.unref();
-    request.once('close', () => {
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(keepalive);
+      clearTimeout(lifetime);
       room.clients.delete(response);
+      releaseSseSlot(clientIp);
       if (member) {
         member.connections.delete(response);
         if (member.connections.size === 0 && room.members.has(member.id)) {
@@ -434,16 +506,30 @@ export function createRealtimeHub(options = {}) {
           }
         }
       }
-    });
+    };
+    const keepalive = setInterval(() => {
+      if (response.writableEnded || response.destroyed) {
+        cleanup();
+        return;
+      }
+      try { response.write(': ping\n\n'); }
+      catch { cleanup(); }
+    }, 25_000);
+    keepalive.unref();
+    const lifetime = setTimeout(() => {
+      cleanup();
+      try { if (!response.writableEnded) response.end?.(); } catch { /* ignore */ }
+    }, maxSseLifetimeMs);
+    lifetime.unref();
+    request.once('close', cleanup);
     return true;
   }
 
   // --- TV Pairing & Phone-as-Remote (#39 & #58) ---
   function createPairSession() {
     prune();
-    if (pairs.size >= MAX_PAIRS) {
-      const oldest = pairs.keys().next().value;
-      if (oldest) pairs.delete(oldest);
+    if (pairs.size >= MAX_PAIRS && !evictIdleEntry(pairs)) {
+      return { error: 'TV pairing capacity is temporarily full. Try again shortly.', status: 503 };
     }
     let code = generateCode();
     while (pairs.has(code)) code = generateCode();
@@ -452,6 +538,7 @@ export function createRealtimeHub(options = {}) {
     const session = {
       code,
       tvToken,
+      remoteToken: '',
       paired: false,
       nowPlaying: {
         path: '/',
@@ -486,20 +573,21 @@ export function createRealtimeHub(options = {}) {
     const normalized = String(code || '').trim().toUpperCase();
     const session = CODE_PATTERN.test(normalized) ? pairs.get(normalized) : null;
     if (!session) return null;
-    if (typeof body?.tvToken !== 'string' || body.tvToken !== session.tvToken) return { forbidden: true };
+    if (!tokensEqual(body?.tvToken, session.tvToken)) return { forbidden: true };
     const rawScreenItems = Array.isArray(body.screenItems) ? body.screenItems : null;
     const screenItems = rawScreenItems
       ? rawScreenItems
-        .filter(item => item && typeof item.label === 'string' && typeof item.href === 'string' && item.href.startsWith('/'))
+        .filter(item => item && typeof item.label === 'string' && sanitizeAppPath(item.href))
         .slice(0, 12)
         .map(item => ({
           label: cleanText(item.label, 80, 'Item'),
           kind: cleanText(item.kind, 24, 'Title'),
-          href: item.href.slice(0, 240),
+          href: sanitizeAppPath(item.href),
         }))
       : session.nowPlaying.screenItems;
+    const safePath = sanitizeAppPath(body.path);
     session.nowPlaying = {
-      path: typeof body.path === 'string' && body.path.startsWith('/') ? body.path.slice(0, 240) : session.nowPlaying.path,
+      path: safePath || session.nowPlaying.path,
       title: typeof body.title === 'string' ? cleanText(body.title, 200, session.nowPlaying.title) : session.nowPlaying.title,
       mediaKey: typeof body.mediaKey === 'string' ? body.mediaKey.slice(0, 120) : session.nowPlaying.mediaKey,
       paused: typeof body.paused === 'boolean' ? body.paused : session.nowPlaying.paused,
@@ -525,22 +613,38 @@ export function createRealtimeHub(options = {}) {
     const allowedTypes = new Set(['navigate', 'dpad', 'playback', 'back', 'home', 'pair', 'scroll']);
     const type = typeof body?.type === 'string' ? body.type : '';
     if (!allowedTypes.has(type)) return { status: 400, error: 'Unknown remote command.' };
+    if (session.remoteToken) {
+      if (!tokensEqual(body?.remoteToken, session.remoteToken)) {
+        return { status: 403, error: 'This TV is already paired with another remote.' };
+      }
+    } else if (type === 'pair') {
+      session.remoteToken = generateToken();
+    }
     session.paired = true;
     session.updatedAt = Date.now();
+    const safeHref = sanitizeAppPath(body.href);
     const command = {
       type,
       action: typeof body.action === 'string' ? body.action.slice(0, 40) : undefined,
-      href: typeof body.href === 'string' && body.href.startsWith('/') ? body.href.slice(0, 240) : undefined,
+      href: safeHref || undefined,
       at: session.updatedAt,
     };
     broadcast(session.clients, 'command', command);
-    return { status: 200, ok: true, nowPlaying: session.nowPlaying };
+    return {
+      status: 200,
+      ok: true,
+      ...(type === 'pair' && session.remoteToken ? { remoteToken: session.remoteToken } : {}),
+      nowPlaying: session.nowPlaying,
+    };
   }
 
-  function subscribePair(code, request, response) {
+  function subscribePair(code, request, response, clientIp = '') {
     const normalized = String(code || '').trim().toUpperCase();
     const session = CODE_PATTERN.test(normalized) ? pairs.get(normalized) : null;
     if (!session) return false;
+    if (session.clients.size >= MAX_CLIENTS_PER_PAIR || !acquireSseSlot(clientIp)) {
+      return 'limit';
+    }
     response.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-store',
@@ -555,14 +659,30 @@ export function createRealtimeHub(options = {}) {
       nowPlaying: session.nowPlaying,
       updatedAt: session.updatedAt,
     });
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepalive);
+      clearTimeout(lifetime);
+      session.clients.delete(response);
+      releaseSseSlot(clientIp);
+    };
     const keepalive = setInterval(() => {
-      if (!response.writableEnded) response.write(': ping\n\n');
+      if (response.writableEnded || response.destroyed) {
+        cleanup();
+        return;
+      }
+      try { response.write(': ping\n\n'); }
+      catch { cleanup(); }
     }, 25_000);
     keepalive.unref();
-    request.once('close', () => {
-      clearInterval(keepalive);
-      session.clients.delete(response);
-    });
+    const lifetime = setTimeout(() => {
+      cleanup();
+      try { if (!response.writableEnded) response.end?.(); } catch { /* ignore */ }
+    }, maxSseLifetimeMs);
+    lifetime.unref();
+    request.once('close', cleanup);
     return true;
   }
 

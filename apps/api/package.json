@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@afterframe/shared": "*",
+    "ipaddr.js": "^2.3.0",
     "pg": "^8.23.1"
   }
 }

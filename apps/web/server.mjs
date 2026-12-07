@@ -4,6 +4,8 @@ import { createServer, request as proxyRequest } from 'node:http';
 import { extname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { applySecurityHeaders, compressBuffer, isPrivateIp, negotiateEncoding, publicOrigin } from '../api/http-settings.mjs';
+import { checkRateLimit } from '../api/rate-limit.mjs';
+import { forwardedClientIp, matchProxyPrefix, readOnlyProxyPrefixes, sanitizeUpstreamPath } from './proxy-guard.mjs';
 
 const compressibleExts = new Set(['.html', '.js', '.css', '.svg', '.webmanifest']);
 const compressedCache = new Map();
@@ -15,6 +17,11 @@ const upstream = new URL(process.env.AFTERFRAME_API_URL || 'http://127.0.0.1:808
 if (upstream.protocol !== 'http:' || upstream.href !== `${upstream.origin}/`) {
   throw new Error('AFTERFRAME_API_URL must be the private HTTP origin of the Afterframe API.');
 }
+if (process.env.NODE_ENV === 'production' && !publicOrigin && process.env.AFTERFRAME_ALLOW_LOCAL_PROD !== '1') {
+  throw new Error('AFTERFRAME_ORIGIN must be set in production.');
+}
+const trustCloudflare = process.env.AFTERFRAME_TRUST_CLOUDFLARE === '1';
+const trustProxyHops = Math.max(1, Number(process.env.AFTERFRAME_TRUST_PROXY_HOPS) || 1);
 const build = new URL('./dist/', import.meta.url);
 await access(new URL('index.html', build)).catch(() => {
   throw new Error('Build the Afterframe web client before starting the web service.');
@@ -39,7 +46,7 @@ const spaDynamicRoutes = [
 ];
 const staticBuildPath = /^\/(?:assets\/[a-z0-9][\w.-]*|icons\/[a-z0-9][\w.-]*\.png|manifest\.webmanifest|sw\.js)$/i;
 const allowedReadMethods = new Set(['GET', 'HEAD']);
-const proxyPrefixes = ['/api/', '/art/', '/stream/', '/comic-cover/', '/comic-page/'];
+const readOnlyPrefixSet = new Set(readOnlyProxyPrefixes);
 const allowedResponseHeaders = [
   'accept-ranges', 'cache-control', 'content-disposition', 'content-encoding',
   'content-length', 'content-range', 'content-type', 'cross-origin-resource-policy',
@@ -47,6 +54,8 @@ const allowedResponseHeaders = [
   'vary', 'x-accel-buffering', 'x-request-id',
 ];
 const hopHeaders = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
+const SSE_MAX_LIFETIME_MS = 4 * 3600_000;
+const STREAM_PROXY_TIMEOUT_MS = 65_000;
 
 function isSpaRoute(path) {
   if (!path.startsWith('/')) return false;
@@ -63,41 +72,13 @@ function withoutHopHeaders(headers) {
   return next;
 }
 
-function reply(response, code, error) {
-  response.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+function reply(response, code, error, extraHeaders = {}) {
+  response.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders });
   response.end(JSON.stringify({ error }));
 }
 
-function forwardedClientIp(request) {
-  const remote = request.socket?.remoteAddress || '127.0.0.1';
-  if (publicOrigin && isPrivateIp(remote)) {
-    const incoming = request.headers['x-forwarded-for'];
-    if (typeof incoming === 'string' && incoming.trim()) {
-      const parts = incoming.split(',').map(part => part.trim()).filter(Boolean);
-      const hops = Math.max(1, Number(process.env.AFTERFRAME_TRUST_PROXY_HOPS) || 1);
-      if (parts.length) return parts[Math.max(0, parts.length - hops)];
-    }
-  }
-  return remote;
-}
-
-function sanitizeUpstreamPath(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl, upstream);
-    if (parsed.origin !== upstream.origin) return null;
-    const matchedPrefix = proxyPrefixes.find(prefix => parsed.pathname.startsWith(prefix));
-    if (!matchedPrefix) return null;
-    const tail = parsed.pathname.slice(matchedPrefix.length);
-    if (tail.includes('..') || tail.includes('\\')) return null;
-    const encodedTail = tail
-      .split('/')
-      .map(segment => encodeURIComponent(decodeURIComponent(segment)))
-      .join('/');
-    const query = new URLSearchParams(parsed.search).toString();
-    return query ? `${matchedPrefix}${encodedTail}?${query}` : `${matchedPrefix}${encodedTail}`;
-  } catch {
-    return null;
-  }
+function resolveClientIp(request) {
+  return forwardedClientIp(request, { publicOrigin, isPrivateIp, trustCloudflare, trustProxyHops });
 }
 
 function copyAllowedResponseHeaders(incomingHeaders, response) {
@@ -107,15 +88,26 @@ function copyAllowedResponseHeaders(incomingHeaders, response) {
   }
 }
 
-function forward(request, response, host, isStream = false) {
-  const safePath = sanitizeUpstreamPath(request.url);
+function proxyTimeoutFor(method, safePath, isSse, isArchiveStream) {
+  if (isSse) return SSE_MAX_LIFETIME_MS;
+  if (isArchiveStream) return STREAM_PROXY_TIMEOUT_MS;
+  if (method === 'POST' && safePath.split('?')[0] === '/api/import/mal/preview') return 115_000;
+  return 30_000;
+}
+
+function forward(request, response, host, matchedPrefix) {
+  if (readOnlyPrefixSet.has(matchedPrefix) && !allowedReadMethods.has(request.method)) {
+    return reply(response, 405, 'Method unavailable.');
+  }
+  const safePath = sanitizeUpstreamPath(request.url, upstream, matchedPrefix);
   if (!safePath) return reply(response, 400, 'Invalid request path.');
-  // Large MAL previews need longer than ordinary API lookups. Keep this
-  // below the client's two-minute deadline so it can split a slow batch.
-  const timeout = request.method === 'POST' && safePath.split('?')[0] === '/api/import/mal/preview' ? 115_000 : 30_000;
+  const normalizedPath = safePath.split('?')[0];
+  const isSse = request.method === 'GET' && /^\/api\/(?:party|pair)\/[A-Za-z0-9]{6}\/events$/.test(normalizedPath);
+  const isArchiveStream = matchedPrefix === '/stream/';
+  const timeout = proxyTimeoutFor(request.method, safePath, isSse, isArchiveStream);
   const headers = withoutHopHeaders(request.headers);
   headers.host = host;
-  headers['x-forwarded-for'] = forwardedClientIp(request);
+  headers['x-forwarded-for'] = resolveClientIp(request);
   const proxy = proxyRequest({
     protocol: upstream.protocol,
     hostname: upstream.hostname,
@@ -123,8 +115,7 @@ function forward(request, response, host, isStream = false) {
     method: request.method,
     path: safePath,
     headers,
-    // Omitting timeout inherits the global agent's five-second idle timeout.
-    timeout: isStream ? 0 : timeout,
+    timeout,
   }, incoming => {
     const rawStatus = incoming.statusCode ?? 502;
     const statusCode = rawStatus >= 300 && rawStatus < 400 && rawStatus !== 304 ? 502 : rawStatus;
@@ -229,22 +220,30 @@ const server = createServer(async (request, response) => {
   if (!isAllowedHost(request, railwayHealth)) {
     return reply(response, 403, 'Use the configured address to open Afterframe.');
   }
-  if (!request.url.startsWith('/')) return reply(response, 400, 'Invalid request path.');
+  if (!request.url?.startsWith('/')) return reply(response, 400, 'Invalid request path.');
   const path = request.url.split('?')[0];
   if (/^\/(?:legacy|player)\/?$/.test(path) && allowedReadMethods.has(request.method)) {
     response.writeHead(302, { location: `/${request.url.slice(path.length)}`, 'cache-control': 'no-store' });
     return response.end();
   }
-  if (/^\/(?:api|art|stream|comic-cover|comic-page)\//.test(path)) {
+  const matchedPrefix = matchProxyPrefix(request.url);
+  if (matchedPrefix) {
     const targetHost = railwayHealth ? publicOrigin?.host || `localhost:${port}` : request.headers.host;
-    const isSse = /^\/api\/(?:party|pair)\/[A-Za-z0-9]{6}\/events$/.test(path);
-    return forward(request, response, targetHost, path.startsWith('/stream/') || isSse);
+    return forward(request, response, targetHost, matchedPrefix);
   }
   if (!allowedReadMethods.has(request.method)) return reply(response, 405, 'Method unavailable.');
+  const staticVerdict = checkRateLimit('web-static', resolveClientIp(request), { limit: 300, windowMs: 60_000 });
+  if (!staticVerdict.allowed) {
+    return reply(response, 429, 'Too many requests. Try again shortly.', { 'retry-after': String(staticVerdict.retryAfterSeconds) });
+  }
   const staticFile = resolveStaticFile(path, staticBuildPath.test(path));
   if (!staticFile) return reply(response, 404, 'Not found.');
   return serveStaticFile(request, response, path, staticFile);
 });
+server.headersTimeout = 10_000;
+server.requestTimeout = 30_000;
+server.keepAliveTimeout = 5_000;
+server.maxConnections = 512;
 
 server.listen(port, process.env.AFTERFRAME_HOST || '127.0.0.1', () => console.log(`Afterframe web is listening on port ${port}`));
 

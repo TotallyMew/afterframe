@@ -19,8 +19,16 @@ export function createAnimeServer({
   resolver = new CatalogResolver(source),
   apiKey = process.env.ANIME_SCRAPER_API_KEY || '',
 } = {}) {
+  if (process.env.NODE_ENV === 'production' && (!apiKey || !process.env.ANIME_MEDIA_SECRET)) {
+    throw new Error('ANIME_SCRAPER_API_KEY and ANIME_MEDIA_SECRET must be set in production.');
+  }
   let active = 0;
   const rates = new Map();
+  const rateSweep = setInterval(() => {
+    const now = Date.now();
+    for (const [ip, value] of rates) if (value.reset <= now) rates.delete(ip);
+  }, 30_000);
+  rateSweep.unref?.();
   const server = createServer(async (req, res) => {
     const send = (status, value, headers = {}) => {
       res.writeHead(status, {
@@ -44,14 +52,22 @@ export function createAnimeServer({
       if (!media && !authorize(req.headers['x-api-key'], apiKey))
         return send(401, { error: 'Invalid API key.', code: 'UNAUTHORIZED' });
       const now = Date.now();
-      for (const [ip, value] of rates) if (value.reset <= now) rates.delete(ip);
-      const ip = req.socket.remoteAddress;
-      if (!rates.has(ip) && rates.size >= 10000) return send(503, { error: 'Rate limiter is full.', code: 'BUSY' });
-      const rate = rates.get(ip) || { count: 0, reset: now + 60000 };
-      rates.set(ip, rate);
-      // Media uses signed grants and a separate concurrency bound, not a per-segment request quota.
-      if (!media && ++rate.count > 120)
+      const ip = req.socket.remoteAddress || 'unknown';
+      let rate = rates.get(ip);
+      if (!rate || rate.reset <= now) {
+        if (!rate && rates.size >= 10000) {
+          for (const [k, v] of rates) if (v.reset <= now) rates.delete(k);
+          if (rates.size >= 10000) return send(503, { error: 'Rate limiter is full.', code: 'BUSY' });
+        }
+        rate = { count: 0, mediaCount: 0, reset: now + 60000 };
+        rates.set(ip, rate);
+      }
+      if (media) {
+        if (++rate.mediaCount > 180)
+          return send(429, { error: 'Too many media requests.', code: 'RATE_LIMITED' }, { 'retry-after': '60' });
+      } else if (++rate.count > 120) {
         return send(429, { error: 'Too many requests.', code: 'RATE_LIMITED' }, { 'retry-after': '60' });
+      }
       if (active >= 16)
         return send(503, { error: 'Scraper is busy. Retry shortly.', code: 'BUSY' }, { 'retry-after': '2' });
       active++;
@@ -111,6 +127,9 @@ export function createAnimeServer({
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
+  server.keepAliveTimeout = 5000;
+  server.maxConnections = 256;
+  server.on('close', () => clearInterval(rateSweep));
   return server;
 }
 

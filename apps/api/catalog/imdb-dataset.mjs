@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { Readable, Transform } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 import { createInterface } from 'node:readline';
-import { serialize, deserialize } from 'node:v8';
 import pg from 'pg';
 
 const datasetUrl = 'https://datasets.imdbws.com/title.ratings.tsv.gz';
@@ -85,7 +84,8 @@ export async function parseImdbRatings(compressed, minRows = 1_000_000) {
 }
 
 export function createSnapshotStore(database = process.env.DATABASE_URL?.trim()) {
-  const path = fileURLToPath(new URL('../../../afterframe/data/imdb-ratings.snapshot', import.meta.url));
+  const payloadPath = fileURLToPath(new URL('../../../afterframe/data/imdb-ratings.tsv.gz', import.meta.url));
+  const metaPath = fileURLToPath(new URL('../../../afterframe/data/imdb-ratings.meta.json', import.meta.url));
   const pool = database ? new pg.Pool({ connectionString: database, max: 1, connectionTimeoutMillis: 5000, statement_timeout: 30000 }) : null;
   pool?.on('error', () => {});
   let schema;
@@ -99,8 +99,20 @@ export function createSnapshotStore(database = process.env.DATABASE_URL?.trim())
   return {
     async load() {
       if (!pool) {
-        try { return deserialize(await readFile(path)); }
-        catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+        try {
+          const [payload, rawMeta] = await Promise.all([readFile(payloadPath), readFile(metaPath, 'utf8')]);
+          const meta = JSON.parse(rawMeta);
+          if (!meta || typeof meta !== 'object' || !Number.isFinite(meta.checkedAt)) return null;
+          return {
+            payload,
+            checkedAt: Number(meta.checkedAt),
+            etag: typeof meta.etag === 'string' ? meta.etag : null,
+            lastModified: typeof meta.lastModified === 'string' ? meta.lastModified : null,
+          };
+        } catch (error) {
+          if (error?.code === 'ENOENT') return null;
+          throw error;
+        }
       }
       await ready();
       const result = await pool.query('SELECT payload, checked_at, etag, last_modified FROM afterframe_imdb_dataset WHERE id = 1');
@@ -109,9 +121,18 @@ export function createSnapshotStore(database = process.env.DATABASE_URL?.trim())
     },
     async save(snapshot, unchanged = false) {
       if (!pool) {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(`${path}.tmp`, serialize(snapshot));
-        await rename(`${path}.tmp`, path);
+        await mkdir(dirname(payloadPath), { recursive: true });
+        if (!unchanged) {
+          await writeFile(`${payloadPath}.tmp`, snapshot.payload);
+          await rename(`${payloadPath}.tmp`, payloadPath);
+        }
+        const meta = JSON.stringify({
+          checkedAt: Number(snapshot.checkedAt),
+          etag: typeof snapshot.etag === 'string' ? snapshot.etag : null,
+          lastModified: typeof snapshot.lastModified === 'string' ? snapshot.lastModified : null,
+        });
+        await writeFile(`${metaPath}.tmp`, meta, 'utf8');
+        await rename(`${metaPath}.tmp`, metaPath);
         return;
       }
       await ready();
