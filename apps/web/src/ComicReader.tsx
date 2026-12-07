@@ -6,7 +6,7 @@ import { comicEditionCredit, comicLanguage, groupComicEditions } from '@afterfra
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { navigate, request, routeWithParams, webHref, type Comic } from './catalog';
 import { ActionLink, Icon, Loading } from './components';
-import type { LibraryControls } from './library';
+import { readingChapterKey, type LibraryControls } from './library';
 import {
   cacheChapterOffline, clearOfflineChapters, formatBytesCompact, getOfflineChapter,
   listOfflineChapters, readAutoCacheConfig, runSmartAutoCache, writeAutoCacheConfig,
@@ -509,7 +509,9 @@ function useSaveReadingPosition(options: {
   useEffect(() => {
     const chapterNumber = parseChapterNumber(chapter);
     const completedFinalChapter = isFinalChapterFinished({ page, totalPages, neighbors, item, chapterNumber });
-    const alreadySaved = recent?.chapter === chapter.id && recent.page === page && !completedFinalChapter;
+    const readKey = readingChapterKey(chapter.number, chapter.id);
+    const alreadySaved = recent?.chapter === chapter.id && recent.page === page && !completedFinalChapter
+      && (page < totalPages || recent.chapterMarks?.[readKey] === true);
     if (!controls.ready || controls.replaying || !resumeResolved.current || !loaded.has(page) || alreadySaved) return;
     const accountId = controls.account?.id ?? null;
     const previous = lastAttempt.current;
@@ -553,6 +555,7 @@ function useSaveReadingPosition(options: {
       readSeconds: baseSeconds + deltaSeconds,
       pagesRead: basePages + (isNewPage ? 1 : 0),
       chaptersRead: baseChapters + chapterIncrement,
+      chapterMarks: { ...recent?.chapterMarks, ...(page >= totalPages && totalPages > 0 ? { [readKey]: true } : {}) },
       ...(chapterNumber !== undefined ? { chapterNumber } : {}),
     };
     lastSavedEntryRef.current = nextEntry;

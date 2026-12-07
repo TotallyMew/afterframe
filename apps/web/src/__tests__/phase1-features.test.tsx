@@ -192,9 +192,8 @@ describe('Binge & Pacing Estimator (#7) and Reading Stats (#54)', () => {
     const details: Details = { id: 3, name: 'Frieren' };
     render(<SeriesPacingEstimator item={item} details={details} watchedCount={8} totalEpisodes={28} library={baseLibrary} />);
     expect(screen.getByText(/20 episodes left/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole('combobox', { name: 'Daily pace' }));
-    const fourEpisodes = await screen.findByRole('option', { name: '4 episodes a day' });
-    fireEvent.pointerDown(fourEpisodes); fireEvent.mouseUp(fourEpisodes); fireEvent.click(fourEpisodes);
+    fireEvent.click(screen.getByRole('radio', { name: 'Custom pace' }));
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Episodes per day' }), { target: { value: '4' } });
     expect(screen.getByRole('heading', { name: `Finish around ${computeFinishEstimate({ remainingUnits: 20, minutesPerUnit: 24, unitsPerDay: 4 })?.finishDateLabel}` })).toBeTruthy();
     expect(screen.getByText('About 1h 36m per day')).toBeTruthy();
 
@@ -340,7 +339,7 @@ describe('Binge & Pacing Estimator (#7) and Reading Stats (#54)', () => {
     const item: Title = { key: 'tv-3', id: 3, type: 'tv', title: 'Frieren', duration: 24, totalEpisodes: 20 };
     const emptyLib: Library = { saved: {}, watched: {}, ratings: {}, progress: {}, preferences: {}, reading: {}, history: {}, notifications: {} };
     const { rerender } = render(<SeriesPacingEstimator item={item} details={{ id: 3 }} watchedCount={0} totalEpisodes={20} library={emptyLib} />);
-    expect(screen.getByRole('combobox', { name: 'Daily pace' }).textContent).toContain('2 episodes a day');
+    expect((screen.getByRole('spinbutton', { name: 'Episodes per day' }) as HTMLInputElement).value).toBe('2');
 
     const hydratedLib: Library = {
       ...emptyLib,
@@ -354,15 +353,37 @@ describe('Binge & Pacing Estimator (#7) and Reading Stats (#54)', () => {
       },
     };
     rerender(<SeriesPacingEstimator item={item} details={{ id: 3 }} watchedCount={6} totalEpisodes={20} library={hydratedLib} />);
-    expect(screen.getByRole('combobox', { name: 'Daily pace' }).textContent).toContain('Your usual pace · 3/day');
+    expect((screen.getByRole('radio', { name: 'My usual pace' }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText('3 episodes per day, based on your history')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('combobox', { name: 'Daily pace' }));
-    const oneEp = await screen.findByRole('option', { name: '1 episode a day' });
-    fireEvent.pointerDown(oneEp); fireEvent.mouseUp(oneEp); fireEvent.click(oneEp);
+    fireEvent.click(screen.getByRole('radio', { name: 'Custom pace' }));
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Episodes per day' }), { target: { value: '1' } });
     cleanup();
 
     render(<SeriesPacingEstimator item={item} details={{ id: 3 }} watchedCount={6} totalEpisodes={20} library={hydratedLib} />);
-    expect(screen.getByRole('combobox', { name: 'Daily pace' }).textContent).toContain('1 episode a day');
+    expect((screen.getByRole('radio', { name: 'Custom pace' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('spinbutton', { name: 'Episodes per day' }) as HTMLInputElement).value).toBe('1');
+  });
+
+  it('accepts fractional and faster custom paces and keeps the last valid estimate while an entry is invalid', () => {
+    const item: Title = { key: 'tv-31', id: 31, type: 'tv', title: 'Custom pace fixture', duration: 24 };
+    render(<SeriesPacingEstimator item={item} details={{ id: 31 }} watchedCount={0} totalEpisodes={60} library={baseLibrary} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Custom pace' }));
+    const input = screen.getByRole('spinbutton', { name: 'Episodes per day' });
+    fireEvent.change(input, { target: { value: '0.5' } });
+    expect(screen.getByText('About 12 min per day')).toBeTruthy();
+    fireEvent.change(input, { target: { value: '12' } });
+    const heading = screen.getByRole('heading', { name: /^Finish/ }).textContent;
+    expect(screen.getByText('About 4h 48m per day')).toBeTruthy();
+    fireEvent.change(input, { target: { value: '0' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.blur(input);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByRole('alert').textContent).toContain('Enter a pace');
+    expect(screen.getByRole('heading', { name: /^Finish/ }).textContent).toBe(heading);
+    expect(localStorage.getItem('afterframe.pacing.series')).toBe('12');
+    fireEvent.change(input, { target: { value: '2.5' } });
+    expect(input.getAttribute('aria-invalid')).toBeNull();
   });
 
   it('computes manga remaining chapters from grouped chapters with extras, gaps, and page-1 handling', () => {

@@ -1,6 +1,7 @@
 import { isAnimeTitle } from '@afterframe/shared/discover';
 import { fetchWithRetry } from '../http-client.mjs';
 import { cacheMetadata } from './metadata.mjs';
+import { animeCatalogTitles } from './anime.mjs';
 
 const anilistEndpoint = 'https://graphql.anilist.co';
 const mangadexApi = 'https://api.mangadex.org';
@@ -145,8 +146,8 @@ export async function movieCollection(collectionId, tmdb) {
 const watchOrderRelationTypes = new Set(['PREQUEL', 'PARENT', 'SEQUEL', 'SIDE_STORY', 'ALTERNATIVE', 'SPIN_OFF', 'SUMMARY']);
 const relationRank = { PREQUEL: 1, PARENT: 2, SEQUEL: 3, SIDE_STORY: 4, SPIN_OFF: 5, ALTERNATIVE: 6, SUMMARY: 7 };
 
-export async function titleUniverse(type, id, { tmdb, titleMetadata }) {
-  return cacheMetadata(`universe:v1:${type}:${id}`, 12 * 3600000, async () => {
+export async function titleUniverse(type, id, { tmdb, titleMetadata, resolveCatalog = animeCatalogTitles }) {
+  return cacheMetadata(`universe:v2:${type}:${id}`, 12 * 3600000, async () => {
     const details = await titleMetadata(type, id);
     let collection = null;
     if (type === 'movie' && Number.isSafeInteger(details?.belongs_to_collection?.id)) {
@@ -236,6 +237,15 @@ export async function titleUniverse(type, id, { tmdb, titleMetadata }) {
         const rb = relationRank[b.relationType] ?? 99;
         if (ra !== rb) return ra - rb;
         return (a.year ?? 9999) - (b.year ?? 9999);
+      });
+      const verified = await resolveCatalog(watchOrder.map(entry => entry.id)).catch(() => new Map());
+      const seenCatalog = new Set([`${type}/${id}`]);
+      watchOrder = watchOrder.flatMap(entry => {
+        const path = verified.get(entry.id)?.catalog;
+        const match = /^(tv|movie)\/([1-9]\d*)$/.exec(path || '');
+        if (!match || seenCatalog.has(path)) return [];
+        seenCatalog.add(path);
+        return [{ ...entry, catalog: { type: match[1], id: Number(match[2]) } }];
       });
     }
 

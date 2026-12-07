@@ -116,7 +116,13 @@ export type Reading = {
   pagesRead?: number;
   chaptersRead?: number;
   chapterNumber?: number;
+  chapterMarks?: Record<string, boolean>;
 };
+
+export function readingChapterKey(number: string | number | null | undefined, id: string): string {
+  const parsed = number == null || String(number).trim() === '' ? NaN : Number(number);
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= 100000 ? `n:${parsed}` : `id:${id}`;
+}
 export type History = {
   item: Title;
   episode?: EpisodePosition;
@@ -1134,8 +1140,11 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   function recordReading(entry: Reading, options?: { completedFinalChapter?: boolean }) {
     if (!readyRef.current || replayingRef.current) return;
     const key = entry.item.key;
-    const mutationKey = `reading/${key}`;
     const accountId = sessionRef.current.account?.id ?? null;
+    const queued = queuedReading.current.get(key);
+    const previousMarks = (queued?.accountId === accountId ? queued.entry.chapterMarks : undefined) ?? sessionRef.current.library.reading[key]?.chapterMarks;
+    if (previousMarks || entry.chapterMarks) entry = { ...entry, chapterMarks: { ...previousMarks, ...entry.chapterMarks } };
+    const mutationKey = `reading/${key}`;
     queuedReading.current.set(key, { accountId, entry });
     maybeAutoAddReading(entry.item, entry.updated, options?.completedFinalChapter === true);
     if (running.current.has(mutationKey)) return;

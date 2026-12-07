@@ -89,6 +89,7 @@ const UNHANDLED = Symbol('unhandled');
 function accountMaxBodyBytes(pathname) {
   if (pathname === '/api/account/import' || pathname === '/api/account/import-mal') return 2_097_152;
   if (pathname === '/api/account/complete-series') return 500_000;
+  if (pathname === '/api/account/library') return 131_072;
   return 16_384;
 }
 

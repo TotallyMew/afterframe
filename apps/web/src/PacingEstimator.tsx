@@ -1,10 +1,10 @@
 import { isAnime } from '@afterframe/shared/discover';
 import { isSpecialEpisodeKey } from '@afterframe/shared/library';
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import { today, type Comic, type Details, type Title } from './catalog';
 import type { FillerGuide } from './filler';
 import { AfSelect, type SelectOption } from './UiControls';
-import type { Library, Reading } from './library';
+import { readingChapterKey, type Library, type Reading } from './library';
 
 export interface FinishEstimate {
   remainingUnits: number;
@@ -24,7 +24,6 @@ const BULK_BURST_GAP_MS = 5_000;
 const BULK_BURST_MIN_COUNT = 3;
 const SERIES_PACE_STORAGE_KEY = 'afterframe.pacing.series';
 const MANGA_PACE_STORAGE_KEY = 'afterframe.pacing.manga';
-const SERIES_PACE_PRESETS = [1, 2, 3, 4, 6] as const;
 const MANGA_PACE_PRESETS = [1, 2, 3, 5, 10, 20] as const;
 
 export function normalizeEpisodeKey(key: string): string {
@@ -345,6 +344,10 @@ export function computeRemainingChapters(options: {
 }): number {
   const { item, totalChapters, groupedChapters, recent, isCompleted } = options;
   if (isCompleted) return 0;
+  if (recent?.chapterMarks && Object.keys(recent.chapterMarks).length > 0) {
+    if (totalChapters && totalChapters > 0) return Math.max(0, totalChapters - Object.values(recent.chapterMarks).filter(Boolean).length);
+    if (groupedChapters?.length) return groupedChapters.filter(group => !group.some(ch => recent.chapterMarks?.[readingChapterKey(ch.number, ch.id)])).length;
+  }
 
   if (groupedChapters && groupedChapters.length > 0) {
     if (!recent) return groupedChapters.length;
@@ -387,7 +390,7 @@ function readStoredSeriesPace(): 'auto' | 'personal' | number {
     if (!raw) return 'auto';
     if (raw === 'personal') return 'personal';
     const parsed = Number(raw);
-    if (SERIES_PACE_PRESETS.includes(parsed as typeof SERIES_PACE_PRESETS[number])) return parsed;
+    if (Number.isFinite(parsed) && parsed >= 0.1 && parsed <= 1000) return parsed;
   } catch { /* Storage is optional. */ }
   return 'auto';
 }
@@ -405,13 +408,14 @@ function readStoredMangaPace(): number {
   return 5;
 }
 
-function FinishPlan({ estimate, unit, dailyMinutes, pace, options, onPaceChange, explanation, headingPrefix }: Readonly<{
+function FinishPlan({ estimate, unit, dailyMinutes, pace, options, onPaceChange, explanation, headingPrefix, paceControls }: Readonly<{
   estimate: FinishEstimate;
   unit: 'episode' | 'chapter';
   dailyMinutes: string;
-  pace: string;
-  options: SelectOption[];
-  onPaceChange: (value: string) => void;
+  pace?: string;
+  options?: SelectOption[];
+  onPaceChange?: (value: string) => void;
+  paceControls?: ReactNode;
   explanation: string;
   headingPrefix?: string;
 }>) {
@@ -432,23 +436,26 @@ function FinishPlan({ estimate, unit, dailyMinutes, pace, options, onPaceChange,
             <span className="sr-only"> At about {dailyMinutes} {dailyCadence}.</span>
           </p>
         </div>
-        <details className="af-pacing-explanation">
-          <summary>How it's estimated</summary>
-          <p>{explanation} The plan starts today{estimate.daysNeeded > 1 ? ` and takes about ${estimate.daysNeeded} days` : ''}.</p>
-        </details>
       </div>
+      <details className="af-pacing-disclosure">
+        <summary>Adjust pace</summary>
       <div className="af-pacing-controls">
-        <label id={`${id}-label`} htmlFor={`${id}-pace`}>Daily pace</label>
+        {paceControls ?? <><label id={`${id}-label`} htmlFor={`${id}-pace`}>Daily pace</label>
         <AfSelect
           id={`${id}-pace`}
           ariaLabelledBy={`${id}-label`}
           className="af-pacing-select"
           value={pace}
-          options={options}
+          options={options ?? []}
           onChange={onPaceChange}
-        />
+        /></>}
         <p className="af-pacing-daily" aria-hidden="true">About {dailyMinutes} {dailyCadence}</p>
+        <details className="af-pacing-explanation">
+          <summary>How it's estimated</summary>
+          <p>{explanation} {estimate.daysNeeded === 1 ? 'Starts today.' : `About ${estimate.daysNeeded} days, starting today.`}</p>
+        </details>
       </div>
+      </details>
     </section>
   );
 }
@@ -474,6 +481,12 @@ export function SeriesPacingEstimator({
 }>) {
   const personalPace = useMemo(() => estimateSeriesWatchPace(library, item.key), [library, item.key]);
   const [selectedPace, setSelectedPace] = useState<'auto' | 'personal' | number>(readStoredSeriesPace);
+  const [customPace, setCustomPace] = useState(() => {
+    const stored = readStoredSeriesPace();
+    return String(typeof stored === 'number' ? stored : 2);
+  });
+  const [customError, setCustomError] = useState(false);
+  const paceId = useId();
 
   const activeRewatch = library.rewatches?.[item.key]?.activeRun;
   const savedStatus = library.saved[item.key]?.watchStatus;
@@ -533,13 +546,16 @@ export function SeriesPacingEstimator({
   });
   if (!estimate) return null;
 
-  const paceOptions: SelectOption[] = [
-    ...(personalPace ? [{ value: 'personal', label: `Your usual pace · ${personalPace.epsPerDay}/day` }] : []),
-    ...SERIES_PACE_PRESETS.map(rate => ({
-      value: String(rate),
-      label: rate === 1 ? '1 episode a day' : `${rate} episodes a day`,
-    })),
-  ];
+  const customValid = Number.isFinite(Number(customPace)) && Number(customPace) >= 0.1 && Number(customPace) <= 1000;
+  const selectCustom = (value: string) => {
+    setCustomPace(value);
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0.1 && parsed <= 1000) {
+      setSelectedPace(parsed);
+      writeStoredPace(SERIES_PACE_STORAGE_KEY, String(parsed));
+      setCustomError(false);
+    }
+  };
 
   const dailyMinutes = formatDurationCompact(Math.min(remaining, activeRate) * minutesPerEp);
   const notes = [`Uses an average of ${minutesPerEp} minutes per episode.`];
@@ -558,20 +574,30 @@ export function SeriesPacingEstimator({
       estimate={estimate}
       unit="episode"
       dailyMinutes={dailyMinutes}
-      pace={usingPersonal ? 'personal' : String(activeRate)}
-      options={paceOptions}
-      onPaceChange={value => {
-        if (value === 'personal') {
-          setSelectedPace('personal');
-          writeStoredPace(SERIES_PACE_STORAGE_KEY, 'personal');
-          return;
-        }
-        const parsed = Number(value);
-        if (Number.isFinite(parsed) && parsed > 0) {
-          setSelectedPace(parsed);
-          writeStoredPace(SERIES_PACE_STORAGE_KEY, String(parsed));
-        }
-      }}
+      paceControls={<fieldset className="af-series-pace">
+        <legend>Daily pace</legend>
+        <div className="af-pace-modes">
+          <label><input type="radio" name={paceId} value="personal" checked={usingPersonal} disabled={!personalPace}
+            onChange={() => { setSelectedPace('personal'); writeStoredPace(SERIES_PACE_STORAGE_KEY, 'personal'); }} />
+            <span>My usual pace</span>
+          </label>
+          <label><input type="radio" name={paceId} value="custom" checked={!usingPersonal}
+            onChange={() => selectCustom(customValid ? customPace : '2')} />
+            <span>Custom pace</span>
+          </label>
+        </div>
+        {usingPersonal && personalPace ? <p className="af-meta">{personalPace.epsPerDay} episodes per day, based on your history</p> : <>
+          <label className="af-custom-pace-label" htmlFor={`${paceId}-custom`}>Episodes per day</label>
+          <input id={`${paceId}-custom`} className="af-input af-custom-pace" type="number" name="episodesPerDay"
+            min="0.1" max="1000" step="any" inputMode="decimal" value={customPace}
+            aria-invalid={customError || undefined} aria-describedby={`${paceId}-help`}
+            onChange={event => selectCustom(event.target.value)} onBlur={() => setCustomError(!customValid)} />
+          <p id={`${paceId}-help`} className={`af-meta ${customError ? 'af-custom-pace-error' : ''}`} role={customError ? 'alert' : undefined}>
+            {customError ? 'Enter a pace from 0.1 to 1,000 episodes per day.' : 'Use 0.5 for one episode every other day.'}
+          </p>
+          {!personalPace && <p className="af-meta">Watch a few episodes to learn your usual pace.</p>}
+        </>}
+      </fieldset>}
       headingPrefix={activeRewatch ? `Rewatch #${activeRewatch.runNumber}` : undefined}
       explanation={notes.join(' ')}
     />

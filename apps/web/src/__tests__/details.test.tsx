@@ -1,11 +1,73 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { playbackLanguage } from '@afterframe/shared/subtitles';
-import { DetailsPage } from '../Details';
-import { ComicDetailsPage } from '../Comics';
+import { DetailsPage, EpisodeRatingsHeatmap } from '../Details';
+import { cleanComicSynopsis, ComicDetailsPage } from '../Comics';
+import { MediaCard } from '../components';
 import type { LibraryControls } from '../library';
+
+describe('Episode ratings navigation', () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  const item = { key: 'tv-99901', id: 99901, type: 'tv' as const, title: 'Long series' };
+  const episode = (number: number) => ({ episode_number: number, name: `Episode title ${number}`, vote_average: 8.2, vote_count: 100, air_date: '2020-01-01' });
+
+  async function choose(label: string, option: string) {
+    fireEvent.click(screen.getByRole('combobox', { name: label }));
+    const node = await screen.findByRole('option', { name: option });
+    fireEvent.pointerDown(node);
+    fireEvent.mouseUp(node);
+    fireEvent.click(node);
+  }
+
+  it('keeps long seasons bounded and makes every episode after 40 reachable', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ seasons: [
+      { season_number: 1, name: 'Season 1', episodes: Array.from({ length: 101 }, (_, index) => episode(index + 1)) },
+    ] }));
+    render(<EpisodeRatingsHeatmap item={item} controls={makeControls()} />);
+    const grid = await screen.findByRole('list', { name: 'Season 1 episode ratings' });
+    expect(within(grid).getAllByRole('link')).toHaveLength(30);
+    expect(screen.getByRole('button', { name: 'Previous episode ratings' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Next episode ratings' }));
+    expect(screen.getByRole('link', { name: /Play S1 E41:/ }).getAttribute('href')).toContain('s1e41');
+    await choose('Ratings episode range', 'Episodes 91–101');
+    expect(screen.getByRole('link', { name: /Play S1 E101:/ }).getAttribute('href')).toContain('s1e101');
+    expect(within(grid).getAllByRole('link')).toHaveLength(11);
+    expect(screen.getByRole('button', { name: 'Next episode ratings' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('status').textContent).toBe('Showing 91–101 of 101 episodes');
+  });
+
+  it('resets the page when changing seasons and preserves sparse absolute episode numbers', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ seasons: [
+      { season_number: 1, name: 'Season 1', episodes: Array.from({ length: 61 }, (_, index) => episode(index + 1)) },
+      { season_number: 2, name: 'Season 2', episodes: [episode(501), episode(507), episode(900)] },
+    ] }));
+    const { container } = render(<EpisodeRatingsHeatmap item={item} controls={makeControls()} />);
+    await screen.findByRole('link', { name: /Play S1 E1:/ });
+    await choose('Ratings episode range', 'Episode 61');
+    await choose('Ratings season', 'Season 2');
+    const grid = screen.getByRole('list', { name: 'Season 2 episode ratings' });
+    expect(within(grid).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+      expect.stringContaining('s2e501'), expect.stringContaining('s2e507'), expect.stringContaining('s2e900'),
+    ]);
+    expect(screen.queryByRole('combobox', { name: 'Ratings episode range' })).toBeNull();
+    expect(container.querySelector('.af-heatmap-empty')).toBeNull();
+  });
+
+  it('keeps personal ratings, unrated episodes and future episodes distinct', async () => {
+    const controls = makeControls();
+    controls.library.ratings[`${item.key}/cinesrc-s1e1`] = { item, score: 9, scale: 10, updated: 1 };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ seasons: [
+      { season_number: 1, name: 'Season 1', episodes: [episode(1), { ...episode(2), vote_average: null }, { ...episode(3), air_date: '2099-01-01' }] },
+    ] }));
+    render(<EpisodeRatingsHeatmap item={item} controls={controls} />);
+    await screen.findByRole('link', { name: /Play S1 E1:/ });
+    expect(screen.queryByRole('link', { name: /S1 E3:/ })).toBeNull();
+    expect(screen.getByLabelText(/S1 E3:.*not aired yet/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'My ratings (1)' }));
+    expect(screen.getByRole('link', { name: /Play S1 E1:.*rated 9.0/ })).toBeTruthy();
+    expect(screen.getByLabelText(/S1 E2:.*not rated/)).toBeTruthy();
+  });
+});
 
 function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls {
   return {
@@ -62,6 +124,30 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
   };
 }
 
+describe('Shared discovery cards', () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  it('uses one dated metadata line for upcoming films and hides missing-score notices on cards', () => {
+    const item = { key: 'movie-99900', id: 99900, type: 'movie' as const, title: 'Future film', year: '2099', date: '2099-12-16', ratingStatus: 'unrated' as const };
+    const controls = makeControls({ toggleSaved: vi.fn(async () => true) });
+    const { container, rerender } = render(<MediaCard item={item} controls={controls} landscape />);
+    expect(container.querySelector('.af-card-meta')?.textContent).toBe('Dec 16, 2099 · Movie');
+    expect(container.querySelector('.af-card-ratings')?.textContent).toBe('Not yet released');
+    expect(container.textContent?.match(/2099/g)).toHaveLength(1);
+    expect(screen.queryByText(/IMDb.*unavailable/)).toBeNull();
+    const add = screen.getByRole('button', { name: 'Add Future film to Library' });
+    expect(add.title).toBe('Add to Library');
+    fireEvent.click(add);
+    expect(controls.toggleSaved).toHaveBeenCalledWith(item);
+    rerender(<MediaCard item={{ ...item, rating: { score: 8.3 } }} controls={controls} landscape />);
+    expect(screen.getByText('Not yet released')).toBeTruthy();
+    expect(screen.getByText(/8.3/)).toBeTruthy();
+    rerender(<MediaCard item={{ ...item, date: '2020-01-01', year: '2020', rating: { score: 8.2 } }} controls={controls} landscape />);
+    expect(screen.queryByText('Not yet released')).toBeNull();
+    expect(screen.getByText(/8.2/)).toBeTruthy();
+    expect(container.querySelector('.af-card-meta')?.textContent).toBe('2020 · Movie');
+  });
+});
+
 describe('Anime filler details', () => {
   it('counts regular seasons and leaves specials unwatched when the series is Completed', async () => {
     const item = { key: 'tv-99101', id: 99101, type: 'tv' as const, title: 'Specials fixture' };
@@ -97,8 +183,9 @@ describe('Anime filler details', () => {
     });
     const controls = makeControls();
     const { rerender } = render(<DetailsPage type="tv" id={99100} controls={controls} />);
-    expect(await screen.findByText(/1 filler episode in this series/)).toBeTruthy();
     expect(await screen.findByText('Filler', { exact: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    expect(await screen.findByText(/1 filler episodes/)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Episode title 1' }).getAttribute('href')).toContain('s1e1');
     fireEvent.click(screen.getByRole('switch', { name: /Automatically skip filler episodes/ }));
     expect(controls.setPreference).toHaveBeenCalledWith('skipFiller', true, 'Automatically skip filler episodes');
@@ -115,6 +202,77 @@ describe('DetailsPage & ComicDetailsPage regressions', () => {
     cleanup();
     vi.restoreAllMocks();
     window.history.replaceState(null, '', '/');
+  });
+
+  it('keeps episode play separate from spoiler reveal, labels watched actions, and defers ratings until watched', async () => {
+    const item = { key: 'tv-99903', id: 99903, type: 'tv' as const, title: 'Episode actions fixture' };
+    const controls = makeControls({ toggleWatched: vi.fn(async () => {}) });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input);
+      if (path === '/api/tv/99903') return Response.json({ id: 99903, name: item.title, seasons: [{ season_number: 1, episode_count: 2 }] });
+      if (path === '/api/tv/99903/season/1') return Response.json({ episodes: [
+        { season_number: 1, episode_number: 1, name: 'First adventure', runtime: 25, still_path: '/fixture.jpg', air_date: '2020-01-01', overview: 'A spoiler-filled description.' },
+        { season_number: 1, episode_number: 2, name: 'Future adventure', air_date: '2099-01-01' },
+      ] });
+      return Response.json({ results: [], seasons: [] });
+    });
+    const { container, rerender } = render(<DetailsPage type="tv" id={item.id} controls={controls} />);
+    const play = await screen.findByRole('link', { name: 'Play episode 1: First adventure' });
+    expect(play.getAttribute('href')).toContain('s1e1');
+    expect(screen.getByRole('button', { name: 'Reveal thumbnail for First adventure' })).toBeTruthy();
+    fireEvent.click(container.querySelector('.af-spoiler-still')!);
+    expect(container.querySelector('.af-spoiler-still img')?.classList.contains('af-blurred')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal thumbnail for First adventure' }));
+    await waitFor(() => expect(container.querySelector('.af-spoiler-still img')?.classList.contains('af-blurred')).toBe(false));
+    expect(screen.queryByRole('combobox', { name: 'Personal rating for First adventure' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Play episode 2: Future adventure' })).toBeNull();
+    expect(container.querySelector('.af-episode-card .af-episode-meta-row')?.textContent).toBe('~25 min · Jan 1, 2020');
+    fireEvent.click(screen.getByRole('button', { name: 'Mark First adventure as watched' }));
+    expect(controls.toggleWatched).toHaveBeenCalledWith(expect.objectContaining({ key: item.key }), `${item.key}/cinesrc-s1e1`);
+    controls.library.watched[`${item.key}/cinesrc-s1e1`] = { item, updated: Date.now() };
+    rerender(<DetailsPage type="tv" id={item.id} controls={controls} />);
+    expect(screen.getByRole('button', { name: 'Mark First adventure as unwatched' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('combobox', { name: 'Personal rating for First adventure' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Blur spoilers for this series' }));
+    expect(controls.setPreference).not.toHaveBeenCalled();
+    expect(controls.library.preferences.blur).toBeUndefined();
+    expect(localStorage.getItem(`afterframe.spoilers.${item.key}`)).toBe('false');
+  });
+
+  it('cleans manga promotions, groups tracking tools, and marks chapter editions read without changing the saved reading position', async () => {
+    const id = '00000000-0000-0000-0000-000000999001';
+    const item = { id, key: `comic-${id}`, type: 'comic' as const, title: 'Manga fixture', format: 'manga', languages: ['en'], defaultLanguage: 'en', lastChapter: '273',
+      synopsis: 'A **real story** with [a name](https://example.com). ___ **Official English Volumes:** [VIZ](https://viz.com)' };
+    expect(cleanComicSynopsis(item.synopsis)).toBe('A real story with a name.');
+    const controls = makeControls({ recordReading: vi.fn() });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input);
+      if (path === `/api/comics/${id}`) return Response.json(item);
+      if (path.startsWith(`/api/comics/${id}/chapters?`)) return Response.json({ totalChapters: 273, results: [
+        { id: 'ch-1', label: 'Chapter 1', number: '1', language: 'en' },
+        { id: 'ch-1-alt', label: 'Chapter 1', number: '1', language: 'en', groups: ['Another edition'] },
+        { id: 'ch-2', label: 'Chapter 2', number: '2', language: 'en' },
+      ] });
+      return Response.json({ results: [] });
+    });
+    const { container, rerender } = render(<ComicDetailsPage id={id} query="" controls={controls} />);
+    const mark = await screen.findByRole('button', { name: 'Mark Chapter 1 as read' });
+    const progress = screen.getByRole('progressbar', { name: 'Chapter reading progress' });
+    expect(progress.getAttribute('max')).toBe('273');
+    expect(screen.queryByText(/Official English/)).toBeNull();
+    expect(container.querySelector('.af-details-footer')).toBeNull();
+    fireEvent.click(mark);
+    expect(controls.recordReading).toHaveBeenCalledWith(expect.objectContaining({ chapterMarks: { 'n:1': true } }));
+    controls.library.reading[item.key] = { item, chapter: 'ch-2', label: 'Chapter 2', language: 'en', page: 5, listPage: 1, updated: 1, chapterNumber: 2, chapterMarks: { 'n:1': true } };
+    rerender(<ComicDetailsPage id={id} query="" controls={controls} />);
+    expect(screen.getByRole('button', { name: 'Mark Chapter 1 as unread' }).getAttribute('aria-pressed')).toBe('true');
+    expect(progress.getAttribute('value')).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Chapter 1 as unread' }));
+    expect(controls.recordReading).toHaveBeenLastCalledWith(expect.objectContaining({ chapter: 'ch-2', page: 5, chapterMarks: { 'n:1': false } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+    expect(await screen.findByRole('button', { name: 'Download next 5 chapters' })).toBeTruthy();
+    expect(screen.queryByText('Cache next 5 chapters')).toBeNull();
   });
 
   it('defaults to Season 1 (never Specials S0), orders Specials last, renders PNG logo & Trailer, and links Play S1 E1 immediately', async () => {
@@ -391,7 +549,7 @@ describe('DetailsPage & ComicDetailsPage regressions', () => {
     expect(container.querySelectorAll('.af-episode-card')).toHaveLength(24);
   });
 
-  it('renders the full Details hero description without CSS line-clamping', async () => {
+  it('lets a long synopsis expand and collapse without losing any text', async () => {
     const longOverview = "Matt Hagen's meteoric rise from Gotham street kid to Hollywood leading man is tragically cut short when a local crime boss's actions leave him horribly disfigured. Abandoned by his team and with nothing left, Matt seeks out a mysterious scientist who promises to restore his face at a terrifying cost.";
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
@@ -416,10 +574,50 @@ describe('DetailsPage & ComicDetailsPage regressions', () => {
     });
     expect(overviewEl.textContent).toBe(longOverview);
 
-    const css = readFileSync(resolve(__dirname, '../styles.css'), 'utf8');
-    const ruleMatch = css.match(/\.af-hero-split\s+\.af-overview\s*\{([^}]*)\}/);
-    expect(ruleMatch).not.toBeNull();
-    expect(ruleMatch![1]).not.toMatch(/line-clamp/);
-    expect(ruleMatch![1]).not.toMatch(/overflow\s*:\s*hidden/);
+    const expand = screen.getByRole('button', { name: 'Read full synopsis' });
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    expect(expand.getAttribute('aria-controls')).toBe(overviewEl.id);
+    fireEvent.click(expand);
+    expect(screen.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true');
+    expect(overviewEl.classList.contains('is-collapsed')).toBe(false);
+    expect(overviewEl.textContent).toBe(longOverview);
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+    expect(overviewEl.classList.contains('is-collapsed')).toBe(true);
+  });
+
+  it('groups personal tools while keeping playback, watch progress, and cast in the title summary', async () => {
+    const item = { key: 'tv-99902', id: 99902, type: 'tv' as const, title: 'Details fixture' };
+    const controls = makeControls({ rate: vi.fn(async () => true) });
+    controls.library.watched[`${item.key}/cinesrc-s1e1`] = { item, updated: 1 };
+    controls.library.watched[`${item.key}/cinesrc-s1e2`] = { item, updated: 1 };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input);
+      if (path === '/api/tv/99902') return Response.json({ id: 99902, name: item.title, overview: 'A short description.',
+        seasons: [{ season_number: 1, episode_count: 8 }], credits: { cast: [{ id: 1, name: 'Cast member' }] } });
+      if (path === '/api/tv/99902/season/1') return Response.json({ episodes: Array.from({ length: 8 }, (_, i) => ({
+        season_number: 1, episode_number: i + 1, name: `Episode ${i + 1}`, air_date: '2020-01-01',
+      })) });
+      return Response.json({ results: [], seasons: [] });
+    });
+    const { container } = render(<DetailsPage type="tv" id={item.id} controls={controls} />);
+    const progress = await screen.findByRole('progressbar', { name: 'Episode watch progress' });
+    expect(progress.getAttribute('value')).toBe('2');
+    expect(progress.getAttribute('max')).toBe('8');
+    const hero = container.querySelector('.af-details-hero')!;
+    expect(within(hero as HTMLElement).getByText('25%')).toBeTruthy();
+    expect(screen.getByLabelText('Credits summary').closest('.af-copy')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Read full synopsis' })).toBeNull();
+    await screen.findByRole('link', { name: 'Play S1 E3' });
+    const disclosure = hero.querySelector('details')!;
+    expect(disclosure.open).toBe(false);
+    disclosure.open = true;
+    fireEvent.click(screen.getByRole('combobox', { name: 'Your rating' }));
+    const score = await screen.findByRole('option', { name: '9 / 10' });
+    fireEvent.pointerDown(score);
+    fireEvent.mouseUp(score);
+    fireEvent.click(score);
+    expect(controls.rate).toHaveBeenCalledWith(expect.objectContaining({ key: item.key }), 9);
+    fireEvent.click(screen.getByRole('button', { name: 'Add personal note' }));
+    expect(screen.getByRole('region', { name: `Edit personal note for ${item.title}` })).toBeTruthy();
   });
 });

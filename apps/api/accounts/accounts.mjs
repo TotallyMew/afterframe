@@ -457,6 +457,10 @@ function sanitizeReadingValue(value, key) {
   const chapterNumber = Number.isFinite(value.chapterNumber) && value.chapterNumber >= 0 && value.chapterNumber <= 100_000
     ? Math.round(value.chapterNumber * 100) / 100
     : undefined;
+  const chapterMarks = value.chapterMarks && typeof value.chapterMarks === 'object' && !Array.isArray(value.chapterMarks)
+    ? Object.fromEntries(Object.entries(value.chapterMarks).slice(0, 4096).filter(([chapter, read]) =>
+      /^(?:n:\d{1,6}(?:\.\d{1,3})?|id:[a-z0-9._-]{1,160})$/i.test(chapter) && typeof read === 'boolean'))
+    : undefined;
   return {
     item: cleanItem,
     chapter: value.chapter,
@@ -470,6 +474,7 @@ function sanitizeReadingValue(value, key) {
     ...(pagesRead !== undefined ? { pagesRead } : {}),
     ...(chaptersRead !== undefined ? { chaptersRead } : {}),
     ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+    ...(chapterMarks ? { chapterMarks } : {}),
   };
 }
 

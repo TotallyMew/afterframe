@@ -108,7 +108,8 @@ export function SaveButton({ item, controls, compact = false, size = 'default' }
   const saved = Boolean(controls.library.saved[item.key]);
   const list = item.type === 'comic' ? 'Reading' : 'Library';
   return <><button type="button" className={compact ? 'af-icon-button af-card-save' : `af-button af-secondary${size === 'compact' ? ' af-control-compact' : ''}`}
-    aria-pressed={saved} aria-label={compact ? `Save ${item.title} to ${list}` : undefined}
+    aria-pressed={saved} aria-label={compact ? `${saved ? 'Remove' : 'Add'} ${item.title} ${saved ? 'from' : 'to'} ${list}` : undefined}
+    title={compact ? `${saved ? 'Remove from' : 'Add to'} ${list}` : undefined}
     aria-busy={controls.isPending(item.key)} disabled={!controls.ready || controls.isPending(item.key)} onClick={() => void controls.toggleSaved(item)}>
     <Icon name={saved ? 'check' : 'plus'} />{!compact && (saved ? `In ${list}` : list)}
   </button><MutationStatus itemKey={item.key} controls={controls} /></>;
@@ -165,6 +166,8 @@ export const MediaCard = memo(function MediaCard({ item, controls, href, context
 }>) {
   const mediaTypeLabel = videoKindLabel(item);
   const label = [item.year, landscape ? mediaTypeLabel : item.genre].filter(Boolean).join(' · ');
+  const unreleased = isUnreleased(item);
+  const releaseLabel = [item.date ? formatDate(item.date) : 'Release date TBA', mediaTypeLabel].join(' · ');
   const art = landscape ? item.backdrop || item.poster : item.poster;
   const backdrop = landscape ? item.backdrop : undefined;
   const tmdbBackdrop = backdrop?.startsWith('https://image.tmdb.org/t/p/w1280/') ? backdrop : undefined;
@@ -178,10 +181,12 @@ export const MediaCard = memo(function MediaCard({ item, controls, href, context
         {context && <span className="af-resume-icon"><Icon name="play" /></span>}
         {percent != null && <progress className="af-progress af-card-progress" max={100} value={percent} aria-label={`${item.title} progress`} />}
       </span>
-      <strong>{item.title}</strong>
-      <ReleaseStatus item={item} />
-      <span className="af-card-meta">{context || label}</span>
-      {!context && <Score rating={item.rating} mal={item.mal} ratingStatus={item.ratingStatus} />}
+      <strong title={item.title}>{item.title}</strong>
+      <span className="af-card-meta">{context || (unreleased ? releaseLabel : label)}</span>
+      {!context && <span className="af-card-ratings">
+        {unreleased && <span className="af-card-release">Not yet released</span>}
+        <Score rating={item.rating} mal={item.mal} />
+      </span>}
     </a>
     {onDismiss ? <button type="button" className="af-icon-button af-card-save af-card-dismiss"
       aria-label={`Remove ${item.title} from Continue Watching`} title="Remove from Continue Watching"

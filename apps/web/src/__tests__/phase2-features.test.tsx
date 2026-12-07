@@ -127,7 +127,9 @@ describe('Phase 2 features (#11, #12, #15, #17, #48)', () => {
         estimatedChapter: 60,
       },
       watchOrder: [
-        { id: 500, relationType: 'SEQUEL', title: 'Season 2', format: 'TV', year: 2026, episodes: 12 },
+        { id: 500, relationType: 'SEQUEL', title: 'Separate sequel', format: 'TV', year: 2026, episodes: 12, catalog: { type: 'tv', id: 501 } },
+        { id: 502, relationType: 'SEQUEL', title: 'Included season', catalog: { type: 'movie', id: 1 } },
+        { id: 503, relationType: 'SEQUEL', title: 'Unverified sequel' },
       ],
       adaptations: [
         { id: 600, kind: 'Light Novel', relationType: 'ADAPTATION', title: 'Side Novel', year: 2024 },
@@ -151,7 +153,10 @@ describe('Phase 2 features (#11, #12, #15, #17, #48)', () => {
     expect(screen.getByText('1 of 2 watched in this collection')).toBeTruthy();
     expect(screen.getByText('Continue in the Manga')).toBeTruthy();
     expect(screen.getByText(/Approx\. handoff around Ch\. 60/i)).toBeTruthy();
-    expect(screen.getByText('Franchise & watch order')).toBeTruthy();
-    expect(screen.getByText('Adaptations & universe links')).toBeTruthy();
+    expect(screen.getByText('Related titles')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Separate sequel/ }).getAttribute('href')).toBe('/tv/501');
+    expect(screen.queryByText('Included season')).toBeNull();
+    expect(screen.queryByText('Unverified sequel')).toBeNull();
+    expect(screen.queryByText('Adaptations & universe links')).toBeNull();
   });
 });

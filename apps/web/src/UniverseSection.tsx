@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  normalizeTitles, request, searchHref, titleHref, webHref,
+  normalizeTitles, request, titleHref, webHref,
   type MediaType, type RawTitle, type Title,
 } from './catalog';
 import { Artwork, Icon } from './components';
@@ -24,6 +24,7 @@ interface WatchOrderItem {
   status?: string;
   cover?: string;
   siteUrl?: string;
+  catalog?: { type: 'tv' | 'movie'; id: number };
 }
 
 interface MangaHandoffData {
@@ -98,13 +99,18 @@ export function UniverseSection({
 
   if (!data) return null;
   const collectionPartsRaw = Array.isArray(data.collection?.parts) ? data.collection.parts : [];
-  const watchOrder = Array.isArray(data.watchOrder) ? data.watchOrder : [];
-  const adaptations = Array.isArray(data.adaptations) ? data.adaptations : [];
+  const seenTitles = new Set([`${type}/${id}`]);
+  const watchOrder = (Array.isArray(data.watchOrder) ? data.watchOrder : []).filter(entry => {
+    if (!entry.catalog || !['tv', 'movie'].includes(entry.catalog.type) || !Number.isSafeInteger(entry.catalog.id) || entry.catalog.id <= 0) return false;
+    const key = `${entry.catalog.type}/${entry.catalog.id}`;
+    if (seenTitles.has(key)) return false;
+    seenTitles.add(key);
+    return true;
+  });
   const hasCollection = Boolean(data.collection && collectionPartsRaw.length > 1);
   const hasWatchOrder = watchOrder.length > 0;
-  const hasHandoff = Boolean(data.mangaHandoff);
-  const hasAdaptations = adaptations.length > 0;
-  if (!hasCollection && !hasWatchOrder && !hasHandoff && !hasAdaptations) return null;
+  const hasHandoff = Boolean(data.mangaHandoff?.comicId);
+  if (!hasCollection && !hasWatchOrder && !hasHandoff) return null;
 
   const { library } = controls;
   const collectionParts = hasCollection ? normalizeTitles(collectionPartsRaw) : [];
@@ -191,14 +197,13 @@ export function UniverseSection({
         <section className="af-section af-franchise-section" aria-labelledby="watch-order-heading">
           <header className="af-section-head">
             <div>
-              <h2 id="watch-order-heading">Franchise &amp; watch order</h2>
-              <p className="af-meta">Connected seasons, prequels, sequels, and films</p>
+              <h2 id="watch-order-heading">Related titles</h2>
             </div>
           </header>
           <ul className="af-relation-grid">
             {watchOrder.map(entry => (
               <li key={`${entry.relationType}-${entry.id}`} className="af-relation-card">
-                <a href={searchHref(entry.title, { type: 'anime' })}>
+                <a href={webHref(`${entry.catalog!.type}/${entry.catalog!.id}`)}>
                   <div className="af-relation-cover">
                     <Artwork src={entry.cover} loading="lazy" fallback={<Icon name="film" />} />
                   </div>
@@ -216,28 +221,6 @@ export function UniverseSection({
         </section>
       )}
 
-      {hasAdaptations && (
-        <section className="af-section af-adaptations-section" aria-labelledby="adaptations-heading">
-          <header className="af-section-head">
-            <h2 id="adaptations-heading">Adaptations &amp; universe links</h2>
-          </header>
-          <div className="af-studio-chips">
-            {adaptations.map(entry => {
-              const isManga = entry.kind === 'Manga';
-              const href = isManga
-                ? webHref(`comics?q=${encodeURIComponent(entry.title)}`)
-                : searchHref(entry.title);
-              return (
-                <a key={`${entry.kind}-${entry.id}`} className="af-studio-chip" href={href}>
-                  <Icon name={isManga ? 'book' : 'film'} size="sm" />
-                  <span>{entry.title}</span>
-                  <small className="af-meta">({entry.kind})</small>
-                </a>
-              );
-            })}
-          </div>
-        </section>
-      )}
     </div>
   );
 }

@@ -1,16 +1,17 @@
 import { EmptyState } from './EmptyState';
 import { comicEditionCredit, comicLanguage, groupComicEditions } from '@afterframe/shared/comic-display';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { comicCover, navigate, previousBrowse, readBrowseCache, request, routeWithParams, webHref, writeBrowseCache, type Comic } from './catalog';
 import { InputField, PageHeading, ResultsSummary, RouteTabs, SelectField } from './Catalogue';
-import { ComicCard, comicFacts, comicFormatOptions as formats, comicStatusOptions as statuses, readerHref, releasedAgo } from './ComicCard';
-import { ActionLink, Icon, Loading, RatingProblem, SaveButton, Score, Shelf, useOptionalRating } from './components';
-import { readingStatuses, savedRating, type LibraryControls, type WatchStatus } from './library';
+import { ComicCard, comicFacts, comicFormatOptions as formats, comicStatusOptions as statuses, readerHref } from './ComicCard';
+import { ActionLink, Icon, Loading, MutationStatus, RatingProblem, Score, Shelf, useOptionalRating } from './components';
+import { readingChapterKey, readingStatuses, savedRating, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
 import { PersonalNoteCard } from './library/PersonalNoteCard';
+import { DetailsSynopsis } from './DetailsSynopsis';
 import { cacheChapterOffline, clearOfflineChapters, formatBytesCompact, listOfflineChapters } from './offline-manga';
 import { MangaPacingEstimator } from './PacingEstimator';
-import { AfSelect, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
+import { AfSelect, FilterPopover, MobileFilterSheet, COMPACT_BROWSE_QUERY, useMediaQuery } from './UiControls';
 
 export { ComicCard, comicHref, readerHref, releasedAgo } from './ComicCard';
 
@@ -172,13 +173,6 @@ function withComicsParam(params: URLSearchParams, name: string, value: string): 
   update.delete('page');
   if (value) update.set(name, value); else update.delete(name);
   return routeWithParams('comics', update);
-}
-
-function findLatestRelease(chapters?: Chapters): string | undefined {
-  return chapters?.results.reduce<string | undefined>(
-    (latest, entry) => (entry.releasedAt && (!latest || entry.releasedAt > latest) ? entry.releasedAt : latest),
-    undefined,
-  );
 }
 
 export function ComicsPage({ query, controls }: Readonly<{ query: string; controls: LibraryControls }>) {
@@ -391,6 +385,12 @@ type Chapters = { results: Chapter[]; nextPage?: number | null; ranges?: { start
 
 type ReadingEntry = LibraryControls['library']['reading'][string];
 
+export function cleanComicSynopsis(text: string | undefined): string {
+  return (text ?? '').split(/\s*(?:_{3,}|-{3,}|\*{3,}|\*{0,2}Official\s+(?:English|Volumes|Translations)|\*{0,2}Links:)/i)[0]
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/<[^>]*>/g, '')
+    .replace(/\*\*|__|~~/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').trim();
+}
+
 function applyRelatedRatings(items: Comic[], ratings: Record<string, number>): Comic[] {
   return items.map(entry => (
     entry.malId && ratings[String(entry.malId)] ? { ...entry, mal: ratings[String(entry.malId)] } : entry
@@ -482,24 +482,32 @@ function ComicChapterRow({
   item,
   editions,
   recent,
+  controls,
+  chapterKeys,
 }: Readonly<{
   item: ComicRecord;
   editions: Chapter[];
   recent?: ReadingEntry;
+  controls: LibraryControls;
+  chapterKeys: string[];
 }>) {
   const chapter = editions.find(release => release.id === recent?.chapter) ?? editions[0];
   const credits = comicEditionCredit(chapter);
   const released = chapter.releasedAt ?? editions.find(release => release.releasedAt)?.releasedAt;
   const otherEditions = editions.filter(release => release.id !== chapter.id);
-  const isResuming = chapter.id === recent?.chapter;
+  const readKey = readingChapterKey(chapter.number, chapter.id);
+  const completed = controls.library.saved[item.key]?.watchStatus === 'completed';
+  const marked = recent?.chapterMarks?.[readKey] ?? completed;
+  const isResuming = chapter.id === recent?.chapter && !marked;
   const actionVerb = isResuming ? 'Resume' : 'Read';
   const creditSuffix = credits ? ` from ${credits}` : '';
   const actionLabel = `${actionVerb} ${chapter.label}${creditSuffix}`;
+  const readHref = readerHref(item, chapter.id, chapter.language, 1, isResuming ? recent.page : 1);
 
   return (
-    <article className="af-activity-row">
+    <article className={`af-activity-row af-comic-chapter-row ${marked ? 'is-read' : ''}`}>
       <div>
-        <strong>{chapter.label}{chapter.title ? ` · ${chapter.title}` : ''}</strong>
+        <a className="af-chapter-main-link" href={readHref} aria-label={actionLabel}><strong>{chapter.label}{chapter.title ? ` · ${chapter.title}` : ''}</strong></a>
         {isResuming && <p className="af-meta">Last read · Page {recent.page}</p>}
         {(credits || released) && (
           <p className="af-meta">
@@ -522,12 +530,17 @@ function ComicChapterRow({
           </details>
         )}
       </div>
-      <ActionLink
-        href={readerHref(item, chapter.id, chapter.language, 1, isResuming ? recent.page : 1)}
-        label={actionLabel}
-      >
-        {actionVerb}
-      </ActionLink>
+      <button type="button" className="af-icon-button af-watched af-watched-inline" aria-pressed={marked}
+        aria-label={`Mark ${chapter.label} as ${marked ? 'unread' : 'read'}`} title={marked ? 'Mark as unread' : 'Mark as read'}
+        disabled={!controls.ready || controls.isPending(`reading/${item.key}`)}
+        onClick={() => {
+          void controls.recordReading({
+            ...(recent ?? { item, chapter: chapter.id, label: chapter.label, language: chapter.language, listPage: 1, page: 1,
+              ...(Number.isFinite(Number(chapter.number)) ? { chapterNumber: Number(chapter.number) } : {}) }),
+            updated: Date.now(), chapterMarks: { ...(completed ? Object.fromEntries(chapterKeys.map(key => [key, true])) : {}), ...recent?.chapterMarks, [readKey]: !marked },
+          });
+          if (completed && marked) void controls.setComicStatus(item, 'watching');
+        }}><Icon name="check" /></button>
     </article>
   );
 }
@@ -537,27 +550,29 @@ function ComicDetailsHero({
   cover,
   onCoverError,
   chapterFact,
-  lastRelease,
   mal,
   synopsis,
   recent,
   first,
   chapterPending,
   controls,
+  totalChapters,
 }: Readonly<{
   item: ComicRecord;
   cover?: string;
   onCoverError: () => void;
   chapterFact: string;
-  lastRelease?: string;
   mal: ReturnType<typeof useOptionalRating<number>>;
   synopsis?: string;
   recent?: ReadingEntry;
   first?: Chapter;
   chapterPending: boolean;
   controls: LibraryControls;
+  totalChapters: number;
 }>) {
   const saved = controls.library.saved[item.key];
+  const readCount = saved?.watchStatus === 'completed' ? totalChapters - Object.values(recent?.chapterMarks ?? {}).filter(value => value === false).length : Math.min(totalChapters,
+    Object.values(recent?.chapterMarks ?? {}).filter(Boolean).length);
   return (
     <section className={`af-hero af-details-hero af-comic-hero ${cover ? '' : 'af-no-backdrop'}`}>
       {cover && <img className="af-backdrop af-comic-hero-backdrop" src={cover} alt="" aria-hidden="true" />}
@@ -570,16 +585,20 @@ function ComicDetailsHero({
             <div className="af-meta af-details-meta af-title-facts">
               <span>{comicFacts(item, false)}</span>
               {chapterFact && <a href="#chapters" className="af-fact-link af-tabular">{chapterFact}</a>}
-              {lastRelease && <time dateTime={lastRelease} title={fullDate.format(new Date(lastRelease))}>Updated {releasedAgo(lastRelease)}</time>}
-              {item.genres?.slice(0, 3).map(g => <span key={g.id}>{g.name}</span>)}
-              <Score mal={mal.value} />
+              <span className="af-title-scores"><Score mal={mal.value} /></span>
             </div>
+            {item.genres?.length ? <p className="af-details-genres">{item.genres.slice(0, 3).map(g => g.name).join(', ')}</p> : null}
             <RatingProblem name="MyAnimeList" rating={mal} />
             {item.author && item.author.length > 0 && <p className="af-meta">By {item.author.join(', ')}</p>}
-            {synopsis && <p className="af-overview">{synopsis}</p>}
+            {synopsis && <DetailsSynopsis key={item.key} text={synopsis} />}
+            {totalChapters > 0 && <div className="af-hero-watch-progress" aria-label="Reading progress">
+              <p className="af-tabular"><span><strong>{readCount} of {totalChapters}</strong> chapters read</span><span>{Math.round(readCount / totalChapters * 100)}%</span></p>
+              <progress aria-label="Chapter reading progress" value={readCount} max={totalChapters} />
+            </div>}
             <div className="af-actions">
-              <PrimaryReadAction item={item} recent={recent} first={first} chapterPending={chapterPending} />
-              <SaveButton item={item} controls={controls} />
+              <PrimaryReadAction item={item} recent={recent?.chapterMarks?.[readingChapterKey(recent.chapterNumber, recent.chapter)] ? undefined : recent} first={first} chapterPending={chapterPending} />
+              {!saved && <button type="button" className="af-button af-secondary" disabled={!controls.ready || controls.isPending(item.key)}
+                onClick={() => void controls.toggleSaved(item)}><Icon name="plus" /> Library</button>}
               {saved && <AfSelect
                 ariaLabel="Reading status"
                 value={saved.watchStatus ?? 'planned'}
@@ -587,20 +606,22 @@ function ComicDetailsHero({
                 options={readingStatusOptions}
                 onChange={value => void controls.setComicStatus(item, value as WatchStatus)}
               />}
-              <FolderPickerPopover itemKey={item.key} itemTitle={item.title} controls={controls} />
             </div>
-          </div>
-        </div>
-        <div className="af-details-footer">
-          <div className="af-rating">
-            <span>Your rating</span>
-            <AfSelect
-              ariaLabel="Your rating"
-              value={String(savedRating(controls.library.ratings[item.key]))}
-              disabled={!controls.ready || controls.isPending(item.key)}
-              options={comicRatingOptions}
-              onChange={value => void controls.rate(item, Number(value))}
-            />
+            <details className="af-details-tools">
+              <summary><Icon name="more" size="sm" /><span>Rate & organize</span></summary>
+              <div className="af-details-tools-body">
+                <div className="af-hero-utilities">
+                  <div className="af-rating af-rating-inline"><span>Your rating</span>
+                    <AfSelect ariaLabel="Your rating" size="compact" value={String(savedRating(controls.library.ratings[item.key]))}
+                      disabled={!controls.ready || controls.isPending(item.key)} options={comicRatingOptions}
+                      onChange={value => void controls.rate(item, Number(value))} />
+                  </div>
+                  <FolderPickerPopover size="compact" itemKey={item.key} itemTitle={item.title} controls={controls} />
+                </div>
+                <PersonalNoteCard itemKey={item.key} title={item.title} controls={controls} />
+                {saved && <button className="af-text-link" type="button" disabled={!controls.ready || controls.isPending(item.key)} onClick={() => void controls.toggleSaved(item)}>Remove from Library</button>}
+              </div>
+            </details>
           </div>
         </div>
       </div>
@@ -610,6 +631,8 @@ function ComicDetailsHero({
 
 function ComicChaptersSection({
   item,
+  controls,
+  downloads,
   language,
   chapters,
   filteredChapters,
@@ -624,6 +647,8 @@ function ComicChaptersSection({
   recent,
 }: Readonly<{
   item: ComicRecord;
+  controls: LibraryControls;
+  downloads: ReactNode;
   language: string;
   chapters?: Chapters;
   filteredChapters: Chapter[][];
@@ -637,6 +662,8 @@ function ComicChaptersSection({
   onRetryChapters: () => void;
   recent?: ReadingEntry;
 }>) {
+  const [visibleCount, setVisibleCount] = useState(50);
+  useEffect(() => { setVisibleCount(50); }, [chapterQuery, chapterOrder, language, item.key]);
   const languageOptions = [...new Set(item.languages)]
     .sort((a, b) => a.localeCompare(b))
     .map(code => ({ value: code, label: comicLanguage(code) }));
@@ -652,6 +679,7 @@ function ComicChaptersSection({
           </output>}
         </div>
         <div className="af-actions af-chapter-controls">
+          {downloads}
           <label className="af-sr-field">
             <span className="sr-only">Search chapters</span>
             <input
@@ -668,6 +696,7 @@ function ComicChaptersSection({
           <AfSelect ariaLabel="Language" value={language} options={languageOptions} onChange={onLanguageChange} />
         </div>
       </header>
+      <MutationStatus itemKey={`reading/${item.key}`} controls={controls} />
       {chapterError && <p className="af-state" role="alert">{chapterError} <button type="button" className="af-text-link" onClick={onRetryChapters}>Retry</button></p>}
       {chapterPending && chapters && <output className="af-state">{chapters.preview ? 'Checking other chapter sources…' : 'Updating chapters…'}</output>}
       {!chapters && !chapterError && <Loading label="Loading chapters…" shape="rows" />}
@@ -675,9 +704,14 @@ function ComicChaptersSection({
       {chapters?.partial && !chapterError && <output className="af-state">Some chapter sources are temporarily unavailable. <button type="button" className="af-text-link" onClick={onRetryChapters}>Retry sources</button></output>}
       {chapters && chapters.results.length > 0 && !filteredChapters.length && <EmptyState compact icon="search" title="No matching chapters" description={`No chapters match “${trimmedQuery}”.`} actions={<button className="af-button af-secondary" onClick={() => onChapterQueryChange('')}>Clear search</button>} />}
       {filteredChapters.length > 0 && <div className="af-chapter-list">
-        {filteredChapters.map(editions => (
-          <ComicChapterRow key={editions[0].id} item={item} editions={editions} recent={recent} />
+        {filteredChapters.slice(0, visibleCount).map(editions => (
+          <ComicChapterRow key={editions[0].id} item={item} editions={editions} recent={recent} controls={controls}
+            chapterKeys={[...new Set((chapters?.results ?? []).map(ch => readingChapterKey(ch.number, ch.id)))]} />
         ))}
+      </div>}
+      {visibleCount < filteredChapters.length && <div className="af-episode-load-more">
+        <p className="af-meta">Showing {visibleCount} of {filteredChapters.length} chapters</p>
+        <button type="button" className="af-button af-secondary" onClick={() => setVisibleCount(count => count + 50)}>Load more chapters</button>
       </div>}
     </section>
   );
@@ -738,24 +772,24 @@ function ComicOfflineBar({
   }
 
   return (
-    <section className="af-offline-bar" aria-label="Offline chapter cache">
-      <div className="af-offline-bar-copy">
-        <strong>Offline chapters</strong>
+    <FilterPopover label="Downloads">
+      <div className="af-chapter-downloads">
+        <strong>Read offline</strong>
         <span className="af-meta">
-          {cachedCount > 0 ? `${cachedCount} cached (${formatBytesCompact(cachedBytes)})` : 'Save upcoming chapters to read without internet'}
+          {cachedCount > 0 ? `${cachedCount} downloaded (${formatBytesCompact(cachedBytes)})` : 'Download chapters to read without internet'}
         </span>
-      </div>
       <div className="af-actions">
         <button type="button" className="af-button af-secondary af-control-compact" disabled={busy || !list.length} onClick={() => void cacheNextFive()}>
-          {busy ? 'Caching…' : 'Cache next 5 chapters'}
+          {busy ? 'Downloading…' : 'Download next 5 chapters'}
         </button>
         {cachedCount > 0 && (
           <button type="button" className="af-text-link" disabled={busy} onClick={() => void clearOfflineChapters(item.id).then(reload)}>
-            Clear cache
+            Remove downloads
           </button>
         )}
       </div>
-    </section>
+      </div>
+    </FilterPopover>
   );
 }
 
@@ -838,12 +872,11 @@ export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string;
   }
 
   const cover = coverFailed ? undefined : comicCover(item.poster);
-  const first = chapters?.results[0];
-  const synopsis = item.synopsis?.split(/\n(?:-{3,}|\*\*Links:)/i)[0].trim();
+  const first = chapters?.results.find(ch => !recent?.chapterMarks?.[readingChapterKey(ch.number, ch.id)]) ?? chapters?.results[0];
+  const synopsis = cleanComicSynopsis(item.synopsis);
   const retryChapters = () => { setChapterError(''); setChapterAttempt(value => value + 1); };
   const listing = (lang: string) => routeWithParams(`comic/${id}`, new URLSearchParams({ lang, ...(params.has('back') ? { back: params.get('back')! } : {}) }));
   const chapterTotal = chapters?.totalChapters ?? (groupedChapters.length > 0 ? groupedChapters.length : null);
-  const lastRelease = findLatestRelease(chapters);
   const chapterFact = formatChapterFact(chapterTotal, item.lastChapter);
 
   return <>
@@ -852,16 +885,15 @@ export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string;
       cover={cover}
       onCoverError={() => setCoverFailed(true)}
       chapterFact={chapterFact}
-      lastRelease={lastRelease}
       mal={mal}
       synopsis={synopsis}
       recent={recent}
       first={first}
       chapterPending={chapterPending}
       controls={controls}
+      totalChapters={Math.max(0, chapterTotal ?? (Number(item.lastChapter || item.chapterCount) || 0))}
     />
     <div className="af-wrap af-content">
-      <PersonalNoteCard itemKey={item.key} title={item.title} controls={controls} />
       <MangaPacingEstimator
         item={item}
         totalChapters={chapterTotal}
@@ -870,9 +902,10 @@ export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string;
         ready={controls.ready}
         isPreview={Boolean(chapters?.preview && chapterPending)}
       />
-      <ComicOfflineBar item={item} chapters={chapters} recentChapterId={recent?.chapter} />
       <ComicChaptersSection
         item={item}
+        controls={controls}
+        downloads={<ComicOfflineBar item={item} chapters={chapters} recentChapterId={recent?.chapter} />}
         language={language}
         chapters={chapters}
         filteredChapters={filteredChapters}
