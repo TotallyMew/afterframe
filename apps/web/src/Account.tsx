@@ -16,12 +16,14 @@ interface TurnstileApi {
     container: HTMLElement,
     options: {
       sitekey: string;
+      action?: string;
       theme?: 'auto' | 'light' | 'dark';
       callback?: (token: string) => void;
       'expired-callback'?: () => void;
       'error-callback'?: () => void;
     },
   ) => string;
+  reset?: (widgetId: string) => void;
   remove?: (widgetId: string) => void;
 }
 
@@ -35,27 +37,31 @@ const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api
 
 function TurnstileWidget({
   siteKey,
+  action = 'signup',
   resetKey,
   onToken,
 }: Readonly<{
   siteKey: string;
+  action?: string;
   resetKey: number;
   onToken: (token: string) => void;
 }>) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const widgetIdRef = useRef('');
+  const initialResetRef = useRef(resetKey);
   const onTokenRef = useRef(onToken);
   onTokenRef.current = onToken;
 
   useEffect(() => {
     if (!siteKey || typeof document === 'undefined') return;
     let active = true;
-    let widgetId = '';
 
     const mount = () => {
       if (!active || !hostRef.current || !window.turnstile) return;
       hostRef.current.innerHTML = '';
-      widgetId = window.turnstile.render(hostRef.current, {
+      widgetIdRef.current = window.turnstile.render(hostRef.current, {
         sitekey: siteKey,
+        action,
         theme: 'dark',
         callback: token => { if (active) onTokenRef.current(token); },
         'expired-callback': () => { if (active) onTokenRef.current(''); },
@@ -78,15 +84,29 @@ function TurnstileWidget({
       return () => {
         active = false;
         script?.removeEventListener('load', mount);
-        if (widgetId && window.turnstile?.remove) window.turnstile.remove(widgetId);
+        if (widgetIdRef.current && window.turnstile?.remove) {
+          window.turnstile.remove(widgetIdRef.current);
+          widgetIdRef.current = '';
+        }
       };
     }
 
     return () => {
       active = false;
-      if (widgetId && window.turnstile?.remove) window.turnstile.remove(widgetId);
+      if (widgetIdRef.current && window.turnstile?.remove) {
+        window.turnstile.remove(widgetIdRef.current);
+        widgetIdRef.current = '';
+      }
     };
-  }, [siteKey, resetKey]);
+  }, [siteKey, action]);
+
+  useEffect(() => {
+    if (resetKey === initialResetRef.current) return;
+    initialResetRef.current = resetKey;
+    if (widgetIdRef.current && window.turnstile?.reset) {
+      window.turnstile.reset(widgetIdRef.current);
+    }
+  }, [resetKey]);
 
   return <div className="af-turnstile-wrap" ref={hostRef} aria-label="Human verification check" />;
 }
@@ -537,7 +557,9 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
         setError('Complete the verification check and try again.');
         return;
       }
-      const payload = mode === 'create' && turnstileToken ? { ...fields, turnstileToken } : fields;
+      const payload = mode === 'create' && turnstileToken
+        ? { ...fields, 'cf-turnstile-response': turnstileToken, turnstileToken }
+        : fields;
       try {
         const session = await post<SessionResponse>(`/api/account/${mode}`, payload);
         controls.updateAccount(session.account, session.library);

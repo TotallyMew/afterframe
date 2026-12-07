@@ -13,16 +13,27 @@ export function turnstileEnabled() {
   return Boolean(process.env.TURNSTILE_SECRET_KEY?.trim());
 }
 
+function allowedHostnames() {
+  const configured = (process.env.TURNSTILE_HOSTNAMES || '')
+    .split(',')
+    .map(value => value.trim().toLowerCase())
+    .filter(Boolean);
+  if (configured.length) return new Set(configured);
+  if (publicOrigin) return new Set([publicOrigin.hostname.toLowerCase()]);
+  return null;
+}
+
 /**
  * Verify a Cloudflare Turnstile response token server-side.
  * Fails closed whenever TURNSTILE_SECRET_KEY is configured.
- * When TURNSTILE_SECRET_KEY is unset (local development / isolated unit tests), returns { ok: true, skipped: true }.
+ * Enforces success === true, expected action binding, and strict hostname allowlist
+ * (TURNSTILE_HOSTNAMES or AFTERFRAME_ORIGIN hostname when configured).
  * @param {unknown} token
  * @param {string} [remoteIp]
- * @param {{ fetcher?: typeof fetch }} [options]
+ * @param {{ fetcher?: typeof fetch; expectedAction?: string }} [options]
  * @returns {Promise<{ ok: boolean; skipped?: boolean; error?: string }>}
  */
-export async function verifyTurnstile(token, remoteIp = '', { fetcher = fetch } = {}) {
+export async function verifyTurnstile(token, remoteIp = '', { fetcher = fetch, expectedAction = '' } = {}) {
   const secret = process.env.TURNSTILE_SECRET_KEY?.trim();
   if (!secret) return { ok: true, skipped: true };
   if (typeof token !== 'string' || !token.trim() || token.length > MAX_TOKEN_LENGTH) {
@@ -37,7 +48,7 @@ export async function verifyTurnstile(token, remoteIp = '', { fetcher = fetch } 
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
       body: params.toString(),
       redirect: 'error',
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
       await response.body?.cancel();
@@ -50,9 +61,17 @@ export async function verifyTurnstile(token, remoteIp = '', { fetcher = fetch } 
       logSecurityEvent('turnstile_rejected', { reason: 'failed', codes: Array.isArray(data?.['error-codes']) ? data['error-codes'].slice(0, 4) : [], ip: remoteIp });
       return { ok: false, error: 'Verification failed. Refresh the check and try again.' };
     }
-    if (publicOrigin && typeof data.hostname === 'string' && data.hostname.toLowerCase() !== publicOrigin.hostname.toLowerCase()) {
-      logSecurityEvent('turnstile_rejected', { reason: 'hostname_mismatch', ip: remoteIp });
-      return { ok: false, error: 'Verification token does not match this site.' };
+    if (expectedAction && data.action !== expectedAction) {
+      logSecurityEvent('turnstile_rejected', { reason: 'action_mismatch', ip: remoteIp });
+      return { ok: false, error: 'Verification token does not match this action.' };
+    }
+    const hostnames = allowedHostnames();
+    if (hostnames) {
+      const actualHost = typeof data.hostname === 'string' ? data.hostname.trim().toLowerCase() : '';
+      if (!actualHost || !hostnames.has(actualHost)) {
+        logSecurityEvent('turnstile_rejected', { reason: 'hostname_mismatch', ip: remoteIp });
+        return { ok: false, error: 'Verification token does not match this site.' };
+      }
     }
     return { ok: true };
   } catch {

@@ -1498,8 +1498,9 @@ async function handleAuthAction(request, response, path, body) {
   const creating = path.endsWith('/create');
   const resetting = path.endsWith('/reset');
   if (creating) {
-    const turnstile = await verifyTurnstile(body?.turnstileToken, ip);
-    if (!turnstile.ok) return status(400, turnstile.error || 'Verification failed.');
+    const turnstileToken = body?.['cf-turnstile-response'] ?? body?.turnstileToken;
+    const turnstile = await verifyTurnstile(turnstileToken, ip, { expectedAction: 'signup' });
+    if (!turnstile.ok) return status(403, turnstile.error || 'Verification failed.');
   }
   const existing = await accountByName.get(username);
   const validated = validateAuthActionContext({ creating, resetting, existing, body });

@@ -239,9 +239,35 @@ test('AF-04: Cloudflare Turnstile verification fails closed when configured and 
 
     // Valid response succeeds
     const valid = await verifyTurnstile('good-tok', '203.0.113.10', {
-      fetcher: async () => Response.json({ success: true }),
+      fetcher: async () => Response.json({ success: true, action: 'signup', hostname: 'web-production-ad1cb218.up.railway.app' }),
+      expectedAction: 'signup',
     });
     assert.equal(valid.ok, true);
+
+    // Action mismatch fails closed
+    const wrongAction = await verifyTurnstile('good-tok', '203.0.113.10', {
+      fetcher: async () => Response.json({ success: true, action: 'other', hostname: 'web-production-ad1cb218.up.railway.app' }),
+      expectedAction: 'signup',
+    });
+    assert.equal(wrongAction.ok, false);
+
+    // Hostname allowlist mismatch fails closed
+    const prevHosts = process.env.TURNSTILE_HOSTNAMES;
+    try {
+      process.env.TURNSTILE_HOSTNAMES = 'web-production-ad1cb218.up.railway.app';
+      const wrongHost = await verifyTurnstile('good-tok', '203.0.113.10', {
+        fetcher: async () => Response.json({ success: true, action: 'signup', hostname: 'evil.example' }),
+        expectedAction: 'signup',
+      });
+      assert.equal(wrongHost.ok, false);
+      const okHost = await verifyTurnstile('good-tok', '203.0.113.10', {
+        fetcher: async () => Response.json({ success: true, action: 'signup', hostname: 'web-production-ad1cb218.up.railway.app' }),
+        expectedAction: 'signup',
+      });
+      assert.equal(okHost.ok, true);
+    } finally {
+      if (prevHosts === undefined) delete process.env.TURNSTILE_HOSTNAMES; else process.env.TURNSTILE_HOSTNAMES = prevHosts;
+    }
   } finally {
     if (prevSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY; else process.env.TURNSTILE_SECRET_KEY = prevSecret;
     if (prevSite === undefined) delete process.env.TURNSTILE_SITE_KEY; else process.env.TURNSTILE_SITE_KEY = prevSite;
