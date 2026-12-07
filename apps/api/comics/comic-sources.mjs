@@ -1,4 +1,4 @@
-import { assertPublicHost, fetchWithRetry, readTextWithLimit } from '../http-client.mjs';
+import { fetchWithRetry, readTextWithLimit } from '../http-client.mjs';
 
 const entities = { amp: '&', apos: "'", quot: '"', lt: '<', gt: '>', nbsp: ' ' };
 
@@ -42,11 +42,10 @@ export async function sourceHtml(url, provider) {
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
     throw new Error(`${provider} returned an invalid URL.`);
   }
-  await assertPublicHost(parsed.hostname);
   const response = await fetchWithRetry(parsed, {
     headers: { Accept: 'text/html', 'User-Agent': 'Afterframe/1.0' },
     redirect: 'error',
-  }, { timeoutMs: 7000, retries: 1, hostKey: provider, circuitThreshold: 4, circuitCooldownMs: 60_000 });
+  }, { timeoutMs: 7000, retries: 1, hostKey: provider, circuitThreshold: 4, circuitCooldownMs: 60_000, pinPublic: true });
   if (!response.ok || !response.headers.get('content-type')?.startsWith('text/html')) {
     await response.body?.cancel();
     throw new Error(`${provider} is temporarily unavailable.`);

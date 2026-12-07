@@ -60,11 +60,12 @@ export async function assertPublicHost(hostname, options = {}) {
     return records;
   } catch (error) {
     if (error?.statusCode === 400) throw error;
-    const failClosed = options.failClosedOnDnsError ?? Boolean(publicOrigin);
+    // Fail closed for every real network fetch (production AND local dev);
+    // only allow unresolved test domains when globalThis.fetch is explicitly mocked in unit tests.
+    const failClosed = options.failClosedOnDnsError ?? (globalThis.fetch === NATIVE_FETCH || Boolean(publicOrigin));
     if (failClosed) {
       throw Object.assign(new Error('Refused request to host whose DNS could not be verified.'), { statusCode: 400 });
     }
-    // In local/offline mocked tests without publicOrigin, allow mocked fetch to proceed.
     return [];
   }
 }
@@ -153,7 +154,10 @@ export async function fetchPublic(targetUrl, init = {}) {
   const records = await assertPublicHost(url.hostname);
   /** @type {RequestInit} */
   const requestInit = { redirect: 'error', ...init };
-  if (globalThis.fetch === NATIVE_FETCH && records.length > 0) {
+  if (globalThis.fetch === NATIVE_FETCH) {
+    if (!records.length) {
+      throw Object.assign(new Error('Refused request to host without verified public DNS records.'), { statusCode: 400 });
+    }
     return fetchPinnedHttps(url, requestInit, records[0]);
   }
   return fetch(url, requestInit);
@@ -248,7 +252,9 @@ async function attemptFetch(url, init, config, attempt) {
   const deadline = AbortSignal.timeout(config.timeoutMs);
   const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
   try {
-    const response = await fetch(url, { redirect: 'error', ...init, signal });
+    const response = config.pinPublic
+      ? await fetchPublic(url, { redirect: 'error', ...init, signal })
+      : await fetch(url, { redirect: 'error', ...init, signal });
     if (RETRYABLE_STATUSES.has(response.status) && attempt < config.retries) {
       const delay = parseRetryAfter(response.headers.get('retry-after')) ?? backoffDelay(config.baseDelayMs, attempt);
       await response.body?.cancel();
@@ -278,6 +284,7 @@ async function attemptFetch(url, init, config, attempt) {
  *   hostKey?: string;
  *   circuitThreshold?: number;
  *   circuitCooldownMs?: number;
+ *   pinPublic?: boolean;
  * }} [options]
  * @returns {Promise<Response>}
  */
@@ -289,6 +296,7 @@ export async function fetchWithRetry(url, init = {}, options = {}) {
     hostKey: options.hostKey,
     circuitThreshold: options.circuitThreshold ?? 4,
     circuitCooldownMs: options.circuitCooldownMs ?? 60_000,
+    pinPublic: Boolean(options.pinPublic),
   };
   assertCircuitClosed(config.hostKey);
   return attemptFetch(url, init, config, 0);

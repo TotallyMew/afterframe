@@ -1,8 +1,12 @@
 import { Transform } from 'node:stream';
+import pg from 'pg';
 import { logSecurityEvent } from './security-log.mjs';
 
 const MB = 1024 * 1024;
 const MAX_IP_TRACKERS = 10_000;
+const FLUSH_INTERVAL_MS = 30_000;
+const FLUSH_BYTE_THRESHOLD = 5 * MB;
+const STALE_BUDGET_MS = 45 * 86_400_000;
 
 function readPositiveNumber(envName, fallback) {
   const raw = Number(process.env[envName]);
@@ -32,10 +36,77 @@ let egressDay = utcDayKey();
 let egressMonth = utcMonthKey();
 let dailyEgressBytes = 0;
 let monthlyEgressBytes = 0;
+let pendingDailyBytes = 0;
+let pendingMonthlyBytes = 0;
 let lastBudgetAlertAt = 0;
 
-/** @type {Map<string, { day: string; total: number; perIp: Map<string, number> }>} */
+/** @type {Map<string, { day: string; total: number; pendingDelta: number; perIp: Map<string, number> }>} */
 const providerUsage = new Map();
+
+/** @type {{ load(keys: string[]): Promise<Map<string, number>>; addDeltas(deltas: Array<[string, number]>, now: number): Promise<Map<string, number>>; close(): Promise<void> } | null} */
+let budgetStore = null;
+/** @type {ReturnType<typeof setInterval> | null} */
+let flushTimer = null;
+/** @type {Promise<void> | null} */
+let flushInFlight = null;
+
+function createPostgresBudgetStore(connectionString) {
+  const pool = new pg.Pool({
+    connectionString,
+    max: 1,
+    connectionTimeoutMillis: 5000,
+    statement_timeout: 5000,
+  });
+  pool.on('error', () => {});
+  let schemaReady = null;
+  async function ensureSchema() {
+    schemaReady ??= pool.query(`
+      CREATE TABLE IF NOT EXISTS afterframe_usage_budgets (
+        bucket_key text PRIMARY KEY,
+        total bigint NOT NULL,
+        updated_at bigint NOT NULL
+      )
+    `).catch(err => { schemaReady = null; throw err; });
+    await schemaReady;
+  }
+  return {
+    async load(keys) {
+      await ensureSchema();
+      const map = new Map();
+      if (!keys.length) return map;
+      const result = await pool.query(
+        'SELECT bucket_key, total FROM afterframe_usage_budgets WHERE bucket_key = ANY($1::text[])',
+        [keys],
+      );
+      for (const row of result.rows) {
+        map.set(row.bucket_key, Number(row.total) || 0);
+      }
+      return map;
+    },
+    async addDeltas(deltas, now) {
+      await ensureSchema();
+      const updated = new Map();
+      for (const [key, delta] of deltas) {
+        if (!delta) continue;
+        const result = await pool.query(
+          `INSERT INTO afterframe_usage_budgets (bucket_key, total, updated_at)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (bucket_key) DO UPDATE
+             SET total = afterframe_usage_budgets.total + EXCLUDED.total,
+                 updated_at = GREATEST(afterframe_usage_budgets.updated_at, EXCLUDED.updated_at)
+           RETURNING total`,
+          [key, delta, now],
+        );
+        if (result.rows[0]) updated.set(key, Number(result.rows[0].total) || 0);
+      }
+      await pool.query('DELETE FROM afterframe_usage_budgets WHERE updated_at < $1', [now - STALE_BUDGET_MS]).catch(() => {});
+      return updated;
+    },
+    async close() {
+      await pool.end();
+    },
+  };
+}
 
 function rolloverEgress(now = Date.now()) {
   const day = utcDayKey(now);
@@ -43,11 +114,126 @@ function rolloverEgress(now = Date.now()) {
   if (day !== egressDay) {
     egressDay = day;
     dailyEgressBytes = 0;
+    pendingDailyBytes = 0;
   }
   if (month !== egressMonth) {
     egressMonth = month;
     monthlyEgressBytes = 0;
+    pendingMonthlyBytes = 0;
   }
+}
+
+/**
+ * Hydrate daily/monthly egress and provider budgets from persistent storage
+ * so container restarts and redeploys cannot reset budget caps.
+ * @param {{ databaseUrl?: string; store?: { load(keys: string[]): Promise<Map<string, number>>; addDeltas(deltas: Array<[string, number]>, now: number): Promise<Map<string, number>>; close(): Promise<void> } }} [options]
+ */
+export async function initBudgetStore(options = {}) {
+  const store = options.store ?? (() => {
+    const dbUrl = (options.databaseUrl ?? process.env.DATABASE_URL ?? '').trim();
+    return dbUrl ? createPostgresBudgetStore(dbUrl) : null;
+  })();
+  budgetStore = store;
+  if (!store) return;
+
+  rolloverEgress();
+  const dayKey = `egress:day:${egressDay}`;
+  const monthKey = `egress:month:${egressMonth}`;
+  const knownProviders = ['emnex', 'omdb'];
+  const providerKeys = knownProviders.map(name => `provider:${name}:${egressDay}`);
+
+  try {
+    const loaded = await store.load([dayKey, monthKey, ...providerKeys]);
+    dailyEgressBytes = Math.max(dailyEgressBytes, loaded.get(dayKey) || 0);
+    monthlyEgressBytes = Math.max(monthlyEgressBytes, loaded.get(monthKey) || 0);
+    for (const name of knownProviders) {
+      const persisted = loaded.get(`provider:${name}:${egressDay}`) || 0;
+      if (persisted > 0) {
+        const existing = providerUsage.get(name);
+        if (existing && existing.day === egressDay) {
+          existing.total = Math.max(existing.total, persisted);
+        } else {
+          providerUsage.set(name, { day: egressDay, total: persisted, pendingDelta: 0, perIp: new Map() });
+        }
+      }
+    }
+  } catch {
+    // Keep serving with in-memory budgets if storage is briefly unreachable on boot.
+  }
+
+  if (!flushTimer) {
+    flushTimer = setInterval(() => { void flushBudgetStore(); }, FLUSH_INTERVAL_MS);
+    flushTimer.unref?.();
+  }
+}
+
+export async function flushBudgetStore(now = Date.now()) {
+  if (!budgetStore) return;
+  if (flushInFlight) return flushInFlight;
+  rolloverEgress(now);
+
+  /** @type {Array<[string, number]>} */
+  const deltas = [];
+  const dayKey = `egress:day:${egressDay}`;
+  const monthKey = `egress:month:${egressMonth}`;
+  const dayDelta = pendingDailyBytes;
+  const monthDelta = pendingMonthlyBytes;
+  if (dayDelta > 0) deltas.push([dayKey, dayDelta]);
+  if (monthDelta > 0) deltas.push([monthKey, monthDelta]);
+
+  /** @type {Array<{ provider: string; key: string; delta: number; day: string }>} */
+  const providerDeltas = [];
+  for (const [provider, state] of providerUsage) {
+    if (state.pendingDelta > 0) {
+      const key = `provider:${provider}:${state.day}`;
+      deltas.push([key, state.pendingDelta]);
+      providerDeltas.push({ provider, key, delta: state.pendingDelta, day: state.day });
+    }
+  }
+  if (!deltas.length) return;
+
+  pendingDailyBytes = 0;
+  pendingMonthlyBytes = 0;
+  for (const entry of providerDeltas) {
+    const state = providerUsage.get(entry.provider);
+    if (state && state.day === entry.day) state.pendingDelta = Math.max(0, state.pendingDelta - entry.delta);
+  }
+
+  flushInFlight = (async () => {
+    try {
+      const updated = await budgetStore.addDeltas(deltas, now);
+      if (updated.has(dayKey)) dailyEgressBytes = Math.max(dailyEgressBytes, updated.get(dayKey) || 0);
+      if (updated.has(monthKey)) monthlyEgressBytes = Math.max(monthlyEgressBytes, updated.get(monthKey) || 0);
+      for (const entry of providerDeltas) {
+        const state = providerUsage.get(entry.provider);
+        if (state && state.day === entry.day && updated.has(entry.key)) {
+          state.total = Math.max(state.total, updated.get(entry.key) || 0);
+        }
+      }
+    } catch {
+      // Restore pending deltas so the next flush retries cleanly.
+      pendingDailyBytes += dayDelta;
+      pendingMonthlyBytes += monthDelta;
+      for (const entry of providerDeltas) {
+        const state = providerUsage.get(entry.provider);
+        if (state && state.day === entry.day) state.pendingDelta += entry.delta;
+      }
+    } finally {
+      flushInFlight = null;
+    }
+  })();
+  return flushInFlight;
+}
+
+export async function closeBudgetStore() {
+  if (flushTimer) {
+    clearInterval(flushTimer);
+    flushTimer = null;
+  }
+  await flushBudgetStore().catch(() => {});
+  const store = budgetStore;
+  budgetStore = null;
+  await store?.close().catch(() => {});
 }
 
 export function isFeatureDisabled(feature) {
@@ -92,6 +278,11 @@ export function recordEgressBytes(feature, bytes, now = Date.now()) {
   rolloverEgress(now);
   dailyEgressBytes += bytes;
   monthlyEgressBytes += bytes;
+  pendingDailyBytes += bytes;
+  pendingMonthlyBytes += bytes;
+  if (budgetStore && pendingDailyBytes >= FLUSH_BYTE_THRESHOLD) {
+    void flushBudgetStore(now);
+  }
   void feature;
 }
 
@@ -137,7 +328,7 @@ export function consumeProviderBudget(provider, clientIp, limits, now = Date.now
   const day = utcDayKey(now);
   let state = providerUsage.get(provider);
   if (!state || state.day !== day) {
-    state = { day, total: 0, perIp: new Map() };
+    state = { day, total: 0, pendingDelta: 0, perIp: new Map() };
     providerUsage.set(provider, state);
   }
   const ipKey = clientIp || 'unknown';
@@ -151,6 +342,7 @@ export function consumeProviderBudget(provider, clientIp, limits, now = Date.now
     return { allowed: false, scope: 'ip' };
   }
   state.total += 1;
+  state.pendingDelta += 1;
   if (limits.dailyPerIp) {
     if (!state.perIp.has(ipKey) && state.perIp.size >= MAX_IP_TRACKERS) {
       const oldest = state.perIp.keys().next().value;
@@ -177,6 +369,8 @@ export function resetBudgets() {
   egressMonth = utcMonthKey();
   dailyEgressBytes = 0;
   monthlyEgressBytes = 0;
+  pendingDailyBytes = 0;
+  pendingMonthlyBytes = 0;
   lastBudgetAlertAt = 0;
   providerUsage.clear();
 }

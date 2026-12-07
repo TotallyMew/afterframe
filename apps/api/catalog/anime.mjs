@@ -1,5 +1,5 @@
 import { cacheMetadata } from './metadata.mjs';
-import { assertPublicHost, fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
+import { fetchPublic, fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 
 const allowedMappingHosts = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
 
@@ -9,8 +9,7 @@ async function fetchMappingWithValidatedRedirects(startUrl, headers) {
     if (current.protocol !== 'https:' || current.username || current.password || !allowedMappingHosts.has(current.hostname.toLowerCase())) {
       throw new Error('Anime mapping redirect target is not allowed.');
     }
-    await assertPublicHost(current.hostname);
-    const response = await fetch(current, {
+    const response = await fetchPublic(current, {
       headers: hop === 0 ? headers : {},
       redirect: 'manual',
       signal: AbortSignal.timeout(12_000),

@@ -9,13 +9,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifyTurnstile } from '../accounts/turnstile.mjs';
 import { relayArchive } from '../archive-stream.mjs';
-import { canSpendEgress, consumeProviderBudget, createByteCapStream, recordEgressBytes, resetBudgets } from '../budget.mjs';
+import {
+  budgetSnapshot, canSpendEgress, closeBudgetStore, consumeProviderBudget,
+  createByteCapStream, flushBudgetStore, initBudgetStore, recordEgressBytes, resetBudgets,
+} from '../budget.mjs';
 import { weeklyAiringSchedule } from '../catalog/airing.mjs';
 import { emnexEpisode } from '../catalog/anime.mjs';
 import { ImdbDataset, createSnapshotStore } from '../catalog/imdb-dataset.mjs';
 import { loadSegments } from '../catalog/segments.mjs';
 import { comicsApi } from '../comics/comics.mjs';
-import { assertPublicHost, fetchPinnedHttps, resetCircuits } from '../http-client.mjs';
+import { assertPublicHost, fetchPinnedHttps, fetchWithRetry, resetCircuits } from '../http-client.mjs';
 import { applySecurityHeaders, isPrivateIp } from '../http-settings.mjs';
 import { checkGlobalCeiling, checkRateLimit, resetRateLimits } from '../rate-limit.mjs';
 import { createRealtimeHub } from '../realtime.mjs';
@@ -144,23 +147,25 @@ test('AF-02 & AF-05: provider daily quotas, day-boundary airing cache quantizati
   // Airing schedule quantizes 1-second shifts to same UTC day cache bucket
   let anilistCalls = 0;
   const baseFrom = Date.parse('2026-12-10T00:00:00Z') / 1000;
-  t.mock.method(globalThis, 'fetch', async () => {
+  const airingMock = t.mock.method(globalThis, 'fetch', async () => {
     anilistCalls++;
     return Response.json({ data: { Page: { pageInfo: { hasNextPage: false }, airingSchedules: [] } } });
   });
   await weeklyAiringSchedule(new URLSearchParams({ type: 'anime', from: String(baseFrom + 10), to: String(baseFrom + 7 * 86400 + 10) }), baseFrom * 1000);
   await weeklyAiringSchedule(new URLSearchParams({ type: 'anime', from: String(baseFrom + 11), to: String(baseFrom + 7 * 86400 + 11) }), baseFrom * 1000);
   assert.equal(anilistCalls, 1);
+  airingMock.mock.restore();
 
   // Segments quantizes duration to 15-second buckets
   let introDbCalls = 0;
-  t.mock.method(globalThis, 'fetch', async url => {
+  const segMock = t.mock.method(globalThis, 'fetch', async url => {
     if (String(url).includes('theintrodb.org')) introDbCalls++;
     return new Response('', { status: 404 });
   });
   await loadSegments(new URLSearchParams({ type: 'movie', id: '888999', duration: '1441000' }));
   await loadSegments(new URLSearchParams({ type: 'movie', id: '888999', duration: '1444000' }));
   assert.equal(introDbCalls, 1);
+  segMock.mock.restore();
 
   // Comics chapters rejects arbitrary non-allowlisted language codes
   const badLang = await comicsApi('/api/comics/00000000-0000-0000-0000-000000004001/chapters', new URLSearchParams({ lang: 'zz' }));
@@ -171,7 +176,7 @@ test('AF-02 & AF-05: provider daily quotas, day-boundary airing cache quantizati
   try {
     process.env.EMNEX_API_KEY = 'emnx_test_key';
     const seenUrls = [];
-    t.mock.method(globalThis, 'fetch', async url => {
+    const emnexMock = t.mock.method(globalThis, 'fetch', async url => {
       seenUrls.push(String(url));
       if (String(url).includes('/api/servers/')) {
         return Response.json({ servers: [{ provider: 'HD-1', type: 'sub' }] });
@@ -179,6 +184,7 @@ test('AF-02 & AF-05: provider daily quotas, day-boundary airing cache quantizati
       return Response.json({ provider: 'HD-1', type: 'sub', hls: 'https://api.emnexanime.site/hls?u=1', subtitles: [] });
     });
     await emnexEpisode(777123, 1, { type: 'sub', provider: 'random-cache-bust-999' });
+    emnexMock.mock.restore();
     const sourceUrl = seenUrls.find(u => u.includes('/api/sources/'));
     assert.ok(sourceUrl);
     assert.equal(sourceUrl.includes('random-cache-bust-999'), false);
@@ -531,4 +537,57 @@ test('Postgres S3 backup script signs SigV4 requests and verifies pg_restore man
 `);
   assert.equal(valid.ok, true);
   assert.equal(verifyRestoreManifest('; empty dump\n').ok, false);
+});
+
+test('Budget persistence survives simulated restarts and local-mode DNS fails closed on real fetch', async () => {
+  resetBudgets();
+  const persisted = new Map();
+  const fakeStore = {
+    async load(keys) {
+      const out = new Map();
+      for (const k of keys) if (persisted.has(k)) out.set(k, persisted.get(k));
+      return out;
+    },
+    async addDeltas(deltas) {
+      const out = new Map();
+      for (const [k, d] of deltas) {
+        const next = (persisted.get(k) || 0) + d;
+        persisted.set(k, next);
+        out.set(k, next);
+      }
+      return out;
+    },
+    async close() {},
+  };
+
+  try {
+    await initBudgetStore({ store: fakeStore });
+    recordEgressBytes('archive_proxy', 512 * 1024);
+    consumeProviderBudget('emnex', '198.51.100.1', { dailyGlobal: 100, dailyPerIp: 10 });
+    await flushBudgetStore();
+
+    // Simulate container restart by wiping in-memory counters and re-hydrating from persistent store
+    resetBudgets();
+    assert.equal(budgetSnapshot().dailyEgressBytes, 0);
+    await initBudgetStore({ store: fakeStore });
+    const hydrated = budgetSnapshot();
+    assert.equal(hydrated.dailyEgressBytes, 512 * 1024);
+    assert.equal(hydrated.monthlyEgressBytes, 512 * 1024);
+    assert.equal(hydrated.providers.emnex.total, 1);
+
+    // Local mode (unmocked native fetch, no AFTERFRAME_ORIGIN) must fail closed on DNS failure
+    await assert.rejects(
+      () => assertPublicHost('dns-error-local.invalid', { lookupFn: async () => { throw new Error('ENOTFOUND'); } }),
+      err => err.statusCode === 400,
+    );
+
+    // pinPublic rejects non-HTTPS URLs before sending any network traffic
+    await assert.rejects(
+      () => fetchWithRetry('http://127.0.0.1/secret', {}, { retries: 0, pinPublic: true }),
+      err => err.statusCode === 400,
+    );
+  } finally {
+    await closeBudgetStore();
+    resetBudgets();
+  }
 });

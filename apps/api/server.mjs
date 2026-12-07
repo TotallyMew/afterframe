@@ -11,7 +11,7 @@ import { weeklyAiringSchedule } from './catalog/airing.mjs';
 import { monitorReleases } from './catalog/releases.mjs';
 import { animeFillerGuide } from './catalog/filler.mjs';
 import { resolveMalImportEntries, validMalEntry } from './catalog/mal-import.mjs';
-import { catalogAnimeRating, malRating } from './catalog/mal.mjs';
+import { catalogAnimeRatingDetails, malRating } from './catalog/mal.mjs';
 import { comicCoverResponse, comicPageResponse, comicsApi, latestComicChapter } from './comics/comics.mjs';
 import { animeStreamSource, emnexEpisode, emnexServers, enrichAnimeDetails, hasEmnexKey } from './catalog/anime.mjs';
 import { cacheMetadata, cachedFacts, closeMetadataPool, imdbRating, refreshMetadataPeriodically, setOmdbKey, validateOmdbKey } from './catalog/metadata.mjs';
@@ -23,7 +23,7 @@ import { relayArchive } from './archive-stream.mjs';
 import { checkGlobalCeiling, checkRateLimit } from './rate-limit.mjs';
 import { serveFile } from './static.mjs';
 import { applySecurityHeaders, compressBuffer, isPrivateIp, negotiateEncoding, publicOrigin } from './http-settings.mjs';
-import { canSpendEgress, consumeProviderBudget, createByteCapStream, isFeatureDisabled } from './budget.mjs';
+import { canSpendEgress, closeBudgetStore, consumeProviderBudget, createByteCapStream, initBudgetStore, isFeatureDisabled } from './budget.mjs';
 import { logSecurityEvent } from './security-log.mjs';
 
 const port = Number(process.env.PORT || 4173);
@@ -231,7 +231,8 @@ async function handleMalGetRoutes(request, response, pathname, searchParams, sen
   if (catalogMal) {
     const season = searchParams.get('season') || '1';
     if (!/^\d{1,4}$/.test(season)) return send(400, { error: 'Invalid season.' });
-    return send(200, { rating: await catalogAnimeRating(catalogMal[1], catalogMal[2], season, searchParams.get('status') === '1') }, publicCatalogCache);
+    const { rating, malId } = await catalogAnimeRatingDetails(catalogMal[1], catalogMal[2], season, searchParams.get('status') === '1');
+    return send(200, { rating, ...(malId ? { malId } : {}) }, publicCatalogCache);
   }
   return UNHANDLED;
 }
@@ -918,6 +919,7 @@ export async function startApiServer() {
     throw new Error('AFTERFRAME_ORIGIN must be set in production.');
   }
   await loadInitialCredentials();
+  await initBudgetStore();
   imdbDataset.start();
   const server = createApiServer();
   const stopRefresh = refreshMetadataPeriodically(async key => {
@@ -943,7 +945,7 @@ export async function startApiServer() {
     stopRefresh();
     stopReleases();
     server.close(async () => {
-      await Promise.allSettled([closeAccountStorage(), closeMetadataPool(), imdbDataset.close()]);
+      await Promise.allSettled([closeBudgetStore(), closeAccountStorage(), closeMetadataPool(), imdbDataset.close()]);
       process.exit(0);
     });
     setTimeout(() => process.exit(1), 10000).unref();
