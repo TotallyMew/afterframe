@@ -21,7 +21,7 @@ export function EmbedNoticeBar({
   onToggleProviderControls: () => void;
   onReload: () => void;
 }>) {
-  const isExternalControls = provider === 'aniflow' || (provider === 'cinesrc' && providerControls);
+  const isExternalControls = (provider === 'aniflow' || provider === 'binge') || (provider === 'cinesrc' && providerControls);
   const modeLabel = isExternalControls ? 'External controls' : (streamMeta || 'Afterframe controls');
   const detail = (embedStatus.canRetry ? embedStatus.message : '')
     || fallbackNotice

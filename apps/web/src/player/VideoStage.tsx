@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { EpisodePosition, Title } from '../catalog';
 import type { LibraryControls } from '../library';
 import { useMediaQuery } from '../UiControls';
+import { BingeEmbed } from './BingeEmbed';
 import { AniflowEmbed } from './AniflowEmbed';
 import { buildCineSrcEmbedUrl, useCineSrcController } from './cineSrcProtocol';
 import { EmbedNoticeBar } from './EmbedNoticeBar';
@@ -26,7 +27,7 @@ import {
 import { readCaptionStyle, readCaptionTiming, writeCaptionStyle, writeCaptionTiming, type CaptionStyle } from './SubtitleMenu';
 import { SubtitleOverlay } from './SubtitleOverlay';
 import {
-  aniflowOrigin, cineSrcOrigin, cineSrcServers, segmentNames,
+  aniflowOrigin, bingeOrigin, cineSrcOrigin, cineSrcServers, segmentNames,
   type ActiveMedia, type AnimeProvider, type CineRestoreState, type VideoWithAudioTracks,
 } from './types';
 import { usePlaybackTracking } from './usePlaybackTracking';
@@ -146,11 +147,11 @@ interface VideoStageProps {
 
 function deriveStageMode(media: ActiveMedia, initialProvider: AnimeProvider | null, provider: AnimeProvider, providerControls: boolean) {
   const animeEligible = Boolean(media.embed && isAnimeTitle(media.item));
-  const initialSelectedProvider: AnimeProvider = initialProvider === 'aniflow' ? 'aniflow' : animeEligible ? (initialProvider ?? 'emnex') : 'cinesrc';
+  const initialSelectedProvider: AnimeProvider = (initialProvider === 'aniflow' || initialProvider === 'binge') ? initialProvider : animeEligible ? (initialProvider ?? 'emnex') : 'cinesrc';
   const isEmnex = Boolean(media.embed && provider === 'emnex');
   const isCineSrc = Boolean(media.embed && provider === 'cinesrc');
   const isNativeVideo = !media.embed || isEmnex;
-  const externalControls = provider === 'aniflow' || (isCineSrc && providerControls);
+  const externalControls = provider === 'binge' || provider === 'aniflow' || (isCineSrc && providerControls);
   const showOverlay = isNativeVideo || (isCineSrc && !providerControls);
   return { animeEligible, initialSelectedProvider, isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay };
 }
@@ -441,6 +442,14 @@ export function VideoStage({
     }
     const targetWindow = frameRef.current?.contentWindow;
     if (!targetWindow) return;
+    if (providerRef.current === 'binge') {
+      const mapped = command === 'setVolume' ? 'volume' : command === 'setMuted' ? (args[0] ? 'mute' : 'unmute') : command;
+      if (['play', 'pause', 'seek', 'volume', 'mute', 'unmute'].includes(mapped)) {
+        if (mapped === 'seek') trackingRef.current.sample = null;
+        targetWindow.postMessage({ source: 'bingeapi_player_command', command: mapped, value: args[0] }, bingeOrigin);
+      }
+      return;
+    }
     if (providerRef.current === 'aniflow') {
       const key = { seek: 'time', setVolume: 'volume', setMuted: 'muted', setPlaybackRate: 'rate' }[command];
       if (command === 'seek') trackingRef.current.sample = null;
@@ -1322,9 +1331,10 @@ export function VideoStage({
     selectProvider(next);
   };
 
+  const ExternalEmbed = provider === 'binge' ? BingeEmbed : AniflowEmbed;
   const handleReloadPlayer = () => {
     cineSrcServers.delete(media.item.key);
-    restoreStateRef.current = provider === 'aniflow' ? { time: positionRef.current.currentTime } : null;
+    restoreStateRef.current = (provider === 'aniflow' || provider === 'binge') ? { time: positionRef.current.currentTime } : null;
     resetEmnexForReload();
     if (isEmnex && positionRef.current.duration > 0 && positionRef.current.currentTime > 2) {
       emnexResumeTimeRef.current = positionRef.current.currentTime;
@@ -1693,8 +1703,8 @@ export function VideoStage({
         onError={() => selectProvider('aniflow')}
       />}
 
-      {provider === 'aniflow' && media.embed && <AniflowEmbed
-        key={`aniflow:${reloadNonce}`}
+      {(provider === 'aniflow' || provider === 'binge') && media.embed && <ExternalEmbed
+        key={`${provider}:${reloadNonce}`}
         frameRef={frameRef}
         type={media.item.type}
         id={media.item.id}
@@ -1711,6 +1721,7 @@ export function VideoStage({
         skipOutro={pref('credits')}
         title={titleText}
         onStatus={status => {
+          if (status.canRetry && providerRef.current === 'aniflow' && (media.item.type === 'movie' || (epSeason ?? 1) > 0)) { selectProvider('binge'); return; }
           setEmbedStatus(status);
           setPictureVisible(!status.message);
         }}

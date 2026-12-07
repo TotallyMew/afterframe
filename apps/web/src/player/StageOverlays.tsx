@@ -320,7 +320,7 @@ function computeStageVisibility(opts: {
   const showCineLoading = hasMsg && !opts.embedStatus.canRetry && (cineActive || ((opts.isEmnex || isAniflow) && !opts.pictureVisible));
   const showCineRecovery = hasMsg && opts.embedStatus.canRetry && !opts.pictureVisible && (cineActive || opts.isEmnex || isAniflow);
   const showPictureLayer = opts.isNativeVideo || (opts.isCineSrc && opts.pictureVisible);
-  const showEmbedNotice = opts.mediaEmbed && (isAniflow || opts.embedStatus.canRetry || opts.providerControls || Boolean(opts.emnexStream?.fallbackFrom));
+  const showEmbedNotice = opts.mediaEmbed && (opts.provider === 'binge' || isAniflow || opts.embedStatus.canRetry || opts.providerControls || Boolean(opts.emnexStream?.fallbackFrom));
   const emnexStreamMeta = opts.isEmnex && opts.emnexStream
     ? `${opts.emnexStream.provider} · ${opts.emnexStream.type.toUpperCase()}`
     : undefined;

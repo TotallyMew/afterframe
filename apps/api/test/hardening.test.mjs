@@ -514,7 +514,16 @@ test('security hardening: redirect:error default, private IP/SSRF guards, byte l
   assert.equal(headers.get('x-frame-options'), 'DENY');
   assert.match(headers.get('content-security-policy'), /object-src 'none'/);
   const frameSources = headers.get('content-security-policy').split(';').find(directive => directive.trim().startsWith('frame-src ')).trim().split(/\s+/).slice(1);
-  assert.deepEqual(frameSources, ['https://cinesrc.st', 'https://api.aniflow.cc', 'https://www.youtube-nocookie.com']);
+  assert.deepEqual(frameSources, ['https://bingeapi.st', 'https://cinesrc.st', 'https://api.aniflow.cc', 'https://www.youtube-nocookie.com']);
+  const previousBingeSwitch = process.env.AFTERFRAME_DISABLE_BINGE;
+  try {
+    process.env.AFTERFRAME_DISABLE_BINGE = '1';
+    applySecurityHeaders({ setHeader: (k, v) => headers.set(k.toLowerCase(), v) });
+    assert.ok(!headers.get('content-security-policy').includes('bingeapi.st'));
+  } finally {
+    if (previousBingeSwitch === undefined) delete process.env.AFTERFRAME_DISABLE_BINGE;
+    else process.env.AFTERFRAME_DISABLE_BINGE = previousBingeSwitch;
+  }
   assert.ok(headers.get('permissions-policy'));
 });
 

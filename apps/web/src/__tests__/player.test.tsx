@@ -101,7 +101,7 @@ describe('PlayerPage regressions', () => {
     window.location.hash = '';
   });
 
-  it('falls back after a CineSrc timeout, tracks AniFlow progress, and stops automatic switching on failure', async () => {
+  it('falls back through AniFlow to BingeAPI and stops automatic switching on final failure', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
       String(input).startsWith('/api/movie/550')
         ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
@@ -129,9 +129,10 @@ describe('PlayerPage regressions', () => {
     message('seeked', 8339);
     message('ended', 8340);
     expect(controls.toggleWatched).not.toHaveBeenCalled();
-    message('error', 8340);
-    act(() => vi.advanceTimersByTime(60_000));
-    expect(container.querySelector('iframe')).toBe(frame);
+    await act(async () => { message('error', 8340); });
+    await act(async () => vi.advanceTimersByTime(60_000));
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(screen.getByText(/BingeAPI is disabled/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /Reload/ }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole('button', { name: /Switch to CineSrc|Try fallback source/ }).length).toBeGreaterThan(0);
   });

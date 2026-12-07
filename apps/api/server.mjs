@@ -690,7 +690,7 @@ export async function handleApi(request, response, url) {
   const { pathname, searchParams } = url;
   if (pathname === '/api/health' && request.method === 'GET') return handleHealthRoute(request, response, send);
   if (enforceApiRateLimit(request, response, pathname)) return;
-  if (pathname === '/api/status' && request.method === 'GET') return send(200, connectionStatus());
+  if (pathname === '/api/status' && request.method === 'GET') return send(200, { ...connectionStatus(), providers: { binge: !isFeatureDisabled('binge') } });
   if (request.method === 'GET') {
     const partyEvents = /^\/api\/party\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
     if (partyEvents) {

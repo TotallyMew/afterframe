@@ -1,0 +1,60 @@
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { request } from '../catalog';
+import type { AniflowEmbed } from './AniflowEmbed';
+import { bingeOrigin } from './types';
+
+export function buildBingeEmbedUrl(type: 'movie' | 'tv', id: number, season = 1, episode = 1) {
+  if (!Number.isSafeInteger(id) || id < 1 || (type === 'tv' && (!Number.isSafeInteger(season) || season < 1 || !Number.isSafeInteger(episode) || episode < 1))) return null;
+  const url = new URL(type === 'movie' ? `/embed/movie/${id}` : `/embed/tv/${id}/${season}/${episode}`, bingeOrigin);
+  for (const [key, value] of Object.entries({ theme: 'dark', color: 'a74736', resume: '0', autonext: '0', next: '0', episodes: '0' })) url.searchParams.set(key, value);
+  return url.href;
+}
+
+export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
+  const initial = useRef(props).current;
+  const callbacks = useRef(props);
+  callbacks.current = props;
+  const src = buildBingeEmbedUrl(initial.type, initial.id, initial.season, initial.episode);
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void request<{ providers?: { binge?: boolean } }>('/api/status', { signal: controller.signal }).then(config => {
+      if (controller.signal.aborted) return;
+      if (config.providers?.binge === true) setEnabled(true);
+      else callbacks.current.onStatus({ message: 'BingeAPI is disabled on this server. Try another source.', canRetry: true });
+    }).catch(() => {
+      if (!controller.signal.aborted) callbacks.current.onStatus({ message: 'Could not verify whether BingeAPI is enabled. Try another source.', canRetry: true });
+    });
+    return () => controller.abort();
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    if (!src) { callbacks.current.onStatus({ message: 'BingeAPI does not support this episode. Try another source.', canRetry: true }); return; }
+    callbacks.current.onStatus({ message: 'Connecting to BingeAPI…', canRetry: false });
+    let duration = 0, time = 0, paused = true, restored = false;
+    const timer = window.setTimeout(() => callbacks.current.onStatus({ message: 'BingeAPI is taking longer than expected. Press play in its player or try another source.', canRetry: true }), 45_000);
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== bingeOrigin || !initial.frameRef.current || event.source !== initial.frameRef.current.contentWindow) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object' || Array.isArray(data) || data.source !== 'bingeapi_player' || typeof data.event !== 'string') return;
+      const name = data.event;
+      if (['duration', 'time', 'seek'].includes(name) && (typeof data.info !== 'number' || !Number.isFinite(data.info) || data.info < 0)) return;
+      if (name === 'error') { callbacks.current.onStatus({ message: 'BingeAPI reported a source error. It may try another server; you can also reload or switch source.', canRetry: true }); return; }
+      if (!['play', 'pause', 'time', 'duration', 'seek', 'ended', 'serverchange', 'buffering'].includes(name)) return;
+      if (name === 'duration' && typeof data.info === 'number' && Number.isFinite(data.info) && data.info > 0) duration = data.info;
+      if ((name === 'time' || name === 'seek') && typeof data.info === 'number' && Number.isFinite(data.info) && data.info >= 0) time = data.info;
+      if (name === 'play') paused = false;
+      if (name === 'pause' || name === 'ended') paused = true;
+      if (name === 'play' || name === 'time') { clearTimeout(timer); callbacks.current.onStatus({ message: '', canRetry: false }); }
+      if (!restored && duration > 0) {
+        restored = true;
+        if (initial.startAt > 0 && initial.startAt < duration) initial.frameRef.current.contentWindow?.postMessage({ source: 'bingeapi_player_command', command: 'seek', value: initial.startAt }, bingeOrigin);
+      }
+      // Do not count provider buffering or server changes as watched coverage.
+      if (['play', 'pause', 'time', 'seek', 'ended'].includes(name)) callbacks.current.onPlayback(duration > 0 && time <= duration + 0.5 ? { currentTime: Math.min(time, duration), duration, paused } : null, name === 'seek' ? 'seeked' : name);
+    };
+    window.addEventListener('message', onMessage);
+    return () => { clearTimeout(timer); window.removeEventListener('message', onMessage); };
+  }, [initial, src, enabled]);
+  return src && enabled ? <iframe ref={props.frameRef} src={src} title={`${props.title} video player`} allow="autoplay; fullscreen; picture-in-picture; encrypted-media" sandbox="allow-scripts allow-same-origin allow-presentation" allowFullScreen referrerPolicy="no-referrer" onError={() => callbacks.current.onStatus({ message: 'BingeAPI could not be reached. Reload or switch source.', canRetry: true })} /> : null;
+}

@@ -11,11 +11,12 @@ if (publicOrigin && (publicOrigin.protocol !== 'https:' || publicOrigin.href !==
 }
 
 function buildContentPolicy() {
+  const bingeFrame = ['1', 'true', 'on'].includes(process.env.AFTERFRAME_DISABLE_BINGE?.trim().toLowerCase()) ? '' : ' https://bingeapi.st';
   const turnstile = Boolean(process.env.TURNSTILE_SITE_KEY?.trim());
   const scriptSrc = turnstile ? "script-src 'self' https://challenges.cloudflare.com" : "script-src 'self'";
   const frameSrc = turnstile
-    ? 'frame-src https://cinesrc.st https://api.aniflow.cc https://www.youtube-nocookie.com https://challenges.cloudflare.com'
-    : 'frame-src https://cinesrc.st https://api.aniflow.cc https://www.youtube-nocookie.com';
+    ? `frame-src${bingeFrame} https://cinesrc.st https://api.aniflow.cc https://www.youtube-nocookie.com https://challenges.cloudflare.com`
+    : `frame-src${bingeFrame} https://cinesrc.st https://api.aniflow.cc https://www.youtube-nocookie.com`;
   const directives = [
     "default-src 'self'",
     scriptSrc,

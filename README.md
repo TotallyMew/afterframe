@@ -122,6 +122,8 @@ If your variables already live in `afterframe/.env`, include `POSTGRES_PASSWORD`
 
 ## Configuration
 
+BingeAPI is the final playback fallback after CineSrc and AniFlow, using its own controls and direct third-party video delivery. Playback position is carried across provider switches. Set `AFTERFRAME_DISABLE_BINGE=1` on both web and API services to disable it and remove its frame origin from CSP. No API key, Afterframe session token, or video proxy is used. TV specials (season 0) are unsupported by BingeAPI. See its [embed documentation](https://bingeapi.com/docs/).
+
 For a local Node install, the API start script loads `afterframe/.env` and `apps/api/.env` if present. Compose reads the root `.env` unless you pass `--env-file`. Hosted services should use platform environment variables.
 
 | Variable | Purpose |

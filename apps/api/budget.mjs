@@ -19,6 +19,7 @@ function isKillSwitchEnabled(envName) {
 }
 
 const KILL_SWITCHES = {
+  binge: 'AFTERFRAME_DISABLE_BINGE',
   archive_proxy: 'AFTERFRAME_DISABLE_ARCHIVE_PROXY',
   comic_proxy: 'AFTERFRAME_DISABLE_COMIC_PROXY',
   emnex: 'AFTERFRAME_DISABLE_EMNEX',

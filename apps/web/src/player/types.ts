@@ -2,12 +2,14 @@ import type { ArchiveMedia, ArchiveTitle } from '@afterframe/shared/catalog';
 import type { EpisodePosition, MediaType, Title } from '../catalog';
 
 export const cineSrcOrigin = 'https://cinesrc.st';
+export const bingeOrigin = 'https://bingeapi.st';
 export const aniflowOrigin = 'https://api.aniflow.cc';
 
 export const animePlayers = {
+  binge: { label: 'BingeAPI', origin: bingeOrigin, next: 'cinesrc' as const },
   emnex: { label: 'EmnexAnime', origin: 'https://api.emnexanime.site', next: 'cinesrc' as const },
   cinesrc: { label: 'CineSrc', origin: cineSrcOrigin, next: 'aniflow' as const },
-  aniflow: { label: 'AniFlow', origin: aniflowOrigin, next: 'cinesrc' as const },
+  aniflow: { label: 'AniFlow', origin: aniflowOrigin, next: 'binge' as const },
 };
 
 export type AnimeProvider = keyof typeof animePlayers;
