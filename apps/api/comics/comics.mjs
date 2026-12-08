@@ -322,6 +322,15 @@ async function chapterCollection(item, language) {
     nativeChapters(item.id, language),
     ...sources.map(source => source.chapters(item)),
   ]);
+  for (const [index, result] of [native, ...extra].entries()) {
+    if (result.status !== 'rejected') continue;
+    const error = result.reason;
+    console.warn(JSON.stringify({
+      event: 'comic_source_error', source: index === 0 ? 'mangadex' : sources[index - 1].prefix.replace(/-$/, ''),
+      code: error?.code || error?.cause?.code, upstreamStatus: error?.upstreamStatus,
+      message: error instanceof Error ? error.message.slice(0, 200) : 'Chapter source failed.',
+    }));
+  }
   return {
     groups: combineChapters(
       native.status === 'fulfilled' ? native.value : [],

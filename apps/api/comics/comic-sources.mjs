@@ -48,7 +48,7 @@ async function sourceResponse(url, provider, accept) {
   }, { timeoutMs: 7000, retries: 1, hostKey: provider, circuitThreshold: 4, circuitCooldownMs: 60_000, pinPublic: true });
   if (!response.ok || !response.headers.get('content-type')?.startsWith(accept)) {
     await response.body?.cancel();
-    throw new Error(`${provider} is temporarily unavailable.`);
+    throw Object.assign(new Error(`${provider} is temporarily unavailable.`), { upstreamStatus: response.status });
   }
   return response;
 }
