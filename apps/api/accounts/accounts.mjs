@@ -476,7 +476,7 @@ export async function comicReleaseTargets() {
     const status = watchStatus(item);
     if (typeof item?.id !== 'string' || !item.id || status === 'dropped') continue;
     const reading = row.reading_value ? JSON.parse(row.reading_value) : null;
-    const language = reading?.language || 'en';
+    const language = 'en';
     const list = perAccount.get(row.account_id) || [];
     list.push({ item, status, language, recency: Number(reading?.updated ?? item.updated ?? item.added ?? 0) });
     perAccount.set(row.account_id, list);

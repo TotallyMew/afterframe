@@ -157,6 +157,7 @@ test('comics chapter counts endpoint extracts aggregate chapter counts and ignor
   t.mock.method(globalThis, 'fetch', async url => {
     calls++;
     assert.equal(url.origin, 'https://api.mangadex.org');
+    assert.deepEqual(url.searchParams.getAll('translatedLanguage[]'), ['en']);
     if (url.pathname === `/manga/${ongoingId}/aggregate`) {
       return Response.json({
         result: 'ok',
@@ -184,6 +185,72 @@ test('comics chapter counts endpoint extracts aggregate chapter counts and ignor
   assert.equal(cached.status, 200);
   assert.deepEqual(cached.body, { counts: { [ongoingId]: '145' } });
   assert.equal(calls, 2);
+});
+
+test('chapter routes reject non-English requests and retired Spanish provider IDs before fetching', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected request'); });
+  const id = '00000000-0000-0000-0000-000000008001';
+  for (const language of ['es', 'es-la', 'ja', 'fr', 'zz']) {
+    for (const suffix of ['', '/00000000-0000-0000-0000-000000008002']) {
+      const response = await comicsApi(`/api/comics/${id}/chapters${suffix}`, new URLSearchParams({ lang: language }));
+      assert.equal(response.status, 400);
+      assert.equal(response.body.error, 'Only English chapters are supported.');
+    }
+  }
+  assert.equal((await comicsApi(`/api/comics/${id}/chapters/lector-1`, new URLSearchParams())).status, 404);
+  assert.equal(await comicPageResponse(`/comic-page/${id}/lector-1/1`, new AbortController().signal), null);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('details, chapter feeds and direct reader access expose English chapters only', async t => {
+  const id = '00000000-0000-0000-0000-000000008010';
+  const english = '00000000-0000-0000-0000-000000008011';
+  const spanish = '00000000-0000-0000-0000-000000008012';
+  const release = (chapterId, language) => ({
+    id: chapterId, attributes: { chapter: '1', translatedLanguage: language, pages: 1 },
+    relationships: [{ type: 'manga', id }],
+  });
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.pathname === `/manga/${id}`) return Response.json({ result: 'ok', data: {
+      id, attributes: { title: { en: 'English fixture' }, originalLanguage: 'en', contentRating: 'safe', availableTranslatedLanguages: ['es', 'en', 'fr'] }, relationships: [],
+    } });
+    if (url.pathname === `/manga/${id}/feed`) {
+      assert.deepEqual(url.searchParams.getAll('translatedLanguage[]'), ['en']);
+      return Response.json({ result: 'ok', total: 2, data: [release(english, 'en'), release(spanish, 'es')] });
+    }
+    assert.equal(url.pathname, `/chapter/${spanish}`);
+    return Response.json({ result: 'ok', data: release(spanish, 'es') });
+  });
+  const details = await comicsApi(`/api/comics/${id}`, new URLSearchParams());
+  assert.deepEqual(details.body.languages, ['en']);
+  assert.equal(details.body.defaultLanguage, 'en');
+  for (const params of [{ all: '1' }, { scope: 'native' }]) {
+    const response = await comicsApi(`/api/comics/${id}/chapters`, new URLSearchParams(params));
+    assert.equal(response.status, 200);
+    assert.equal(response.body.language, 'en');
+    assert.deepEqual(response.body.results.map(chapter => chapter.id), [english]);
+  }
+  assert.equal((await comicsApi(`/api/comics/${id}/chapters/${spanish}`, new URLSearchParams())).status, 404);
+  await assert.rejects(comicPageResponse(`/comic-page/${id}/${spanish}/1`, new AbortController().signal), { status: 404 });
+});
+
+test('missing English chapters never trigger a different-language fallback', async t => {
+  const id = '00000000-0000-0000-0000-000000008020';
+  let feeds = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.pathname === `/manga/${id}`) return Response.json({ result: 'ok', data: {
+      id, attributes: { title: { en: 'Spanish-only fixture' }, originalLanguage: 'en', contentRating: 'safe', availableTranslatedLanguages: ['es'] }, relationships: [],
+    } });
+    assert.equal(url.pathname, `/manga/${id}/feed`);
+    assert.deepEqual(url.searchParams.getAll('translatedLanguage[]'), ['en']);
+    feeds++;
+    return Response.json({ result: 'ok', data: [], total: 0 });
+  });
+  const response = await comicsApi(`/api/comics/${id}/chapters`, new URLSearchParams());
+  assert.equal(response.status, 200);
+  assert.equal(response.body.language, 'en');
+  assert.deepEqual(response.body.results, []);
+  assert.equal(feeds, 1);
 });
 
 test('comicPageResponse enforces contentRating for native MangaDex chapters and normalizes fractional chapter numbers', async t => {

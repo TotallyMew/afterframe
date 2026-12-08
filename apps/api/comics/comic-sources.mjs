@@ -1,4 +1,4 @@
-import { fetchWithRetry, readTextWithLimit } from '../http-client.mjs';
+import { fetchWithRetry, readJsonWithLimit, readTextWithLimit } from '../http-client.mjs';
 
 const entities = { amp: '&', apos: "'", quot: '"', lt: '<', gt: '>', nbsp: ' ' };
 
@@ -37,18 +37,31 @@ export function seriesQueries(item, preferred = []) {
   }).slice(0, 4);
 }
 
-export async function sourceHtml(url, provider) {
+async function sourceResponse(url, provider, accept) {
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
     throw new Error(`${provider} returned an invalid URL.`);
   }
   const response = await fetchWithRetry(parsed, {
-    headers: { Accept: 'text/html', 'User-Agent': 'Afterframe/1.0' },
+    headers: { Accept: accept, 'User-Agent': 'Afterframe/1.0' },
     redirect: 'error',
   }, { timeoutMs: 7000, retries: 1, hostKey: provider, circuitThreshold: 4, circuitCooldownMs: 60_000, pinPublic: true });
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('text/html')) {
+  if (!response.ok || !response.headers.get('content-type')?.startsWith(accept)) {
     await response.body?.cancel();
     throw new Error(`${provider} is temporarily unavailable.`);
   }
-  return readTextWithLimit(response, 3 * 1024 * 1024);
+  return response;
+}
+
+export async function sourceHtml(url, provider) {
+  return readTextWithLimit(await sourceResponse(url, provider, 'text/html'), 3 * 1024 * 1024);
+}
+
+export async function sourceJson(url, provider) {
+  return readJsonWithLimit(await sourceResponse(url, provider, 'application/json'), 4 * 1024 * 1024);
+}
+
+export function htmlAttribute(tag, name) {
+  const match = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
+  return decodeHtml(match?.[1] ?? match?.[2] ?? '');
 }

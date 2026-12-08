@@ -103,11 +103,12 @@ test('notification lifecycle: skip watched/read, read/dismiss/clear-read endpoin
     updated: Date.now(),
   })).code, 200);
 
-  // Target selection includes our watching show and reads comic language via LEFT JOIN.
+  // Legacy non-English reading history still follows English chapter releases.
   const tvTargets = await releaseTargets();
   assert.ok(tvTargets.get(9001)?.some(f => f.accountId === accountId));
   const mangaTargets = await comicReleaseTargets();
-  assert.ok(mangaTargets.get(`${comicId}:es`)?.followers.some(f => f.accountId === accountId));
+  assert.ok(mangaTargets.get(`${comicId}:en`)?.followers.some(f => f.accountId === accountId));
+  assert.equal(mangaTargets.has(`${comicId}:es`), false);
 
   // S2E1 is already watched -> skipped; S2E2 is unwatched -> stored with kind:'tv', season, episode.
   const followers = [{ accountId, title: show.title, watchKey: show.key }];
@@ -126,7 +127,7 @@ test('notification lifecycle: skip watched/read, read/dismiss/clear-read endpoin
 
   // Chapter 130 is already read -> skipped; Chapter 131 -> stored.
   const comicFollowers = [{ accountId, title: comic.title, watchKey: comic.key }];
-  await storeComicReleaseEvents(comicId, 'es', comicFollowers, () => ({
+  await storeComicReleaseEvents(comicId, 'en', comicFollowers, () => ({
     snapshot: { id: nextChapterId, label: 'Chapter 131', number: 131, at: '2026-11-10T00:00:00Z' },
     events: [
       { key: 'comic-already-read', message: 'Chapter 130 is now available.', chapterId: readChapterId, chapterNumber: 130 },

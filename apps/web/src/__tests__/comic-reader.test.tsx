@@ -130,13 +130,13 @@ describe('ComicReader', () => {
     expect((scrubber as HTMLInputElement).value).toBe('3');
   });
 
-  it('lets users search all comic chapters directly without a range dropdown', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+  it('searches English chapters without language controls even with a legacy language URL and history', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/comics/one-piece') {
         return new Response(JSON.stringify({
           id: 'one-piece', key: 'comic-one-piece', type: 'comic', title: 'One Piece', format: 'manga',
-          languages: ['en'], defaultLanguage: 'en',
+          languages: ['es', 'en'], defaultLanguage: 'es',
         }), { status: 200 });
       }
       if (url.startsWith('/api/comics/one-piece/chapters')) {
@@ -154,13 +154,34 @@ describe('ComicReader', () => {
       return new Response(JSON.stringify({ results: [] }), { status: 200 });
     });
 
-    render(<ComicDetailsPage id="one-piece" query="" controls={stubControls} />);
+    const controls = {
+      ...stubControls,
+      library: { ...stubControls.library, reading: { 'comic-one-piece': {
+        item: { id: 'one-piece', key: 'comic-one-piece', type: 'comic' as const, title: 'One Piece' },
+        chapter: 'lector-1', label: 'Chapter 1', language: 'es', page: 1, listPage: 1, updated: Date.now(),
+      } } },
+    };
+    render(<ComicDetailsPage id="one-piece" query="lang=es" controls={controls} />);
     await waitFor(() => expect(screen.getByText(/Romance Dawn/)).toBeTruthy());
     expect(screen.queryByRole('combobox', { name: 'Chapter range' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Language' })).toBeNull();
+    const chapterRequests = fetch.mock.calls.map(([url]) => String(url)).filter(url => url.includes('/chapters?'));
+    expect(chapterRequests.length).toBeGreaterThan(0);
+    expect(chapterRequests.every(url => new URL(url, 'https://afterframe.test').searchParams.get('lang') === 'en')).toBe(true);
+    expect(screen.queryByRole('link', { name: /Resume/ })).toBeNull();
 
     const searchInput = screen.getByRole('searchbox', { name: 'Search chapters' });
     fireEvent.change(searchInput, { target: { value: '105' } });
     expect(screen.getByText(/Log Pose/)).toBeTruthy();
     expect(screen.queryByText(/Romance Dawn/)).toBeNull();
+  });
+
+  it('rejects a non-English chapter response before rendering pages', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(String(input).endsWith('/chapters/ch-es') ? {
+      chapter: { id: 'ch-es', label: 'Chapter 1', language: 'es' }, pages: ['/spanish-page'],
+    } : { id: 'es-fixture', type: 'comic', title: 'Fixture' }));
+    render(<ComicReader id="es-fixture" chapterId="ch-es" query="" controls={stubControls} />);
+    await screen.findByText('Only English chapters are supported.');
+    expect(screen.queryByAltText('Manga page 1')).toBeNull();
   });
 });

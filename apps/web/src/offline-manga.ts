@@ -202,6 +202,7 @@ export async function cacheChapterOffline(options: {
   paceMs?: number;
 }): Promise<OfflineChapterMeta> {
   const { comicId, comicTitle, chapterId, chapterLabel, language, pages, signal, paceMs = 0 } = options;
+  if (language !== 'en') throw new Error('Only English chapters are supported.');
   if (!pages.length) throw new Error('There are no pages to download.');
   await prepareOfflineApp();
   const storedPages: { url: string; blob: Blob }[] = [];
@@ -228,7 +229,7 @@ export async function cacheChapterOffline(options: {
     pages: storedPages,
     totalBytes,
     cachedAt: Date.now(),
-    chapters: options.chapters?.map(({ id, label, language, number }) => ({ id, label, language, number })),
+    chapters: options.chapters?.filter(chapter => chapter.language === 'en').map(({ id, label, language, number }) => ({ id, label, language, number })),
     chapterNumber: options.chapters?.find(entry => entry.id === chapterId)?.number,
   };
   if (signal?.aborted) throw new Error('Caching aborted.');
@@ -242,7 +243,7 @@ export async function getOfflineChapter(comicId: string, chapterId: string): Pro
   revoke: () => void;
 } | null> {
   const record = await getRecord(chapterCacheKey(comicId, chapterId));
-  if (!record || !record.pages.length) return null;
+  if (!record || record.language !== 'en' || !record.pages.length) return null;
   const objectUrls = record.pages.map(entry =>
     typeof URL.createObjectURL === 'function' ? URL.createObjectURL(entry.blob) : entry.url,
   );
@@ -262,7 +263,7 @@ export async function getOfflineChapter(comicId: string, chapterId: string): Pro
 export async function listOfflineChapters(comicId?: string): Promise<OfflineChapterMeta[]> {
   const all = await getAllRecords();
   return all
-    .filter(record => !comicId || record.comicId === comicId)
+    .filter(record => record.language === 'en' && (!comicId || record.comicId === comicId))
     .sort((a, b) => b.cachedAt - a.cachedAt);
 }
 
@@ -271,7 +272,7 @@ export async function removeOfflineChapter(comicId: string, chapterId: string): 
 }
 
 export async function clearOfflineChapters(comicId?: string): Promise<number> {
-  const list = await listOfflineChapters(comicId);
+  const list = (await getAllRecords()).filter(record => !comicId || record.comicId === comicId);
   for (const item of list) {
     await deleteRecord(item.key);
   }

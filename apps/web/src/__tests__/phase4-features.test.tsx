@@ -193,4 +193,13 @@ describe('Phase 4 features (#13, #18, #30, #53)', () => {
     const remaining = await listOfflineChapters('c1');
     expect(remaining.map(r => r.chapterId).sort()).toEqual(['ch-3', 'ch-4', 'ch-5']);
   });
+
+  it('rejects non-English downloads before requesting page images', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    await expect(cacheChapterOffline({
+      comicId: 'english-only', comicTitle: 'Fixture', chapterId: 'spanish',
+      chapterLabel: 'Chapter 1', language: 'es', pages: ['/spanish-page'],
+    })).rejects.toThrow('Only English chapters are supported.');
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

@@ -31,7 +31,7 @@ const MAX_PERSISTED_METADATA_ROWS = 10_000;
 const MAX_PERSISTED_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_SNAPSHOT_GZIP_BYTES = 12 * 1024 * 1024;
 
-const PERSISTABLE_KEY_PATTERN = /^(?:title:v2:|basic:|imdb:|comics:genres$|comics:title:|comics:related:|comics:chcount:|comics:browse:|comics:readable-updates:|comics:feed:|comics:native-chapters:|comics:weeb:|comics:lector:|comics:scans:|person:|studio:|collection:|universe:|ratings-map:|related:|filler:|mal:|aniskip:|introdb:|emnex-servers:|anilist-mal:|mal-anilist:|anilist-schedule:|weekly-anime:|anime-season:|weekly-tv:|trending:|discover:|tv-schedule-catalog:|tv-schedule-details:|release:)/;
+const PERSISTABLE_KEY_PATTERN = /^(?:title:v2:|basic:|imdb:|comics:genres$|comics:title:|comics:related:|comics:chcount:|comics:browse:|comics:readable-updates:|comics:feed:|comics:native-chapters:|comics:weeb:|comics:scans:|comics:atsu:|comics:pill:|person:|studio:|collection:|universe:|ratings-map:|related:|filler:|mal:|aniskip:|introdb:|emnex-servers:|anilist-mal:|mal-anilist:|anilist-schedule:|weekly-anime:|anime-season:|weekly-tv:|trending:|discover:|tv-schedule-catalog:|tv-schedule-details:|release:)/;
 
 export function isPersistableMetadataKey(key) {
   return typeof key === 'string' && key.length <= 240 && PERSISTABLE_KEY_PATTERN.test(key);

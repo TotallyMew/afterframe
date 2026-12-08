@@ -12,7 +12,7 @@ test('browse sorts map to MangaDex orders and titles carry their latest chapter 
     if (url.pathname === '/chapter') {
       assert.deepEqual(url.searchParams.getAll('ids[]'), [latestId]);
       return Response.json({ result: 'ok', total: 1, data: [{
-        id: latestId, attributes: { chapter: '0120.50', readableAt: '2026-11-26T10:00:00+00:00' }, relationships: [],
+        id: latestId, attributes: { chapter: '0120.50', translatedLanguage: 'en', readableAt: '2026-11-26T10:00:00+00:00' }, relationships: [],
       }] });
     }
     assert.equal(url.pathname, '/manga');
@@ -41,4 +41,20 @@ test('browse sorts map to MangaDex orders and titles carry their latest chapter 
   await comicsApi('/api/comics', new URLSearchParams({ sort: 'rating', type: 'manga' }));
   assert.equal(requests[0].searchParams.get('order[rating]'), 'desc');
   assert.equal(requests[0].searchParams.get('hasAvailableChapters'), null);
+});
+
+test('non-English releases do not appear as the latest readable chapter on manga cards', async t => {
+  const latestId = uuid(990);
+  t.mock.method(globalThis, 'fetch', async url => Response.json(url.pathname === '/chapter' ? {
+    result: 'ok', data: [{ id: latestId, attributes: { chapter: '200', translatedLanguage: 'es', readableAt: '2026-12-01T10:00:00Z' } }],
+  } : {
+    result: 'ok', total: 1, data: [{ id: uuid(991), relationships: [], attributes: {
+      title: { en: 'English reader fixture' }, originalLanguage: 'ja', latestUploadedChapter: latestId,
+    } }],
+  }));
+  const response = await comicsApi('/api/comics', new URLSearchParams({ q: 'English reader fixture' }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.results[0].languages, ['en']);
+  assert.equal(response.body.results[0].latestChapter, undefined);
+  assert.equal(response.body.results[0].latestAt, undefined);
 });

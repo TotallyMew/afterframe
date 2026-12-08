@@ -89,6 +89,7 @@ export function ComicReader({ id, chapterId, query, controls }: Readonly<{ id: s
           typeof chapter.chapter.language !== 'string' || !Array.isArray(chapter.pages)) {
           throw new Error('The chapter source returned an incomplete chapter.');
         }
+        if (chapter.chapter.language !== 'en') throw new Error('Only English chapters are supported.');
         document.title = `${chapter.chapter.label} · ${item.title} · Afterframe`;
         setData({ item, ...chapter });
       })

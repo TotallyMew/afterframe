@@ -1,18 +1,20 @@
 import { readFile, stat } from 'node:fs/promises';
 import { cacheMetadata, peekMetadata } from '../catalog/metadata.mjs';
 import { fetchPublic, fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
-import { lectorChapters, lectorPageList } from './lectormanga.mjs';
 import { scansChapters, scansPageList } from './mangascans.mjs';
 import { comicChapterIdPattern, comicChapterIdSource, comicIdSource } from '@afterframe/shared/comic-ids';
 import { weebChapters, weebPageList } from './weebcentral.mjs';
+import { atsuChapters, atsuPageList } from './atsumaru.mjs';
+import { pillChapters, pillPageList } from './mangapill.mjs';
 
 const comicIdPattern = new RegExp(`^${comicIdSource}$`, 'i');
 const mangaRoute = new RegExp(`^/api/comics/(${comicIdSource})(?:/(chapters|related)(?:/(${comicChapterIdSource}))?)?$`, 'i');
 const comicPagePath = new RegExp(String.raw`^/comic-page/(${comicIdSource})/(${comicChapterIdSource})/([1-9]\d{0,3})$`);
 const chapterSources = [
+  { language: 'en', prefix: 'atsu-', chapters: atsuChapters, pages: atsuPageList },
   { language: 'en', prefix: 'weeb-', chapters: weebChapters, pages: (_item, id) => weebPageList(id) },
   { language: 'en', prefix: 'scans-', chapters: scansChapters, pages: scansPageList },
-  { language: 'es', prefix: 'lector-', chapters: lectorChapters, pages: lectorPageList },
+  { language: 'en', prefix: 'pill-', chapters: pillChapters, pages: pillPageList, imageHeaders: { Referer: 'https://mangapill.com/' } },
 ];
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']);
 const formatLanguages = { manga: ['ja'], manhwa: ['ko'], manhua: ['zh', 'zh-hk'] };
@@ -33,13 +35,6 @@ const catalogSorts = {
 const trendingWindowDays = 60;
 const readableOnlySorts = new Set(['trending', 'newest', 'updated']);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const languagePattern = /^[a-z]{2,3}(?:-[a-z]{2,4})?$/;
-const allowedChapterLanguages = new Set([
-  'en', 'es', 'es-la', 'ja', 'ja-ro', 'ko', 'ko-ro', 'zh', 'zh-hk', 'zh-ro',
-  'fr', 'de', 'it', 'pt', 'pt-br', 'ru', 'pl', 'vi', 'id', 'tr', 'ar', 'th',
-  'uk', 'ro', 'hu', 'cs', 'nl', 'sv', 'fi', 'da', 'no', 'el', 'he', 'hi',
-  'tl', 'ms', 'my', 'fa', 'bg', 'hr', 'sr', 'sk', 'sl', 'lt', 'lv', 'et', 'ca',
-]);
 const chaptersPerPage = 50;
 const feedLimit = 500;
 const maxFeed = 10_000;
@@ -92,7 +87,7 @@ function comic({ id, attributes, relationships }) {
   const tags = (attributes.tags || []).filter(tag => tag.attributes.name.en);
   const rawLastChapter = typeof attributes.lastChapter === 'string' ? attributes.lastChapter.trim() : '';
   const lastChapter = /^\d+(?:\.\d+)?$/.test(rawLastChapter) ? rawLastChapter : undefined;
-  const cachedChapterCount = !lastChapter ? peekMetadata(`comics:chcount:v1:${id}`) : undefined;
+  const cachedChapterCount = !lastChapter ? peekMetadata(`comics:chcount:en:${id}`) : undefined;
   const chapterCount = typeof cachedChapterCount === 'string' && cachedChapterCount ? cachedChapterCount : undefined;
   const malId = /^[1-9]\d{0,9}$/.test(attributes.links?.mal) ? Number(attributes.links.mal) : null;
   const cachedMal = malId ? peekMetadata(`mal:manga:${malId}`) : undefined;
@@ -106,7 +101,7 @@ function comic({ id, attributes, relationships }) {
     ...(chapterCount ? { chapterCount } : {}),
     synopsis: englishText(attributes.description, original), longStrip: tags.some(tag => tag.attributes.name.en === 'Long Strip'),
     genres: tags.filter(tag => tag.attributes.group === 'genre').map(tag => ({ id: tag.id, name: tag.attributes.name.en })),
-    languages: [...new Set((attributes.availableTranslatedLanguages || []).filter(language => languagePattern.test(language)))],
+    languages: ['en'],
   };
 }
 
@@ -117,32 +112,12 @@ function catalogParams(includes) {
   ]);
 }
 
-function readableFeedParams(translation) {
+function readableFeedParams() {
   const params = catalogParams([]);
   params.set('includeExternalUrl', '0');
   params.set('includeUnavailable', '0');
-  if (translation) params.set('translatedLanguage[]', translation);
+  params.set('translatedLanguage[]', 'en');
   return params;
-}
-
-function sampleChapter(id, translation = '') {
-  return cacheMetadata(`comics:sample:${id}:${translation}:${blockedGroupKey}`, 20 * minute, async () => {
-    const params = readableFeedParams(translation);
-    const limit = blockedGroups.size ? 25 : 1;
-    params.set('limit', String(limit));
-    const maxSampleOffset = limit * 5;
-    for (let offset = 0; offset < maxSampleOffset; offset += limit) {
-      params.set('offset', String(offset));
-      const result = await mangaDex(`/manga/${id}/feed`, params).catch(error => {
-        if (error.status === 404) return { data: [], total: 0 };
-        throw error;
-      });
-      const sample = result.data.map(chapter).find(Boolean);
-      if (sample) return sample.language;
-      if (offset + limit >= result.total) return null;
-    }
-    return null;
-  });
 }
 
 function paging(search, limit) {
@@ -190,6 +165,7 @@ async function browse(search) {
 }
 
 function latestRelease(attributes) {
+  if (attributes?.translatedLanguage !== 'en') return null;
   const at = attributes?.readableAt || attributes?.publishAt || attributes?.createdAt;
   if (!at || Number.isNaN(Date.parse(at))) return null;
   const number = typeof attributes.chapter === 'string' && /^\d+(?:\.\d+)?$/.test(attributes.chapter.trim())
@@ -207,7 +183,7 @@ async function latestChapters(entries) {
   const ids = [...new Set(entries.map(entry => entry.attributes.latestUploadedChapter).filter(id => uuidPattern.test(id ?? '')))];
   ids.sort((a, b) => a.localeCompare(b));
   if (!ids.length) return {};
-  return cacheMetadata(`comics:latest:${ids.join(',')}`, 10 * minute, async () => {
+  return cacheMetadata(`comics:latest:en:${ids.join(',')}`, 10 * minute, async () => {
     const params = catalogParams([]);
     params.set('limit', String(ids.length));
     for (const id of ids) params.append('ids[]', id);
@@ -223,7 +199,7 @@ async function genres() {
 }
 
 async function recentComics() {
-  const params = readableFeedParams('en');
+  const params = readableFeedParams();
   params.set('limit', '100');
   params.set('order[readableAt]', 'desc');
   const feed = await mangaDex('/chapter', params);
@@ -249,13 +225,12 @@ async function details(id) {
   const { title, altTitles = [], originalLanguage } = result.data.attributes;
   const names = [title, ...altTitles];
   const romanized = names.map(name => name[`${originalLanguage}-ro`]).filter(Boolean);
-  const spanish = names.flatMap(name => [name.es, name['es-la']]).filter(Boolean);
   const aliases = [...new Set([
     ...romanized,
     ...names.map(name => name.en),
     ...names.flatMap(Object.values),
   ].filter(value => typeof value === 'string' && value.trim()))];
-  return { ...comic(result.data), aliases, romanized, spanish };
+  return { ...comic(result.data), aliases, romanized };
 }
 
 function trimTrailingZeros(value) {
@@ -276,7 +251,7 @@ function chapterNumber(value) {
 function chapter({ id, attributes, relationships }) {
   const groups = relationships.filter(entry => entry.type === 'scanlation_group');
   const pages = Number(attributes.pages);
-  if (attributes.externalUrl || Number.isNaN(pages) || pages <= 0 || attributes.isUnavailable
+  if (attributes.translatedLanguage !== 'en' || attributes.externalUrl || Number.isNaN(pages) || pages <= 0 || attributes.isUnavailable
     || groups.some(group => blockedGroups.has(group.id.toLowerCase()))) return null;
   const label = attributes.chapter == null ? attributes.title || 'Oneshot' : `Chapter ${attributes.chapter}`;
   const released = attributes.readableAt || attributes.publishAt;
@@ -289,7 +264,7 @@ function chapter({ id, attributes, relationships }) {
 }
 
 function nativeChapterFeed(id, language, offset = 0) {
-  const params = readableFeedParams(language);
+  const params = readableFeedParams();
   params.set('includes[]', 'scanlation_group');
   params.set('order[chapter]', 'asc');
   params.set('order[createdAt]', 'asc');
@@ -356,16 +331,9 @@ async function chapterCollection(item, language) {
   };
 }
 
-async function resolveChapterCollection(item, requested, initialLanguage) {
-  let language = initialLanguage;
-  let { groups, error } = await chapterCollection(item, language);
-  if (!groups.length && !requested && item.languages.some(code => code !== language)) {
-    const available = await sampleChapter(item.id);
-    if (available && available !== language) {
-      language = available;
-      ({ groups, error } = await chapterCollection(item, language));
-    }
-  }
+async function resolveChapterCollection(item) {
+  const language = 'en';
+  const { groups, error } = await chapterCollection(item, language);
   if (!groups.length && error) throw error;
   return { groups, language, error };
 }
@@ -420,12 +388,8 @@ function formatChapterPage({ groups, language, error, requestedPage, focus, all 
 }
 
 async function chapters(item, search) {
-  const requested = search.get('lang');
   const all = search.get('all') === '1';
-  const initialLanguage = requested || 'en';
-  if (!languagePattern.test(initialLanguage) || !allowedChapterLanguages.has(initialLanguage)) {
-    throw failure(400, 'Choose a valid chapter language.');
-  }
+  const initialLanguage = 'en';
   if (search.get('scope') === 'native') {
     const { entries } = await nativeChapterFeed(item.id, initialLanguage);
     const combined = combineChapters(entries, []);
@@ -433,7 +397,7 @@ async function chapters(item, search) {
     return { results: visible.flat(), totalChapters: combined.length, language: initialLanguage, preview: true };
   }
   const { page } = paging(search, chaptersPerPage);
-  const { groups, language, error } = await resolveChapterCollection(item, requested, initialLanguage);
+  const { groups, language, error } = await resolveChapterCollection(item);
   return formatChapterPage({ groups, language, error, requestedPage: page, focus: search.get('chapter'), all });
 }
 
@@ -476,7 +440,7 @@ export async function comicPageResponse(pathname, signal) {
   let valid = false;
   try {
     const response = await fetchPublic(url, {
-      headers: { Accept: 'image/*', 'User-Agent': 'Afterframe/1.0' },
+      headers: { Accept: 'image/*', 'User-Agent': 'Afterframe/1.0', ...source?.imageHeaders },
       redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     });
     const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
@@ -618,8 +582,8 @@ function extractAggregateChapterCount(aggregate) {
 }
 
 function mangaChapterCount(id) {
-  return cacheMetadata(`comics:chcount:v1:${id}`, 12 * 60 * minute, async () => {
-    const result = await mangaDex(`/manga/${id}/aggregate`).catch(error => {
+  return cacheMetadata(`comics:chcount:en:${id}`, 12 * 60 * minute, async () => {
+    const result = await mangaDex(`/manga/${id}/aggregate`, new URLSearchParams({ 'translatedLanguage[]': 'en' })).catch(error => {
       if (error.status === 404) return null;
       throw error;
     });
@@ -649,12 +613,15 @@ async function chapterCounts(search) {
 }
 
 async function handleComicItemRoute(match, search) {
-  const [, id, subroute, chapterId] = match.map(value => value?.toLowerCase());
+  const id = match[1].toLowerCase();
+  const subroute = match[2]?.toLowerCase();
+  const rawChapter = match[3];
+  const chapterId = rawChapter?.toLowerCase().startsWith('atsu-') ? `atsu-${rawChapter.slice(5)}` : rawChapter?.toLowerCase();
   if (subroute === 'related' && chapterId) throw failure(404, 'Comics route unavailable.');
-  if (subroute === 'chapters' && !chapterId) {
+  if (subroute === 'chapters') {
     const requested = search.get('lang') || 'en';
-    if (!languagePattern.test(requested) || !allowedChapterLanguages.has(requested)) {
-      throw failure(400, 'Choose a valid chapter language.');
+    if (requested !== 'en') {
+      throw failure(400, 'Only English chapters are supported.');
     }
   }
   const source = chapterId && chapterSource(chapterId);
@@ -670,14 +637,12 @@ async function handleComicItemRoute(match, search) {
     return chapterPayload(id, chapterId, await alternatePages(item, chapterId, source));
   }
   if (subroute === 'chapters') return { status: 200, body: await chapters(item, search) };
-  const { aliases, romanized, spanish, ...body } = item;
-  const languages = new Set(['en', ...body.languages]);
-  if (item.format !== 'comic') languages.add('es');
-  return { status: 200, body: { ...body, languages: [...languages], defaultLanguage: 'en' } };
+  const { aliases, romanized, ...body } = item;
+  return { status: 200, body: { ...body, defaultLanguage: 'en' } };
 }
 
 function latestNativeFeed(id, language) {
-  const params = readableFeedParams(language);
+  const params = readableFeedParams();
   params.set('includes[]', 'scanlation_group');
   params.set('order[chapter]', 'desc');
   params.set('order[readableAt]', 'desc');
@@ -735,8 +700,8 @@ export function selectLatestComicChapter(entries) {
 
 export async function latestComicChapter(id, language = 'en') {
   const cleanId = typeof id === 'string' ? id.toLowerCase() : '';
-  const cleanLang = typeof language === 'string' && languagePattern.test(language) ? language : 'en';
-  if (!comicIdPattern.test(cleanId)) return null;
+  const cleanLang = 'en';
+  if (!comicIdPattern.test(cleanId) || language !== 'en') return null;
   const sources = chapterSources.filter(source => source.language === cleanLang);
   const [nativeRes, itemRes] = await Promise.allSettled([
     latestNativeFeed(cleanId, cleanLang),

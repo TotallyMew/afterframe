@@ -2,17 +2,19 @@ const languageNames = new Intl.DisplayNames(undefined, { type: 'language', fallb
 const providers = new Map([
   ['weeb', 'Weeb Central'],
   ['scans', 'Manga Scans'],
-  ['lector', 'Lector Manga'],
+  ['atsu', 'Atsumaru'],
+  ['pill', 'MangaPill'],
 ]);
 
 export function comicLanguage(code) {
-  try { return languageNames.of(code.toLowerCase() === 'es-la' ? 'es-419' : code) || code; }
+  try { return languageNames.of(code) || code; }
   catch { return code; }
 }
 
 export function comicEditionCredit(chapter) {
   const group = chapter.groups?.map(entry => typeof entry === 'string' ? entry : entry?.name).filter(Boolean).join(' · ');
-  return providers.get(chapter.id.split('-')[0]) || group || chapter.source || '';
+  const provider = providers.get(chapter.id.split('-')[0]);
+  return provider ? [provider, group].filter(Boolean).join(' · ') : group || chapter.source || '';
 }
 
 export function groupComicEditions(chapters) {

@@ -1,5 +1,5 @@
 import { EmptyState } from './EmptyState';
-import { comicEditionCredit, comicLanguage, groupComicEditions } from '@afterframe/shared/comic-display';
+import { comicEditionCredit, groupComicEditions } from '@afterframe/shared/comic-display';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { comicCover, comicCoverSet, navigate, previousBrowse, readBrowseCache, request, routeWithParams, webHref, writeBrowseCache, type Comic } from './catalog';
 import { InputField, PageHeading, ResultsSummary, RouteTabs, SelectField } from './Catalogue';
@@ -633,14 +633,12 @@ function ComicChaptersSection({
   item,
   controls,
   downloads,
-  language,
   chapters,
   filteredChapters,
   chapterQuery,
   onChapterQueryChange,
   chapterOrder,
   onToggleOrder,
-  onLanguageChange,
   chapterError,
   chapterPending,
   onRetryChapters,
@@ -649,24 +647,19 @@ function ComicChaptersSection({
   item: ComicRecord;
   controls: LibraryControls;
   downloads: ReactNode;
-  language: string;
   chapters?: Chapters;
   filteredChapters: Chapter[][];
   chapterQuery: string;
   onChapterQueryChange: (value: string) => void;
   chapterOrder: 'asc' | 'desc';
   onToggleOrder: () => void;
-  onLanguageChange: (value: string) => void;
   chapterError: string;
   chapterPending: boolean;
   onRetryChapters: () => void;
   recent?: ReadingEntry;
 }>) {
   const [visibleCount, setVisibleCount] = useState(50);
-  useEffect(() => { setVisibleCount(50); }, [chapterQuery, chapterOrder, language, item.key]);
-  const languageOptions = [...new Set(item.languages)]
-    .sort((a, b) => a.localeCompare(b))
-    .map(code => ({ value: code, label: comicLanguage(code) }));
+  useEffect(() => { setVisibleCount(50); }, [chapterQuery, chapterOrder, item.key]);
   const trimmedQuery = chapterQuery.trim();
 
   return (
@@ -693,14 +686,13 @@ function ComicChaptersSection({
           <button type="button" className="af-button af-secondary" onClick={onToggleOrder}>
             {chapterOrder === 'asc' ? 'Oldest first' : 'Newest first'}
           </button>
-          <AfSelect ariaLabel="Language" value={language} options={languageOptions} onChange={onLanguageChange} />
         </div>
       </header>
       <MutationStatus itemKey={`reading/${item.key}`} controls={controls} />
       {chapterError && <p className="af-state" role="alert">{chapterError} <button type="button" className="af-text-link" onClick={onRetryChapters}>Retry</button></p>}
       {chapterPending && chapters && <output className="af-state">{chapters.preview ? 'Checking other chapter sources…' : 'Updating chapters…'}</output>}
       {!chapters && !chapterError && <Loading label="Loading chapters…" shape="rows" />}
-      {chapters && !chapters.results.length && !chapters.partial && !chapterPending && <EmptyState compact icon="book" title="No chapters yet" description="No chapters are available in this language." />}
+      {chapters && !chapters.results.length && !chapters.partial && !chapterPending && <EmptyState compact icon="book" title="No English chapters yet" description="No English chapters are available from the current sources." />}
       {chapters?.partial && !chapterError && <output className="af-state">Some chapter sources are temporarily unavailable. <button type="button" className="af-text-link" onClick={onRetryChapters}>Retry sources</button></output>}
       {chapters && chapters.results.length > 0 && !filteredChapters.length && <EmptyState compact icon="search" title="No matching chapters" description={`No chapters match “${trimmedQuery}”.`} actions={<button className="af-button af-secondary" onClick={() => onChapterQueryChange('')}>Clear search</button>} />}
       {filteredChapters.length > 0 && <div className="af-chapter-list">
@@ -798,7 +790,7 @@ function ComicOfflineBar({
   );
 }
 
-export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string; query: string; controls: LibraryControls }>) {
+export function ComicDetailsPage({ id, controls }: Readonly<{ id: string; query: string; controls: LibraryControls }>) {
   const [item, setItem] = useState<ComicRecord>();
   const [chapterResult, setChapterResult] = useState<{ key: string; data: Chapters }>();
   const [related, setRelated] = useState<Comic[]>([]);
@@ -811,10 +803,9 @@ export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string;
   const [chapterQuery, setChapterQuery] = useState('');
   const [chapterOrder, setChapterOrder] = useState<'asc' | 'desc'>('asc');
   const [coverFailed, setCoverFailed] = useState(false);
-  const params = new URLSearchParams(query);
-  const recent = item && controls.library.reading[item.key];
-  const preferred = params.get('lang') || recent?.language || item?.defaultLanguage || 'en';
-  const language = item?.languages.includes(preferred) ? preferred : item?.defaultLanguage;
+  const savedReading = item && controls.library.reading[item.key];
+  const recent = savedReading?.language === 'en' ? savedReading : undefined;
+  const language = item ? 'en' : undefined;
   const chapterKey = `${id}:${language}`;
   const chapters = chapterResult?.key === chapterKey ? chapterResult.data : undefined;
 
@@ -880,7 +871,6 @@ export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string;
   const first = chapters?.results.find(ch => !recent?.chapterMarks?.[readingChapterKey(ch.number, ch.id)]) ?? chapters?.results[0];
   const synopsis = cleanComicSynopsis(item.synopsis);
   const retryChapters = () => { setChapterError(''); setChapterAttempt(value => value + 1); };
-  const listing = (lang: string) => routeWithParams(`comic/${id}`, new URLSearchParams({ lang, ...(params.has('back') ? { back: params.get('back')! } : {}) }));
   const chapterTotal = chapters?.totalChapters ?? (groupedChapters.length > 0 ? groupedChapters.length : null);
   const chapterFact = formatChapterFact(chapterTotal, item.lastChapter);
 
@@ -911,14 +901,12 @@ export function ComicDetailsPage({ id, query, controls }: Readonly<{ id: string;
         item={item}
         controls={controls}
         downloads={<ComicOfflineBar item={item} chapters={chapters} recentChapterId={recent?.chapter} />}
-        language={language}
         chapters={chapters}
         filteredChapters={filteredChapters}
         chapterQuery={chapterQuery}
         onChapterQueryChange={setChapterQuery}
         chapterOrder={chapterOrder}
         onToggleOrder={() => setChapterOrder(order => order === 'asc' ? 'desc' : 'asc')}
-        onLanguageChange={value => { setChapterQuery(''); navigate(listing(value)); }}
         chapterError={chapterError}
         chapterPending={chapterPending}
         onRetryChapters={retryChapters}
