@@ -1,8 +1,8 @@
-import { cacheMetadata } from './metadata.mjs';
+import { cacheMetadata, readStaleMetadata } from './metadata.mjs';
 import { animeCatalogTitles } from './anime.mjs';
 import { fallbackAnimeCatalog, stripAnimeSeasonTitle } from './discovery.mjs';
 import { tvSchedule } from './tv-airing.mjs';
-import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
+import { fetchWithRetry, isCircuitOpen, readJsonWithLimit } from '../http-client.mjs';
 
 const day = 86400;
 const animeQuery = `query($page:Int!, $from:Int!, $to:Int!) {
@@ -84,27 +84,60 @@ function splitCourMapping(media, mappings) {
   return null;
 }
 
-async function animeSchedule(from, to, tmdb, includeShortsAndKids) {
+function canonicalUtcWeekRange(from) {
+  const probe = new Date((from + 3 * day) * 1000);
+  const sundayUtc = Date.UTC(probe.getUTCFullYear(), probe.getUTCMonth(), probe.getUTCDate() - probe.getUTCDay()) / 1000;
+  return { weekFrom: sundayUtc, weekTo: sundayUtc + 7 * day };
+}
+
+async function readStaleAnimeWindow(dayFrom, dayTo) {
+  const episodes = [];
+  for (let page = 1; page <= 40; page++) {
+    const data = await readStaleMetadata(`weekly-anime:v4:${dayFrom}:${dayTo}:${page}`);
+    const result = data?.data?.Page;
+    if (!Array.isArray(result?.airingSchedules)) return null;
+    episodes.push(...result.airingSchedules);
+    if (!result.pageInfo?.hasNextPage) return episodes;
+  }
+  return null;
+}
+
+async function fetchAnimeScheduleEpisodes(from, to) {
   const episodes = [];
   // Quantize cache keys to UTC day boundaries so 1-second shifts cannot bust AniList pagination.
   const dayFrom = Math.floor(from / day) * day;
   const dayTo = Math.ceil(to / day) * day;
-  // Paginate the schedule itself so multiple episodes and less popular titles are included.
-  for (let page = 1; page <= 40; page++) {
-    const data = await cacheMetadata(`weekly-anime:v4:${dayFrom}:${dayTo}:${page}`, 15 * 60000, () =>
-      providerJson('https://graphql.anilist.co', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        // Neighboring weeks distinguish weekly premieres/finales from batch or daily releases.
-        body: JSON.stringify({ query: animeQuery, variables: { page, from: dayFrom - 8 * day, to: dayTo + 8 * day } }),
-      }));
-    const result = data?.data?.Page;
-    if (data.errors?.length || !Array.isArray(result?.airingSchedules)) {
-      throw new Error('The anime airing schedule is temporarily unavailable. Please try again.');
+  try {
+    // Paginate the schedule itself so multiple episodes and less popular titles are included.
+    for (let page = 1; page <= 40; page++) {
+      const data = await cacheMetadata(`weekly-anime:v4:${dayFrom}:${dayTo}:${page}`, 15 * 60000, () =>
+        providerJson('https://graphql.anilist.co', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          // Neighboring weeks distinguish weekly premieres/finales from batch or daily releases.
+          body: JSON.stringify({ query: animeQuery, variables: { page, from: dayFrom - 8 * day, to: dayTo + 8 * day } }),
+        }));
+      const result = data?.data?.Page;
+      if (data.errors?.length || !Array.isArray(result?.airingSchedules)) {
+        throw new Error('The anime airing schedule is temporarily unavailable. Please try again.');
+      }
+      episodes.push(...result.airingSchedules);
+      if (!result.pageInfo?.hasNextPage) break;
+      if (page === 40) throw new Error('The anime schedule is too large. Please try again later.');
     }
-    episodes.push(...result.airingSchedules);
-    if (!result.pageInfo?.hasNextPage) break;
-    if (page === 40) throw new Error('The anime schedule is too large. Please try again later.');
+    return episodes;
+  } catch (error) {
+    // Fall back to the pre-warmed canonical UTC week window (covers ±8 days across all timezones).
+    const { weekFrom, weekTo } = canonicalUtcWeekRange(from);
+    if (weekFrom !== dayFrom || weekTo !== dayTo) {
+      const fallback = await readStaleAnimeWindow(weekFrom, weekTo);
+      if (fallback?.length) return fallback;
+    }
+    throw error;
   }
+}
+
+async function animeSchedule(from, to, tmdb, includeShortsAndKids) {
+  const episodes = await fetchAnimeScheduleEpisodes(from, to);
   const eligible = weeklyAnimeEntries(episodes, { includeShortsAndKids }).filter(entry => entry.airingAt >= from && entry.airingAt < to);
   const mappings = eligible.length
     ? await animeCatalogTitles([...new Set(eligible.flatMap(entry => [entry.media.id,
@@ -149,4 +182,16 @@ export async function weeklyAiringSchedule(params, now = Date.now(), tmdb = null
   if (type !== 'anime') return { results };
   const unavailableCount = new Set(results.filter(entry => !('catalog' in entry) || !entry.catalog).map(entry => entry.title)).size;
   return { results: params.get('includeUnavailable') === '1' ? results : results.filter(entry => 'catalog' in entry && entry.catalog), unavailableCount };
+}
+
+export async function prewarmAnimeSchedule(now = Date.now(), tmdb = null) {
+  if (isCircuitOpen('anilist')) return;
+  const current = new Date(now);
+  const weekStart = Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), current.getUTCDate() - current.getUTCDay()) / 1000;
+  for (const offset of [0, 7 * day]) {
+    if (isCircuitOpen('anilist')) break;
+    const from = weekStart + offset;
+    const to = from + 7 * day;
+    await weeklyAiringSchedule(new URLSearchParams({ type: 'anime', from: String(from), to: String(to) }), now, tmdb).catch(() => {});
+  }
 }

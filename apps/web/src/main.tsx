@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { comicChapterIdSource, comicIdSource } from '@afterframe/shared/comic-ids';
 import { AccountButton, AccountProvider, useAccountDialog } from './Account';
 import { rememberRoute, webHref, type MediaType } from './catalog';
+import { isChunkLoadError, markHardReloadNeeded, reloadForChunkError, withChunkRecovery } from './chunk-recovery';
 import { ConfirmProvider, useConfirm } from './ConfirmDialog';
 import { CouchModeHost, CouchModePage } from './CouchMode';
 import { Header, Loading, MobileNav } from './components';
@@ -17,25 +18,25 @@ import { useSettings } from './settings-context';
 import { ToastProvider } from './Toast';
 import './styles.css';
 
-const ShortcutsDialog = lazy(() => import('./ShortcutsDialog').then(m => ({ default: m.ShortcutsDialog })));
-const WhatsNewDialog = lazy(() => import('./WhatsNew').then(m => ({ default: m.WhatsNewDialog })));
-const WhatsNewPage = lazy(() => import('./WhatsNew').then(m => ({ default: m.WhatsNewPage })));
-const PersonPage = lazy(() => import('./PersonStudioPage').then(m => ({ default: m.PersonPage })));
-const StudioPage = lazy(() => import('./PersonStudioPage').then(m => ({ default: m.StudioPage })));
-const RemoteCompanionPage = lazy(() => import('./RemoteCompanion').then(m => ({ default: m.RemoteCompanionPage })));
+const ShortcutsDialog = lazy(withChunkRecovery(() => import('./ShortcutsDialog').then(m => ({ default: m.ShortcutsDialog }))));
+const WhatsNewDialog = lazy(withChunkRecovery(() => import('./WhatsNew').then(m => ({ default: m.WhatsNewDialog }))));
+const WhatsNewPage = lazy(withChunkRecovery(() => import('./WhatsNew').then(m => ({ default: m.WhatsNewPage }))));
+const PersonPage = lazy(withChunkRecovery(() => import('./PersonStudioPage').then(m => ({ default: m.PersonPage }))));
+const StudioPage = lazy(withChunkRecovery(() => import('./PersonStudioPage').then(m => ({ default: m.StudioPage }))));
+const RemoteCompanionPage = lazy(withChunkRecovery(() => import('./RemoteCompanion').then(m => ({ default: m.RemoteCompanionPage }))));
 import { WatchPartyGlobalHost, WatchPartyPage } from './WatchPartyPage';
 
-const Home = lazy(() => import('./Home').then(m => ({ default: m.Home })));
-const DetailsPage = lazy(() => import('./Details').then(m => ({ default: m.DetailsPage })));
-const PlayerPage = lazy(() => import('./PlayerPage').then(m => ({ default: m.PlayerPage })));
-const Catalogue = lazy(() => import('./Catalogue').then(m => ({ default: m.Catalogue })));
-const AnimePage = lazy(() => import('./Discovery').then(m => ({ default: m.AnimePage })));
-const AiringSchedulePage = lazy(() => import('./AiringSchedule').then(m => ({ default: m.AiringSchedulePage })));
-const RecommendationsPage = lazy(() => import('./Discovery').then(m => ({ default: m.RecommendationsPage })));
-const ComicsPage = lazy(() => import('./Comics').then(m => ({ default: m.ComicsPage })));
-const ComicDetailsPage = lazy(() => import('./Comics').then(m => ({ default: m.ComicDetailsPage })));
-const ComicReader = lazy(() => import('./ComicReader').then(m => ({ default: m.ComicReader })));
-const LibraryPage = lazy(() => import('./LibraryPage').then(m => ({ default: m.LibraryPage })));
+const Home = lazy(withChunkRecovery(() => import('./Home').then(m => ({ default: m.Home }))));
+const DetailsPage = lazy(withChunkRecovery(() => import('./Details').then(m => ({ default: m.DetailsPage }))));
+const PlayerPage = lazy(withChunkRecovery(() => import('./PlayerPage').then(m => ({ default: m.PlayerPage }))));
+const Catalogue = lazy(withChunkRecovery(() => import('./Catalogue').then(m => ({ default: m.Catalogue }))));
+const AnimePage = lazy(withChunkRecovery(() => import('./Discovery').then(m => ({ default: m.AnimePage }))));
+const AiringSchedulePage = lazy(withChunkRecovery(() => import('./AiringSchedule').then(m => ({ default: m.AiringSchedulePage }))));
+const RecommendationsPage = lazy(withChunkRecovery(() => import('./Discovery').then(m => ({ default: m.RecommendationsPage }))));
+const ComicsPage = lazy(withChunkRecovery(() => import('./Comics').then(m => ({ default: m.ComicsPage }))));
+const ComicDetailsPage = lazy(withChunkRecovery(() => import('./Comics').then(m => ({ default: m.ComicDetailsPage }))));
+const ComicReader = lazy(withChunkRecovery(() => import('./ComicReader').then(m => ({ default: m.ComicReader }))));
+const LibraryPage = lazy(withChunkRecovery(() => import('./LibraryPage').then(m => ({ default: m.LibraryPage }))));
 
 const comicPath = new RegExp(`^comic/(${comicIdSource})$`, 'i');
 const readerPath = new RegExp(`^comic/(${comicIdSource})/read/(${comicChapterIdSource})$`, 'i');
@@ -97,14 +98,22 @@ function OpenEntryPanel() {
   return null;
 }
 
-class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
+class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean; chunkError: boolean }> {
+  state = { failed: false, chunkError: false };
+  static getDerivedStateFromError(error: unknown) {
+    return { failed: true, chunkError: isChunkLoadError(error) };
+  }
   render() {
     if (!this.state.failed) return this.props.children;
+    if (this.state.chunkError) {
+      return <section className="af-wrap af-directory"><h1 tabIndex={-1}>This page needs a reload</h1>
+        <p role="alert">Afterframe was updated or lost connection while loading this page.</p>
+        <button className="af-button af-secondary" type="button" onClick={() => window.location.reload()}>Reload page</button>
+      </section>;
+    }
     return <section className="af-wrap af-directory"><h1 tabIndex={-1}>This page could not load</h1>
       <p role="alert">Afterframe could not display this page.</p>
-      <button className="af-button af-secondary" type="button" onClick={() => this.setState({ failed: false })}>Retry</button>
+      <button className="af-button af-secondary" type="button" onClick={() => this.setState({ failed: false, chunkError: false })}>Retry</button>
     </section>;
   }
 }
@@ -405,11 +414,19 @@ function App() {
   return <ConfirmProvider><AppShell /></ConfirmProvider>;
 }
 
+window.addEventListener('vite:preloadError', event => {
+  if (reloadForChunkError()) event.preventDefault();
+});
+
 const root = document.getElementById('root');
 if (!root) throw new Error('Afterframe could not find its root element.');
 createRoot(root).render(<App />);
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController) markHardReloadNeeded();
+  });
   window.addEventListener('load', () => {
     void navigator.serviceWorker.register('/sw.js').catch(() => {});
   });

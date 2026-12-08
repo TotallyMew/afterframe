@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { navigate, post, request, webHref } from './catalog';
+import { navigate, post, request, RequestError, webHref } from './catalog';
 import { PageHeading } from './Catalogue';
 import { Icon } from './components';
 import { accountDisplayName, type LibraryControls } from './library';
@@ -111,7 +111,29 @@ export function WatchPartyPage({
     if (!room?.code || !memberToken || typeof EventSource === 'undefined') return;
     const code = room.code;
     let seenMediaPath = '';
-    const source = new EventSource(`/api/party/${code}/events`);
+    const source = new EventSource(`/api/party/${code}/events?token=${encodeURIComponent(memberToken)}`);
+
+    const endRoom = (message: string) => {
+      source.close();
+      writeStoredPartySession(null);
+      setRoom(null);
+      setMemberId('');
+      setMemberToken('');
+      setError(message);
+      notify({ message, tone: 'default' });
+    };
+
+    source.onerror = () => {
+      void request<{ room: PartyRoom }>(`/api/party/${code}`).then(({ room: fresh }) => {
+        if (!fresh || !fresh.members.some(m => m.id === memberIdRef.current)) {
+          endRoom('Watch Party room ended. Create a new room to continue.');
+        }
+      }).catch(err => {
+        if (err instanceof RequestError && err.status === 404) {
+          endRoom('Watch Party ended because the server restarted. Create a new room to continue.');
+        }
+      });
+    };
 
     source.addEventListener('snapshot', event => {
       try {
@@ -607,6 +629,25 @@ export function WatchPartyGlobalHost({
     if (typeof EventSource === 'undefined') return () => { active = false; };
     let seenMediaPath = '';
     const source = new EventSource(`/api/party/${session.code}/events?token=${encodeURIComponent(session.memberToken)}`);
+    source.onerror = () => {
+      void request<{ room: PartyRoom }>(`/api/party/${session.code}`).then(({ room: fresh }) => {
+        if (!active) return;
+        if (!fresh || !fresh.members.some(m => m.id === session.memberId)) {
+          source.close();
+          writeStoredPartySession(null);
+          setRoom(null);
+          notify({ message: 'Watch Party room ended.', tone: 'default' });
+        }
+      }).catch(err => {
+        if (!active) return;
+        if (err instanceof RequestError && err.status === 404) {
+          source.close();
+          writeStoredPartySession(null);
+          setRoom(null);
+          notify({ message: 'Watch Party ended because the server restarted.', tone: 'default' });
+        }
+      });
+    };
     source.addEventListener('snapshot', event => {
       if (!active) return;
       try {

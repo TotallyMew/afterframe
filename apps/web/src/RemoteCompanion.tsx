@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { normalizeTitles, playHref, post, request, titleHref, webHref, type RawTitle, type Title } from './catalog';
+import { normalizeTitles, playHref, post, request, RequestError, titleHref, webHref, type RawTitle, type Title } from './catalog';
 import { PageHeading } from './Catalogue';
 import { Artwork, Icon } from './components';
 import { resumeEntries, type LibraryControls, type SavedTitle } from './library';
@@ -117,6 +117,18 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
           }
         } catch { /* ignore */ }
       });
+      source.onerror = () => {
+        void request<PairInfo>(`/api/pair/${connectedCode}`).catch(err => {
+          if (!active) return;
+          if (err instanceof RequestError && err.status === 404) {
+            source?.close();
+            writeStoredRemoteToken(connectedCode, '');
+            setRemoteToken('');
+            setPairInfo(null);
+            setError('TV session ended (server restarted or expired). Pair again from Couch Mode.');
+          }
+        });
+      };
     }
     const pollTimer = window.setInterval(fetchInfo, 15_000);
     return () => {

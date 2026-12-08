@@ -52,12 +52,15 @@ async function queryAniListRelations(searchTitle, mediaType = 'ANIME', expectedY
     method: 'POST',
     headers: { 'content-type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ query: relationQuery, variables: { search: searchTitle, type: mediaType } }),
-  }, { timeoutMs: 8000, retries: 0 });
+  }, { timeoutMs: 8000, retries: 0, hostKey: 'anilist' });
   if (!response.ok) {
     await response.body?.cancel();
-    return null;
+    throw new Error('AniList relations are temporarily unavailable.');
   }
   const payload = await response.json();
+  if (Array.isArray(payload?.errors) && payload.errors.length) {
+    throw new Error('AniList relations are temporarily unavailable.');
+  }
   const candidates = Array.isArray(payload?.data?.Page?.media) ? payload.data.Page.media : [];
   if (!candidates.length) return null;
   const targetNorm = normalizeCompare(searchTitle);
@@ -85,7 +88,7 @@ async function matchMangaDexId(title, malId) {
     url.searchParams.set('limit', '6');
     url.searchParams.set('contentRating[]', 'safe');
     url.searchParams.append('contentRating[]', 'suggestive');
-    const response = await fetchWithRetry(url, { headers: { Accept: 'application/json' } }, { timeoutMs: 7000, retries: 0 });
+    const response = await fetchWithRetry(url, { headers: { Accept: 'application/json' } }, { timeoutMs: 7000, retries: 0, hostKey: 'mangadex' });
     if (!response.ok) {
       await response.body?.cancel();
       return null;
@@ -147,23 +150,26 @@ const watchOrderRelationTypes = new Set(['PREQUEL', 'PARENT', 'SEQUEL', 'SIDE_ST
 const relationRank = { PREQUEL: 1, PARENT: 2, SEQUEL: 3, SIDE_STORY: 4, SPIN_OFF: 5, ALTERNATIVE: 6, SUMMARY: 7 };
 
 export async function titleUniverse(type, id, { tmdb, titleMetadata, resolveCatalog = animeCatalogTitles }) {
-  return cacheMetadata(`universe:v2:${type}:${id}`, 12 * 3600000, async () => {
-    const details = await titleMetadata(type, id);
-    let collection = null;
-    if (type === 'movie' && Number.isSafeInteger(details?.belongs_to_collection?.id)) {
-      collection = await movieCollection(details.belongs_to_collection.id, tmdb).catch(() => null);
-    }
+  let fallbackCollection = null;
+  try {
+    return await cacheMetadata(`universe:v2:${type}:${id}`, 12 * 3600000, async () => {
+      const details = await titleMetadata(type, id);
+      let collection = null;
+      if (type === 'movie' && Number.isSafeInteger(details?.belongs_to_collection?.id)) {
+        collection = await movieCollection(details.belongs_to_collection.id, tmdb).catch(() => null);
+        fallbackCollection = collection;
+      }
 
-    const anime = isAnimeTitle(details);
-    const titleName = details?.title || details?.name || '';
-    let watchOrder = [];
-    let mangaHandoff = null;
-    let adaptations = [];
+      const anime = isAnimeTitle(details);
+      const titleName = details?.title || details?.name || '';
+      let watchOrder = [];
+      let mangaHandoff = null;
+      let adaptations = [];
 
-    if (anime && titleName) {
-      const rawDate = details?.first_air_date || details?.release_date || '';
-      const expectedYear = /^\d{4}/.test(rawDate) ? Number(rawDate.slice(0, 4)) : null;
-      const media = await queryAniListRelations(titleName, 'ANIME', expectedYear).catch(() => null);
+      if (anime && titleName) {
+        const rawDate = details?.first_air_date || details?.release_date || '';
+        const expectedYear = /^\d{4}/.test(rawDate) ? Number(rawDate.slice(0, 4)) : null;
+        const media = await queryAniListRelations(titleName, 'ANIME', expectedYear);
       const edges = Array.isArray(media?.relations?.edges) ? media.relations.edges : [];
       const seenNodes = new Set();
 
@@ -256,4 +262,12 @@ export async function titleUniverse(type, id, { tmdb, titleMetadata, resolveCata
       adaptations: adaptations.slice(0, 8),
     };
   });
+  } catch {
+    return {
+      collection: fallbackCollection,
+      watchOrder: [],
+      mangaHandoff: null,
+      adaptations: [],
+    };
+  }
 }

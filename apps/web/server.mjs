@@ -56,6 +56,7 @@ const allowedResponseHeaders = [
 const hopHeaders = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const SSE_MAX_LIFETIME_MS = 4 * 3600_000;
 const STREAM_PROXY_TIMEOUT_MS = 65_000;
+const activeSseResponses = new Set();
 
 function isSpaRoute(path) {
   if (!path.startsWith('/')) return false;
@@ -124,7 +125,11 @@ function forward(request, response, host, matchedPrefix) {
     pipeline(incoming, response).catch(() => response.destroy());
   });
   proxy.once('timeout', () => proxy.destroy(new Error('Upstream timeout')));
-  response.once('close', () => proxy.destroy());
+  if (isSse) activeSseResponses.add(response);
+  response.once('close', () => {
+    if (isSse) activeSseResponses.delete(response);
+    proxy.destroy();
+  });
   proxy.once('error', () => {
     if (response.destroyed) return;
     if (response.headersSent) response.destroy();
@@ -251,7 +256,12 @@ let shuttingDown = false;
 const shutdown = () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  for (const res of [...activeSseResponses]) {
+    try { if (!res.writableEnded) res.end(); } catch { /* ignore */ }
+  }
+  activeSseResponses.clear();
   server.close(() => process.exit(0));
+  server.closeIdleConnections?.();
   setTimeout(() => process.exit(1), 10000).unref();
 };
 process.on('SIGTERM', shutdown);

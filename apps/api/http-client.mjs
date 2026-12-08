@@ -213,26 +213,41 @@ export async function readJsonWithLimit(response, maxBytes = 2 * 1024 * 1024) {
 
 /**
  * @param {string | null} header
+ * @param {number} [maxMs]
  * @returns {number | null}
  */
-function parseRetryAfter(header) {
+function parseRetryAfter(header, maxMs = 5000) {
   if (!header) return null;
   const seconds = Number(header);
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(5000, Math.round(seconds * 1000));
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(maxMs, Math.round(seconds * 1000));
   const dateMs = Date.parse(header) - Date.now();
-  return Number.isFinite(dateMs) && dateMs > 0 ? Math.min(5000, dateMs) : null;
+  return Number.isFinite(dateMs) && dateMs > 0 ? Math.min(maxMs, dateMs) : null;
+}
+
+/**
+ * @param {string} [hostKey]
+ * @returns {boolean}
+ */
+export function isCircuitOpen(hostKey) {
+  if (!hostKey) return false;
+  const state = circuits.get(hostKey);
+  return Boolean(state && Date.now() < state.openUntil);
 }
 
 function assertCircuitClosed(hostKey) {
-  if (!hostKey) return;
-  const state = circuits.get(hostKey);
-  if (state && Date.now() < state.openUntil) {
+  if (isCircuitOpen(hostKey)) {
     throw Object.assign(new Error(`${hostKey} is temporarily unavailable.`), { circuitOpen: true });
   }
 }
 
 function updateCircuitFromResponse(response, config) {
   if (!config.hostKey) return;
+  if (response.status === 429) {
+    const retryAfterMs = parseRetryAfter(response.headers?.get?.('retry-after'), 120_000);
+    const cooldownMs = retryAfterMs ? Math.max(config.circuitCooldownMs, retryAfterMs) : config.circuitCooldownMs;
+    recordFailure(config.hostKey, config.circuitThreshold, cooldownMs);
+    return;
+  }
   if (response.ok || response.status < 500) {
     circuits.delete(config.hostKey);
   } else {

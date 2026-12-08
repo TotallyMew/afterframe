@@ -1,5 +1,5 @@
-import { cacheMetadata } from './metadata.mjs';
-import { fetchPublic, fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
+import { cacheMetadata, loadMetadataSnapshot, saveMetadataSnapshot } from './metadata.mjs';
+import { fetchPublic, fetchWithRetry, isCircuitOpen, readJsonWithLimit } from '../http-client.mjs';
 
 const allowedMappingHosts = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
 
@@ -142,9 +142,24 @@ export async function animeDubInfo() {
     if (!dubbed.size && !incomplete.size) throw new Error('Anime dub metadata is invalid.');
     dubsCache = { dubbed, incomplete };
     dubsExpiry = Date.now() + day;
+    void saveMetadataSnapshot('anime:dub-info:v1', { dubbed: [...dubbed], incomplete: [...incomplete] }, dubsEtag);
     return dubsCache;
-  })().catch(error => {
-    if (!dubsCache) throw error;
+  })().catch(async error => {
+    if (!dubsCache) {
+      const snapshot = await loadMetadataSnapshot('anime:dub-info:v1');
+      if (snapshot?.data) {
+        const toIdSet = list => new Set((Array.isArray(list) ? list : []).map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
+        const dubbed = toIdSet(snapshot.data.dubbed);
+        const incomplete = toIdSet(snapshot.data.incomplete);
+        if (dubbed.size || incomplete.size) {
+          dubsCache = { dubbed, incomplete };
+          dubsEtag = snapshot.etag || '';
+          dubsExpiry = Date.now() + 5 * 60_000;
+          return dubsCache;
+        }
+      }
+      throw error;
+    }
     dubsExpiry = Date.now() + 5 * 60_000;
     return dubsCache;
   }).finally(() => { dubsRequest = null; });
@@ -164,16 +179,16 @@ function recordDubFeedEntry(map, id, ep, airedAt) {
 async function consumeDubFeedResponse(feedRes, feedUnchanged, feedByAnilist, feedByMal) {
   if (feedUnchanged) {
     await feedRes.value.body?.cancel();
-    return;
+    return true;
   }
-  if (feedRes.status !== 'fulfilled') return;
+  if (feedRes.status !== 'fulfilled') return false;
   if (!feedRes.value.ok) {
     await feedRes.value.body?.cancel();
-    return;
+    return false;
   }
   dubFeedEtag = feedRes.value.headers.get('etag') || '';
-  const entries = await feedRes.value.json().catch(() => []);
-  if (!Array.isArray(entries)) return;
+  const entries = await feedRes.value.json().catch(() => null);
+  if (!Array.isArray(entries)) return false;
   for (const entry of entries) {
     const aired = Number(entry?.episode?.aired);
     const airedAt = typeof entry?.episode?.airedAt === 'string' ? entry.episode.airedAt : '';
@@ -181,6 +196,7 @@ async function consumeDubFeedResponse(feedRes, feedUnchanged, feedByAnilist, fee
     recordDubFeedEntry(feedByAnilist, Number(entry?.id), aired, airedAt);
     recordDubFeedEntry(feedByMal, Number(entry?.idMal), aired, airedAt);
   }
+  return true;
 }
 
 function recordDubScheduleEntry(entry, schedByAnilist, schedByMal) {
@@ -199,17 +215,18 @@ function recordDubScheduleEntry(entry, schedByAnilist, schedByMal) {
 async function consumeDubScheduleResponse(schedRes, schedUnchanged, schedByAnilist, schedByMal) {
   if (schedUnchanged) {
     await schedRes.value.body?.cancel();
-    return;
+    return true;
   }
-  if (schedRes.status !== 'fulfilled') return;
+  if (schedRes.status !== 'fulfilled') return false;
   if (!schedRes.value.ok) {
     await schedRes.value.body?.cancel();
-    return;
+    return false;
   }
   dubSchedEtag = schedRes.value.headers.get('etag') || '';
-  const entries = await schedRes.value.json().catch(() => []);
-  if (!Array.isArray(entries)) return;
+  const entries = await schedRes.value.json().catch(() => null);
+  if (!Array.isArray(entries)) return false;
   for (const entry of entries) recordDubScheduleEntry(entry, schedByAnilist, schedByMal);
+  return true;
 }
 
 export async function animeDubSchedules() {
@@ -231,11 +248,17 @@ export async function animeDubSchedules() {
     const schedByAnilist = schedUnchanged ? dubSchedulesCache.schedByAnilist : new Map();
     const schedByMal = schedUnchanged ? dubSchedulesCache.schedByMal : new Map();
 
-    await consumeDubFeedResponse(feedRes, feedUnchanged, feedByAnilist, feedByMal);
-    await consumeDubScheduleResponse(schedRes, schedUnchanged, schedByAnilist, schedByMal);
+    const feedOk = await consumeDubFeedResponse(feedRes, feedUnchanged, feedByAnilist, feedByMal);
+    const schedOk = await consumeDubScheduleResponse(schedRes, schedUnchanged, schedByAnilist, schedByMal);
+    if (!feedOk && !schedOk) throw new Error('Anime dub schedules are temporarily unavailable.');
 
-    dubSchedulesCache = { feedByAnilist, feedByMal, schedByAnilist, schedByMal };
-    dubSchedulesExpiry = Date.now() + scheduleTtl;
+    dubSchedulesCache = {
+      feedByAnilist: feedOk ? feedByAnilist : (dubSchedulesCache?.feedByAnilist ?? feedByAnilist),
+      feedByMal: feedOk ? feedByMal : (dubSchedulesCache?.feedByMal ?? feedByMal),
+      schedByAnilist: schedOk ? schedByAnilist : (dubSchedulesCache?.schedByAnilist ?? schedByAnilist),
+      schedByMal: schedOk ? schedByMal : (dubSchedulesCache?.schedByMal ?? schedByMal),
+    };
+    dubSchedulesExpiry = Date.now() + (feedOk && schedOk ? scheduleTtl : 5 * 60_000);
     return dubSchedulesCache;
   })().catch(error => {
     if (!dubSchedulesCache) throw error;
@@ -268,9 +291,25 @@ async function animeMappings() {
     mappingByAnilist = indexes.byAnilist;
     mappingByTmdbShow = indexes.byTmdbShow;
     mappingExpiry = Date.now() + day;
+    void saveMetadataSnapshot('anime:mappings:v1', Object.fromEntries(entries), mappingEtag);
     return mapping;
-  })().catch(error => {
-    if (!mapping) throw error;
+  })().catch(async error => {
+    if (!mapping) {
+      const snapshot = await loadMetadataSnapshot('anime:mappings:v1');
+      if (snapshot?.data && typeof snapshot.data === 'object') {
+        const entries = Object.entries(snapshot.data).filter(([key]) => /^tmdb_(?:show|movie):/.test(key));
+        if (entries.length) {
+          mapping = new Map(entries);
+          const indexes = buildMappingIndexes(entries);
+          mappingByAnilist = indexes.byAnilist;
+          mappingByTmdbShow = indexes.byTmdbShow;
+          mappingEtag = snapshot.etag || '';
+          mappingExpiry = Date.now() + 5 * 60_000;
+          return mapping;
+        }
+      }
+      throw error;
+    }
     mappingExpiry = Date.now() + 5 * 60_000;
     return mapping;
   }).finally(() => { mappingRequest = null; });
@@ -485,7 +524,8 @@ export async function animeMalSource(type, id, season, episode) {
     }, { timeoutMs: 4500, retries: 0, hostKey: 'anilist' });
     if (!response.ok) {
       await response.body?.cancel();
-      return null;
+      if (response.status === 404) return null;
+      throw new Error('AniList ID lookup is temporarily unavailable.');
     }
     return (await readJsonWithLimit(response, 256 * 1024)).data?.Media?.idMal || null;
   }).catch(() => null);
@@ -537,18 +577,17 @@ function utcDate(seconds) {
 }
 
 async function fetchAnilistSchedulePage(id, page) {
-  const response = await fetch('https://graphql.anilist.co', {
+  const response = await fetchWithRetry('https://graphql.anilist.co', {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     redirect: 'error',
     body: JSON.stringify({ query: airingScheduleQuery, variables: { id, page } }),
-    signal: AbortSignal.timeout(5500),
-  });
+  }, { timeoutMs: 5500, retries: 0, hostKey: 'anilist' });
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error('AniList schedule is unavailable.');
   }
-  return (await response.json()).data?.Media?.airingSchedule ?? null;
+  return (await readJsonWithLimit(response, 1024 * 1024)).data?.Media?.airingSchedule ?? null;
 }
 
 async function anilistAiringSchedule(id) {
@@ -808,6 +847,9 @@ export function hasEmnexKey() {
 }
 
 function fetchEmnex(url, key, timeoutMs = 12_000) {
+  if (isCircuitOpen('emnex')) {
+    return Promise.reject(Object.assign(new Error('EmnexAnime is temporarily unavailable.'), { upstreamStatus: 503, circuitOpen: true }));
+  }
   if (emnexQueueDepth >= maxEmnexQueue) {
     return Promise.reject(Object.assign(new Error('EmnexAnime queue is busy.'), { upstreamStatus: 503 }));
   }
@@ -816,22 +858,10 @@ function fetchEmnex(url, key, timeoutMs = 12_000) {
     const wait = Math.max(0, 550 - (Date.now() - lastEmnexAt));
     if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
     lastEmnexAt = Date.now();
-    let response = await fetch(url, {
+    return fetchWithRetry(url, {
       headers: { 'x-api-key': key, accept: 'application/json' },
       redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (response.status === 429) {
-      await response.body?.cancel();
-      await new Promise(resolve => setTimeout(resolve, 1100));
-      lastEmnexAt = Date.now();
-      response = await fetch(url, {
-        headers: { 'x-api-key': key, accept: 'application/json' },
-        redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    }
-    return response;
+    }, { timeoutMs, retries: 1, baseDelayMs: 1100, hostKey: 'emnex' });
   };
   const next = emnexQueue.then(run, run).finally(() => { emnexQueueDepth = Math.max(0, emnexQueueDepth - 1); });
   emnexQueue = next.then(() => undefined, () => undefined);

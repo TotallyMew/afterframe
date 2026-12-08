@@ -1,6 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { navigate, post, request, webHref } from '../catalog';
+import { navigate, post, request, RequestError, webHref } from '../catalog';
 import { Icon } from '../components';
 import { ModalToastHost, useToast } from '../Toast';
 
@@ -451,10 +451,23 @@ export function useWatchParty({
           setPanelOpen(false);
           notify({ message: 'Watch Party room ended.', tone: 'default' });
         }
-      }).catch(() => {
+      }).catch(err => {
+        if (err instanceof RequestError && err.status === 404) {
+          source.close();
+          writeStoredSession(null);
+          setRoom(null);
+          setMemberId('');
+          setMemberToken('');
+          setPanelOpen(false);
+          notify({ message: 'Watch Party ended because the server restarted.', tone: 'default' });
+        }
         // Transient network hiccup — EventSource will keep trying to reconnect
       });
     };
+
+    source.addEventListener('shutdown', () => {
+      setConnectionState('reconnecting');
+    });
 
     source.addEventListener('snapshot', event => {
       try {

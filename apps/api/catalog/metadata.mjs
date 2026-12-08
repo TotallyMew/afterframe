@@ -1,6 +1,11 @@
+import { promisify } from 'node:util';
+import { gunzip as gunzipCb, gzip as gzipCb } from 'node:zlib';
 import pg from 'pg';
-import { readTextWithLimit } from '../http-client.mjs';
+import { fetchWithRetry, readTextWithLimit } from '../http-client.mjs';
 import { imdbDataset } from './imdb-dataset.mjs';
+
+const gzip = promisify(gzipCb);
+const gunzip = promisify(gunzipCb);
 
 const database = process.env.DATABASE_URL?.trim();
 const pool = database ? new pg.Pool({ connectionString: database, max: 2, connectionTimeoutMillis: 2500, statement_timeout: 3500 }) : null;
@@ -22,9 +27,11 @@ let used = 0;
 const maxOmdbDaily = 800;
 const maxOmdbPerIpDaily = 20;
 const refreshWindow = 36 * 3600000;
-const MAX_PERSISTED_METADATA_ROWS = 5000;
+const MAX_PERSISTED_METADATA_ROWS = 10_000;
+const MAX_PERSISTED_PAYLOAD_BYTES = 1024 * 1024;
+const MAX_SNAPSHOT_GZIP_BYTES = 12 * 1024 * 1024;
 
-const PERSISTABLE_KEY_PATTERN = /^(?:title:v2:|basic:|imdb:|comics:genres$|comics:title:|comics:related:|comics:chcount:|person:|studio:|collection:|universe:|ratings-map:|related:|filler:|mal:|aniskip:|introdb:|emnex-servers:|anilist-mal:|mal-anilist:|tv-schedule-catalog:|tv-schedule-details:|release:)/;
+const PERSISTABLE_KEY_PATTERN = /^(?:title:v2:|basic:|imdb:|comics:genres$|comics:title:|comics:related:|comics:chcount:|comics:browse:|comics:readable-updates:|comics:feed:|comics:native-chapters:|comics:weeb:|comics:lector:|comics:scans:|person:|studio:|collection:|universe:|ratings-map:|related:|filler:|mal:|aniskip:|introdb:|emnex-servers:|anilist-mal:|mal-anilist:|anilist-schedule:|weekly-anime:|anime-season:|weekly-tv:|trending:|discover:|tv-schedule-catalog:|tv-schedule-details:|release:)/;
 
 export function isPersistableMetadataKey(key) {
   return typeof key === 'string' && key.length <= 240 && PERSISTABLE_KEY_PATTERN.test(key);
@@ -36,12 +43,44 @@ async function dbQuery(sql, values) {
     schema ??= pool.query(`CREATE TABLE IF NOT EXISTS afterframe_metadata (
       cache_key text PRIMARY KEY, payload jsonb NOT NULL, expires_at timestamptz NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS afterframe_metadata_expires ON afterframe_metadata (expires_at)`).catch(error => { schema = undefined; throw error; });
+    CREATE INDEX IF NOT EXISTS afterframe_metadata_expires ON afterframe_metadata (expires_at);
+    CREATE TABLE IF NOT EXISTS afterframe_snapshots (
+      snapshot_key text PRIMARY KEY, payload bytea NOT NULL, etag text, updated_at bigint NOT NULL
+    )`).catch(error => { schema = undefined; throw error; });
     await schema;
     return await pool.query(sql, values);
   } catch {
     return undefined;
   }
+}
+
+export async function loadMetadataSnapshot(key) {
+  if (!pool || typeof key !== 'string' || !key || key.length > 120) return null;
+  const result = await dbQuery('SELECT payload, etag, updated_at FROM afterframe_snapshots WHERE snapshot_key = $1', [key]);
+  const row = result?.rows?.[0];
+  if (!row?.payload) return null;
+  try {
+    const raw = await gunzip(row.payload);
+    return {
+      data: JSON.parse(raw.toString('utf8')),
+      etag: row.etag || '',
+      updatedAt: Number(row.updated_at) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveMetadataSnapshot(key, data, etag = '') {
+  if (!pool || typeof key !== 'string' || !key || key.length > 120) return;
+  try {
+    const compressed = await gzip(Buffer.from(JSON.stringify(data), 'utf8'));
+    if (compressed.byteLength > MAX_SNAPSHOT_GZIP_BYTES) return;
+    await dbQuery(`
+      INSERT INTO afterframe_snapshots (snapshot_key, payload, etag, updated_at) VALUES ($1, $2, $3, $4)
+      ON CONFLICT (snapshot_key) DO UPDATE SET payload = EXCLUDED.payload, etag = EXCLUDED.etag, updated_at = EXCLUDED.updated_at`,
+    [key, compressed, etag || '', Date.now()]);
+  } catch { /* Snapshot persistence is best-effort. */ }
 }
 
 const memoryLimit = 600;
@@ -61,6 +100,14 @@ export function peekMetadata(key) {
   return saved.payload;
 }
 
+export async function readStaleMetadata(key) {
+  const saved = memory.get(key);
+  if (saved) return saved.payload;
+  if (!isPersistableMetadataKey(key)) return undefined;
+  const result = await dbQuery('SELECT payload FROM afterframe_metadata WHERE cache_key = $1', [key]);
+  return result?.rows?.[0]?.payload;
+}
+
 export function closeMetadataPool() {
   return pool?.end();
 }
@@ -68,7 +115,7 @@ export function closeMetadataPool() {
 function persistMetadata(key, payload, expires) {
   if (!pool || !isPersistableMetadataKey(key) || (writes.size >= 100 && !writes.has(key))) return;
   const serialized = JSON.stringify(payload);
-  if (Buffer.byteLength(serialized, 'utf8') > 512 * 1024) return;
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSISTED_PAYLOAD_BYTES) return;
   const write = (writes.get(key) || Promise.resolve()).then(() => dbQuery(`
     INSERT INTO afterframe_metadata (cache_key, payload, expires_at) VALUES ($1, $2, $3)
     ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at`,
@@ -170,10 +217,14 @@ export async function imdbRating(id, strict = false, clientIp = '') {
   });
 }
 
-function requestOmdb(key, id) {
+function requestOmdb(key, id, useCircuit = true) {
   const url = new URL('https://www.omdbapi.com/');
   url.search = new URLSearchParams({ apikey: key, i: id }).toString();
-  return fetch(url, { redirect: 'error', signal: AbortSignal.timeout(4000) });
+  return fetchWithRetry(url, { redirect: 'error' }, {
+    timeoutMs: 4000,
+    retries: 0,
+    hostKey: useCircuit ? 'omdb' : undefined,
+  });
 }
 
 export function hasOmdbKey() {
@@ -187,7 +238,7 @@ export function setOmdbKey(key) {
 }
 
 export async function validateOmdbKey(key) {
-  const response = await requestOmdb(key, 'tt0111161');
+  const response = await requestOmdb(key, 'tt0111161', false);
   const data = await response.json().catch(() => null);
   if (response.status === 429 || /limit/i.test(data?.Error || '')) {
     return { status: 429, error: 'OMDb has reached its request limit. Try again later.' };
@@ -265,18 +316,21 @@ async function refreshMetadataRows(rows, refreshTitle, index = 0) {
   await refreshMetadataRows(rows, refreshTitle, index + 1);
 }
 
-export function refreshMetadataPeriodically(refreshTitle) {
-  if (!pool) return () => {};
+export function refreshMetadataPeriodically(refreshTitle, extraRefresh = null) {
+  if (!pool && !extraRefresh) return () => {};
   const timer = setInterval(async () => {
-    await dbQuery("DELETE FROM afterframe_metadata WHERE expires_at < now() - interval '24 hours'");
-    await dbQuery(`DELETE FROM afterframe_metadata WHERE cache_key IN (
-      SELECT cache_key FROM afterframe_metadata ORDER BY expires_at DESC OFFSET $1
-    )`, [MAX_PERSISTED_METADATA_ROWS]);
-    const result = await dbQuery(`SELECT cache_key FROM afterframe_metadata
-      WHERE (cache_key LIKE 'title:v2:%' OR cache_key LIKE 'imdb:%')
-      AND expires_at <= now() AND expires_at >= $1
-      ORDER BY expires_at LIMIT 12`, [new Date(Date.now() - refreshWindow)]);
-    await refreshMetadataRows(result?.rows || [], refreshTitle);
+    if (pool) {
+      await dbQuery("DELETE FROM afterframe_metadata WHERE expires_at < now() - interval '7 days'");
+      await dbQuery(`DELETE FROM afterframe_metadata WHERE cache_key IN (
+        SELECT cache_key FROM afterframe_metadata ORDER BY expires_at DESC OFFSET $1
+      )`, [MAX_PERSISTED_METADATA_ROWS]);
+      const result = await dbQuery(`SELECT cache_key FROM afterframe_metadata
+        WHERE (cache_key LIKE 'title:v2:%' OR cache_key LIKE 'imdb:%')
+        AND expires_at <= now() AND expires_at >= $1
+        ORDER BY expires_at LIMIT 12`, [new Date(Date.now() - refreshWindow)]);
+      await refreshMetadataRows(result?.rows || [], refreshTitle);
+    }
+    if (extraRefresh) await extraRefresh().catch(() => {});
   }, 30 * 60000);
   timer.unref();
   return () => clearInterval(timer);

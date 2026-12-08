@@ -29,16 +29,25 @@ self.addEventListener('message', event => {
 
 async function navigationResponse(event) {
   const cache = await caches.open(SHELL_CACHE);
+  let serverError = false;
+  let lastResponse = null;
   try {
-    const response = await event.preloadResponse || await fetch(event.request);
+    let response = await event.preloadResponse || await fetch(event.request);
+    if (response.status >= 500) {
+      await new Promise(resolve => setTimeout(resolve, 900));
+      response = await fetch(event.request);
+    }
     if (response.ok || response.status < 500) return response;
+    serverError = true;
+    lastResponse = response;
   } catch { /* The same shell also opens saved reader deep links. */ }
   const shell = await cache.match('/');
   if (shell) {
     const path = new URL(event.request.url).pathname;
-    if (path === '/' || path === '/home') return Response.redirect(new URL('/downloads', self.location.origin), 302);
+    if (!serverError && (path === '/' || path === '/home')) return Response.redirect(new URL('/downloads', self.location.origin), 302);
     return shell;
   }
+  if (lastResponse) return lastResponse;
   return new Response('Afterframe is unavailable. Reconnect once to prepare offline reading.', {
     status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' },
   });

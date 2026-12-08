@@ -2,7 +2,7 @@ import { cacheMetadata } from './metadata.mjs';
 import { animeCatalogTitles, animeDubInfo, animeVirtualSeasonPlan } from './anime.mjs';
 import { recommendationProfile } from '@afterframe/shared/library';
 import { malRating } from './mal.mjs';
-import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
+import { fetchWithRetry, isCircuitOpen, readJsonWithLimit } from '../http-client.mjs';
 
 function buildShownSet(library, excluded) {
   const shown = new Set(excluded);
@@ -492,4 +492,25 @@ export async function seasonalAnime(params, tmdb = null, tmdbEnabled = false) {
   });
   await enrichSeasonalResults(results, tmdb, tmdbEnabled);
   return { results, nextPage };
+}
+
+const orderedSeasons = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
+
+export async function prewarmSeasonalAnime(now = Date.now(), tmdb = null, tmdbEnabled = false) {
+  if (isCircuitOpen('anilist')) return;
+  const date = new Date(now);
+  const seasonIndex = Math.floor(date.getUTCMonth() / 3);
+  const year = date.getUTCFullYear();
+  const nextIndex = (seasonIndex + 1) % 4;
+  const nextYear = nextIndex === 0 ? year + 1 : year;
+  const queries = [
+    new URLSearchParams({ season: orderedSeasons[seasonIndex], year: String(year), sort: 'POPULARITY_DESC', page: '1' }),
+    new URLSearchParams({ season: orderedSeasons[seasonIndex], year: String(year), sort: 'POPULARITY_DESC', page: '2' }),
+    new URLSearchParams({ season: orderedSeasons[nextIndex], year: String(nextYear), sort: 'POPULARITY_DESC', page: '1' }),
+    new URLSearchParams({ sort: 'POPULARITY_DESC', page: '1' }),
+  ];
+  for (const params of queries) {
+    if (isCircuitOpen('anilist')) break;
+    await seasonalAnime(params, tmdb, tmdbEnabled).catch(() => {});
+  }
 }

@@ -1,5 +1,5 @@
 import { cacheMetadata } from './metadata.mjs';
-import { readTextWithLimit } from '../http-client.mjs';
+import { fetchWithRetry, readTextWithLimit } from '../http-client.mjs';
 
 function configuration() {
   const raw = process.env.ANIME_SCRAPER_URL?.trim();
@@ -31,15 +31,14 @@ export async function fetchAnimeScraper(path, { media = false, range = '' } = {}
   const target = new URL(path, config.origin);
   if (target.origin !== config.origin || !target.pathname.startsWith(media ? '/v1/media/' : '/v1/catalog/'))
     throw new Error('Invalid scraper path.');
-  const response = await fetch(target, {
+  const response = await fetchWithRetry(target, {
     headers: {
       accept: media ? '*/*' : 'application/json',
       ...(config.key ? { 'x-api-key': config.key } : {}),
       ...(range ? { range } : {}),
     },
     redirect: 'error',
-    signal: AbortSignal.timeout(media ? 20000 : 45000),
-  });
+  }, { timeoutMs: media ? 20000 : 24000, retries: 0, hostKey: 'anime-scraper' });
   if (!response.ok && response.status !== 416) {
     await response.body?.cancel();
     throw Object.assign(new Error('Anime scraper is unavailable.'), { upstreamStatus: response.status });

@@ -999,6 +999,31 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     };
   }, [refresh]);
 
+  useEffect(() => {
+    if (state !== 'unavailable') return;
+    const delays = [3_000, 8_000, 20_000, 60_000];
+    let attempt = 0;
+    let timer = 0;
+    let cancelled = false;
+    const schedule = () => {
+      if (cancelled) return;
+      const delay = delays[Math.min(attempt, delays.length - 1)];
+      timer = window.setTimeout(() => {
+        attempt += 1;
+        if (!document.hidden && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          void refresh().finally(schedule);
+        } else {
+          schedule();
+        }
+      }, delay);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [state, refresh]);
+
   function removeDeferred(edit: DeferredEdit) {
     setDeferred(current => {
       const next = current.filter(entry => entry.accountId !== edit.accountId || entry.key !== edit.key || entry.kind !== edit.kind || entry.at !== edit.at);

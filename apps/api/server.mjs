@@ -5,9 +5,9 @@ import { pipeline } from 'node:stream/promises';
 import { catalogFilters, isAnimeTitle, matchesCatalog } from '@afterframe/shared/discover';
 import { archiveEdition, archiveIdPattern } from './catalog/archive.mjs';
 import { accountApi, accountStorageHealth, clientAddress, closeAccountStorage, currentAccount, readLibrary, saveProviderCredential } from './accounts/accounts.mjs';
-import { recommendations, seasonalAnime, seededRecommendations } from './catalog/discovery.mjs';
+import { prewarmSeasonalAnime, recommendations, seasonalAnime, seededRecommendations } from './catalog/discovery.mjs';
 import { movieCollection, titleUniverse } from './catalog/relations.mjs';
-import { weeklyAiringSchedule } from './catalog/airing.mjs';
+import { prewarmAnimeSchedule, weeklyAiringSchedule } from './catalog/airing.mjs';
 import { monitorReleases } from './catalog/releases.mjs';
 import { animeFillerGuide } from './catalog/filler.mjs';
 import { resolveMalImportEntries, validMalEntry } from './catalog/mal-import.mjs';
@@ -929,10 +929,17 @@ export async function startApiServer() {
   await initBudgetStore();
   imdbDataset.start();
   const server = createApiServer();
+  const prewarmHotAnime = async () => {
+    const tmdbClient = hasTmdbCredential() ? tmdb : null;
+    await prewarmAnimeSchedule(Date.now(), tmdbClient);
+    await prewarmSeasonalAnime(Date.now(), tmdbClient, Boolean(tmdbClient));
+  };
   const stopRefresh = refreshMetadataPeriodically(async key => {
     const match = key.match(/^title:v2:(movie|tv):(\d{1,10}):(\d{0,4})$/);
     if (match && hasTmdbCredential()) await titleMetadata(match[1], match[2], match[3], true);
-  });
+  }, prewarmHotAnime);
+  const warmupTimer = setTimeout(() => { void prewarmHotAnime().catch(() => {}); }, 15_000);
+  warmupTimer.unref();
   const stopReleases = monitorReleases(
     async id => {
       const details = await cacheMetadata(`release:${id}`, 10 * 60000, () => tmdb(`/tv/${id}`, { language: 'en-US' }));
@@ -949,12 +956,15 @@ export async function startApiServer() {
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearTimeout(warmupTimer);
     stopRefresh();
     stopReleases();
+    realtimeHub.closeAll();
     server.close(async () => {
       await Promise.allSettled([closeBudgetStore(), closeAccountStorage(), closeMetadataPool(), imdbDataset.close()]);
       process.exit(0);
     });
+    server.closeIdleConnections?.();
     setTimeout(() => process.exit(1), 10000).unref();
   };
   process.on('SIGTERM', shutdown);

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { navigate, playHref, post, titleHref, webHref, type Title } from './catalog';
+import { navigate, playHref, post, request, RequestError, titleHref, webHref, type Title } from './catalog';
 import { PageHeading } from './Catalogue';
 import { Artwork, Icon } from './components';
 import { effectiveWatchStatus, savedRating, type Library, type LibraryControls, type SavedTitle } from './library';
@@ -436,6 +436,15 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
   useEffect(() => {
     if (!activePair?.code || typeof EventSource === 'undefined') return;
     const source = new EventSource(`/api/pair/${activePair.code}/events`);
+    source.onerror = () => {
+      void request(`/api/pair/${activePair.code}`).catch(err => {
+        if (err instanceof RequestError && err.status === 404) {
+          source.close();
+          writeActiveTvPair(null);
+          flashHud('TV pairing expired — re-pair in Couch Mode', 'Remote');
+        }
+      });
+    };
     source.addEventListener('command', event => {
       try {
         const cmd = JSON.parse((event as MessageEvent).data) as { type: string; action?: string; href?: string };

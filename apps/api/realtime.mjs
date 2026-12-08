@@ -95,6 +95,7 @@ export function createRealtimeHub(options = {}) {
   const parties = new Map();
   const pairs = new Map();
   const sseByIp = new Map();
+  const activeSseCleanups = new Set();
   let totalSseClients = 0;
 
   function acquireSseSlot(clientIp) {
@@ -486,6 +487,7 @@ export function createRealtimeHub(options = {}) {
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      activeSseCleanups.delete(cleanup);
       clearInterval(keepalive);
       clearTimeout(lifetime);
       room.clients.delete(response);
@@ -521,6 +523,7 @@ export function createRealtimeHub(options = {}) {
       try { if (!response.writableEnded) response.end?.(); } catch { /* ignore */ }
     }, maxSseLifetimeMs);
     lifetime.unref();
+    activeSseCleanups.add(cleanup);
     request.once('close', cleanup);
     return true;
   }
@@ -663,6 +666,7 @@ export function createRealtimeHub(options = {}) {
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      activeSseCleanups.delete(cleanup);
       clearInterval(keepalive);
       clearTimeout(lifetime);
       session.clients.delete(response);
@@ -682,8 +686,35 @@ export function createRealtimeHub(options = {}) {
       try { if (!response.writableEnded) response.end?.(); } catch { /* ignore */ }
     }, maxSseLifetimeMs);
     lifetime.unref();
+    activeSseCleanups.add(cleanup);
     request.once('close', cleanup);
     return true;
+  }
+
+  function closeAll() {
+    for (const room of parties.values()) {
+      clearRoomTimers(room);
+      for (const res of [...room.clients]) {
+        writeSse(res, 'shutdown', { reason: 'restart' });
+        try { if (!res.writableEnded) res.end?.(); } catch { /* ignore */ }
+      }
+      room.clients.clear();
+    }
+    for (const session of pairs.values()) {
+      for (const res of [...session.clients]) {
+        writeSse(res, 'shutdown', { reason: 'restart' });
+        try { if (!res.writableEnded) res.end?.(); } catch { /* ignore */ }
+      }
+      session.clients.clear();
+    }
+    for (const cleanup of [...activeSseCleanups]) {
+      try { cleanup(); } catch { /* ignore */ }
+    }
+    activeSseCleanups.clear();
+    parties.clear();
+    pairs.clear();
+    sseByIp.clear();
+    totalSseClients = 0;
   }
 
   return {
@@ -700,6 +731,7 @@ export function createRealtimeHub(options = {}) {
     updatePairNowPlaying,
     sendPairCommand,
     subscribePair,
+    closeAll,
   };
 }
 

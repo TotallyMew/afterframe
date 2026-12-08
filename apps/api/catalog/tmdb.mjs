@@ -330,8 +330,8 @@ export async function studioMetadata(id, page = 1) {
   return cacheMetadata(`studio:v1:${id}:${page}`, 6 * 3600000, async () => {
     const [company, movies, tv] = await Promise.all([
       tmdb(`/company/${id}`),
-      tmdb('/discover/movie', { language: 'en-US', with_companies: String(id), sort_by: 'popularity.desc', include_adult: 'false', page }).catch(() => ({ results: [], total_pages: 0 })),
-      tmdb('/discover/tv', { language: 'en-US', with_companies: String(id), sort_by: 'popularity.desc', include_adult: 'false', page }).catch(() => ({ results: [], total_pages: 0 })),
+      tmdb('/discover/movie', { language: 'en-US', with_companies: String(id), sort_by: 'popularity.desc', include_adult: 'false', page }),
+      tmdb('/discover/tv', { language: 'en-US', with_companies: String(id), sort_by: 'popularity.desc', include_adult: 'false', page }),
     ]);
     const movieItems = (movies.results ?? []).filter(item => !item.adult).map(item => ({ ...item, media_type: 'movie' }));
     const tvItems = (tv.results ?? []).filter(item => !item.adult).map(item => ({ ...item, media_type: 'tv' }));
