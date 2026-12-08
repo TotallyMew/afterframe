@@ -1,6 +1,6 @@
 import { isAnime } from '@afterframe/shared/discover';
 import { isSpecialEpisodeKey } from '@afterframe/shared/library';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { today, type Comic, type Details, type Title } from './catalog';
 import { FieldError } from './Feedback';
 import type { FillerGuide } from './filler';
@@ -404,7 +404,7 @@ function readStoredMangaPace(): number {
   try {
     const raw = localStorage.getItem(MANGA_PACE_STORAGE_KEY);
     const parsed = Number(raw);
-    if (MANGA_PACE_PRESETS.includes(parsed as typeof MANGA_PACE_PRESETS[number])) return parsed;
+    if (Number.isFinite(parsed) && parsed >= 0.1 && parsed <= 1000) return parsed;
   } catch { /* Storage is optional. */ }
   return 5;
 }
@@ -649,6 +649,16 @@ export function MangaPacingEstimator({
   isPreview?: boolean;
 }>) {
   const [chaptersPerDay, setChaptersPerDay] = useState<number>(readStoredMangaPace);
+  const [customPace, setCustomPace] = useState(() => String(readStoredMangaPace()));
+  const [usingCustomPace, setUsingCustomPace] = useState(() => !MANGA_PACE_PRESETS.some(rate => rate === readStoredMangaPace()));
+  const [customError, setCustomError] = useState(false);
+  const [announcedError, setAnnouncedError] = useState('');
+  const paceId = useId();
+  const errorMessage = 'Enter a pace from 0.1 to 1,000 chapters per day.';
+  useEffect(() => {
+    const timer = setTimeout(() => setAnnouncedError(customError ? errorMessage : ''), customError ? 500 : 0);
+    return () => clearTimeout(timer);
+  }, [customError]);
   const recent = library.reading[item.key];
   const isCompleted = library.saved[item.key]?.watchStatus === 'completed';
 
@@ -683,18 +693,47 @@ export function MangaPacingEstimator({
       estimate={estimate}
       unit="chapter"
       dailyMinutes={dailyMinutes}
-      pace={String(chaptersPerDay)}
-      options={MANGA_PACE_PRESETS.map(rate => ({
-        value: String(rate),
-        label: rate === 1 ? '1 chapter a day' : `${rate} chapters a day`,
-      }))}
-      onPaceChange={value => {
-        const parsed = Number(value);
-        if (Number.isFinite(parsed) && parsed > 0) {
-          setChaptersPerDay(parsed);
-          writeStoredPace(MANGA_PACE_STORAGE_KEY, String(parsed));
-        }
-      }}
+      paceControls={<fieldset className="af-series-pace">
+        <legend id={`${paceId}-label`}>Daily pace</legend>
+        <AfSelect
+          id={`${paceId}-preset`}
+          ariaLabelledBy={`${paceId}-label`}
+          className="af-pacing-select"
+          value={usingCustomPace ? 'custom' : String(chaptersPerDay)}
+          options={[
+            ...MANGA_PACE_PRESETS.map(rate => ({ value: String(rate), label: rate === 1 ? '1 chapter a day' : `${rate} chapters a day` })),
+            { value: 'custom', label: 'Custom pace' },
+          ]}
+          onChange={value => {
+            setCustomError(false);
+            setUsingCustomPace(value === 'custom');
+            if (value === 'custom') { setCustomPace(String(chaptersPerDay)); return; }
+            const parsed = Number(value);
+            if (!MANGA_PACE_PRESETS.some(rate => rate === parsed)) return;
+            setChaptersPerDay(parsed);
+            writeStoredPace(MANGA_PACE_STORAGE_KEY, String(parsed));
+          }}
+        />
+        {usingCustomPace && <>
+          <label className="af-custom-pace-label" htmlFor={`${paceId}-custom`}>Chapters per day</label>
+          <p id={`${paceId}-help`} className="af-meta">0.1–1,000 chapters per day. Use 0.5 for one chapter every other day.</p>
+          <input id={`${paceId}-custom`} className="af-input af-custom-pace af-manga-custom-pace" type="number" name="chaptersPerDay"
+            min="0.1" max="1000" step="any" required inputMode="decimal" enterKeyHint="done" value={customPace}
+            aria-invalid={customError} aria-describedby={`${paceId}-help${customError ? ` ${paceId}-error` : ''}`}
+            onChange={event => {
+              const value = event.currentTarget.value;
+              setCustomPace(value);
+              const parsed = Number(value);
+              if (!Number.isFinite(parsed) || parsed < 0.1 || parsed > 1000) return;
+              setChaptersPerDay(parsed);
+              writeStoredPace(MANGA_PACE_STORAGE_KEY, String(parsed));
+              setCustomError(false);
+            }}
+            onBlur={event => setCustomError(!event.currentTarget.validity.valid)} />
+          {customError && <p id={`${paceId}-error`} className="af-inline-message af-inline-message-error af-field-error">{errorMessage}</p>}
+        </>}
+        <span className="sr-only" role="status" aria-atomic="true">{announcedError}</span>
+      </fieldset>}
       explanation={`Uses ${minutesPerChapter} minutes per chapter, ${paceBasis}.`}
     />
   );

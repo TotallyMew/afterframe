@@ -3264,6 +3264,7 @@ a.af-heatmap-cell:active { transform: scale(.96); }
 .af-pace-modes label:has(input:not(:disabled)):hover span { border-color: var(--af-secondary-ink); }
 .af-custom-pace-label { font-size: var(--af-type-secondary); }
 .af-custom-pace { inline-size: 100%; min-block-size: var(--af-touch-control); font-size: var(--af-type-secondary); }
+.af-manga-custom-pace { min-block-size: max(3rem, var(--af-touch-control)); font-size: max(1rem, var(--af-type-secondary)); }
 .af-pacing-select, .af-pacing-select .af-select-trigger { width: 100%; }
 .af-pacing-select .af-select-trigger { font-weight: 500; }
 .af-pacing-explain-toggle {

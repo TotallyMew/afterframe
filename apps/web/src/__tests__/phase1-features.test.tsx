@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Comic, Details, Title } from '../catalog';
 import { computeLibraryStats, type Library, type SavedTitle } from '../library';
@@ -216,6 +216,74 @@ describe('Binge & Pacing Estimator (#7) and Reading Stats (#54)', () => {
     expect(screen.getByText('About 24 min today')).toBeTruthy();
     rerender(<SeriesPacingEstimator item={item} details={{ id: 3 }} watchedCount={28} totalEpisodes={28} library={baseLibrary} />);
     expect(screen.queryByRole('region', { name: 'Time to finish estimator' })).toBeNull();
+  });
+
+  it('accepts fractional custom manga pace, updates the estimate, and restores it after remount', async () => {
+    const comic: Comic = { key: 'comic-c2', id: 'c2', type: 'comic', title: 'Solo Leveling', format: 'manhwa' };
+    render(<MangaPacingEstimator item={comic} totalChapters={110} library={baseLibrary} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust pace' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Daily pace' }));
+    const custom = await screen.findByRole('option', { name: 'Custom pace' });
+    fireEvent.pointerDown(custom); fireEvent.mouseUp(custom); fireEvent.click(custom);
+    const input = screen.getByRole('spinbutton', { name: 'Chapters per day' });
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    fireEvent.change(input, { target: { value: '0.5' } });
+    expect(screen.getByText('About 3 min per day')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: `Finish around ${computeFinishEstimate({ remainingUnits: 100, minutesPerUnit: 6, unitsPerDay: 0.5 })?.finishDateLabel}` })).toBeTruthy();
+    fireEvent.change(input, { target: { value: '12.5' } });
+    expect(screen.getByText('About 1h 15m per day')).toBeTruthy();
+    expect(localStorage.getItem('afterframe.pacing.manga')).toBe('12.5');
+    cleanup();
+    render(<MangaPacingEstimator item={comic} totalChapters={110} library={baseLibrary} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust pace' }));
+    expect((screen.getByRole('spinbutton', { name: 'Chapters per day' }) as HTMLInputElement).value).toBe('12.5');
+    expect(screen.getByText('About 1h 15m per day')).toBeTruthy();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Daily pace' }));
+    const preset = await screen.findByRole('option', { name: '2 chapters a day' });
+    fireEvent.pointerDown(preset); fireEvent.mouseUp(preset); fireEvent.click(preset);
+    expect(screen.queryByRole('spinbutton', { name: 'Chapters per day' })).toBeNull();
+    expect(localStorage.getItem('afterframe.pacing.manga')).toBe('2');
+    expect(screen.getByText('About 12 min per day')).toBeTruthy();
+  });
+
+  it('validates custom manga pace on blur and retains the last valid pace while editing', async () => {
+    localStorage.setItem('afterframe.pacing.manga', '2.5');
+    const comic: Comic = { key: 'comic-c2', id: 'c2', type: 'comic', title: 'Solo Leveling', format: 'manhwa' };
+    render(<MangaPacingEstimator item={comic} totalChapters={110} library={baseLibrary} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust pace' }));
+    const input = screen.getByRole('spinbutton', { name: 'Chapters per day' });
+    const heading = screen.getByRole('heading', { name: /^Finish/ }).textContent;
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    expect(screen.queryByText(/Enter a pace from/)).toBeNull();
+    for (const value of ['', '0', '-1', '1001']) {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.blur(input);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByText(/Enter a pace from/, { selector: '.af-field-error' })).toBeTruthy();
+      expect(input.getAttribute('aria-describedby')).toContain('-error');
+      expect(screen.getByRole('heading', { name: /^Finish/ }).textContent).toBe(heading);
+      expect(localStorage.getItem('afterframe.pacing.manga')).toBe('2.5');
+    }
+    await waitFor(() => expect(screen.getAllByRole('status').some(region => region.textContent?.includes('Enter a pace from'))).toBe(true));
+    fireEvent.change(input, { target: { value: '0.1' } });
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    expect(input.getAttribute('aria-describedby')).not.toContain('-error');
+    expect(screen.queryByText(/Enter a pace from/, { selector: '.af-field-error' })).toBeNull();
+    expect(localStorage.getItem('afterframe.pacing.manga')).toBe('0.1');
+    fireEvent.change(input, { target: { value: '1000' } });
+    expect(localStorage.getItem('afterframe.pacing.manga')).toBe('1000');
+  });
+
+  it('ignores corrupt or out-of-range stored manga pace values', () => {
+    const comic: Comic = { key: 'comic-c2', id: 'c2', type: 'comic', title: 'Solo Leveling', format: 'manhwa' };
+    for (const pace of ['invalid', 'Infinity', '0', '-1', '1001']) {
+      localStorage.setItem('afterframe.pacing.manga', pace);
+      render(<MangaPacingEstimator item={comic} totalChapters={110} library={baseLibrary} />);
+      expect(screen.getByText('About 30 min per day')).toBeTruthy();
+      expect(screen.queryByRole('spinbutton', { name: 'Chapters per day' })).toBeNull();
+      cleanup();
+    }
   });
 
   it('preserves sub-minute rates, guards NaN inputs, and formats multi-day runtimes in hours', () => {
