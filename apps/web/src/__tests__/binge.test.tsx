@@ -1,10 +1,10 @@
 import { createRef } from 'react';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BingeEmbed, buildBingeEmbedUrl } from '../player/BingeEmbed';
 import { bingeOrigin } from '../player/types';
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 it('uses TMDB episode routes without app credentials and excludes specials', () => {
   expect(new URL(buildBingeEmbedUrl('tv', 1396, 2, 3)!).pathname).toBe('/embed/tv/1396/2/3');
   expect(buildBingeEmbedUrl('tv', 1396, 0, 1)).toBeNull();
@@ -31,4 +31,22 @@ it('accepts progress only from the exact provider origin and iframe window', asy
   expect(onPlayback).toHaveBeenCalledWith({ currentTime: 30, duration: 120, paused: true }, 'time');
   expect(ref.current!.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-presentation');
   expect(ref.current!.getAttribute('referrerpolicy')).toBe('no-referrer');
+});
+it('triggers failover when playback stalls while unpaused, but not while paused', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ providers: { binge: true } }));
+  const ref = createRef<HTMLIFrameElement>(), onStatus = vi.fn();
+  render(<BingeEmbed frameRef={ref} title="Test" type="movie" id={550} anime={false} audio="english" startAt={0} skipIntro={false} skipOutro={false} onStatus={onStatus} onPlayback={vi.fn()} />);
+  await act(async () => {});
+  const send = (event: string, info: unknown = null) => act(() => window.dispatchEvent(new MessageEvent('message', {
+    origin: bingeOrigin, source: ref.current!.contentWindow, data: { source: 'bingeapi_player', event, info },
+  })));
+  send('duration', 120);
+  send('play');
+  send('pause');
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(onStatus).toHaveBeenLastCalledWith({ message: '', canRetry: false });
+  send('play');
+  act(() => vi.advanceTimersByTime(25_000));
+  expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ canRetry: true }));
 });

@@ -14,6 +14,40 @@ export const animePlayers = {
 
 export type AnimeProvider = keyof typeof animePlayers;
 
+export function eligibleEmbedProviders(opts: {
+  animeEligible: boolean;
+  mediaType: MediaType;
+  season?: number;
+}): AnimeProvider[] {
+  const canUseBinge = opts.mediaType === 'movie' || (opts.season ?? 1) > 0;
+  const base: AnimeProvider[] = opts.animeEligible
+    ? ['emnex', 'cinesrc', 'aniflow', 'binge']
+    : ['cinesrc', 'aniflow', 'binge'];
+  return canUseBinge ? base : base.filter(provider => provider !== 'binge');
+}
+
+export function pickInitialProvider(
+  initialProvider: AnimeProvider | null,
+  eligible: readonly AnimeProvider[],
+): AnimeProvider {
+  if (initialProvider && eligible.includes(initialProvider)) return initialProvider;
+  return eligible[0] ?? 'cinesrc';
+}
+
+export function nextUntriedProvider(
+  current: AnimeProvider,
+  failed: ReadonlySet<AnimeProvider>,
+  eligible: readonly AnimeProvider[],
+): AnimeProvider | null {
+  if (!eligible.length) return null;
+  const startIdx = eligible.indexOf(current);
+  for (let offset = 1; offset <= eligible.length; offset++) {
+    const candidate = eligible[(startIdx + offset) % eligible.length];
+    if (candidate !== current && !failed.has(candidate)) return candidate;
+  }
+  return null;
+}
+
 export interface EmnexSubtitle {
   lang: string;
   url: string;

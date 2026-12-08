@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlayerPage, parsePlayerRoute, playerTitleKey } from '../PlayerPage';
+import { eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider } from '../player/types';
 import type { LibraryControls } from '../library';
 
 function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls {
@@ -101,7 +102,7 @@ describe('PlayerPage regressions', () => {
     window.location.hash = '';
   });
 
-  it('falls back through AniFlow to BingeAPI and stops automatic switching on final failure', async () => {
+  it('falls back through AniFlow to BingeAPI and stops automatic switching on final failure without manual switch or reload buttons', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
       String(input).startsWith('/api/movie/550')
         ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
@@ -112,11 +113,16 @@ describe('PlayerPage regressions', () => {
     const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={controls} />);
     await act(async () => {});
     expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
-    act(() => vi.advanceTimersByTime(19_999));
+    // At 8s slow threshold, keep loading without popping up manual recovery controls
+    act(() => vi.advanceTimersByTime(8_000));
+    expect(container.querySelector('.af-embed-recovery')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
+    act(() => vi.advanceTimersByTime(11_999));
     expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
     await act(async () => vi.advanceTimersByTime(1));
     const frame = container.querySelector('iframe')!;
     expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
+    expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
     const message = (type: string, currentTime: number) => act(() => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://api.aniflow.cc', source: frame.contentWindow,
       data: { type: 'PLAYER_EVENT', data: { type, currentTime, duration: 8340, paused: type === 'pause' || type === 'ended' } },
@@ -132,9 +138,9 @@ describe('PlayerPage regressions', () => {
     await act(async () => { message('error', 8340); });
     await act(async () => vi.advanceTimersByTime(60_000));
     expect(container.querySelector('iframe')).toBeNull();
-    expect(screen.getByText(/BingeAPI is disabled/)).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: /Reload/ }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole('button', { name: /Switch to CineSrc|Try fallback source/ }).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Playback unavailable/)).toBeTruthy();
+    expect(screen.getByText(/All playback sources failed/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
   });
 
   it('hides idle TV controls despite retained focus or hover and restores remote navigation', async () => {
@@ -821,6 +827,10 @@ describe('PlayerPage regressions', () => {
   });
 
   it('waits a short buffer after the intro starts before auto-skipping while keeping manual Skip available', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
@@ -1112,5 +1122,289 @@ describe('PlayerPage regressions', () => {
     });
     // Must not call startLoad() on a fatal manifest load error (which is a no-op in hls.js)
     expect(startLoadSpy).not.toHaveBeenCalled();
+  });
+
+  it('auto-switches from BingeAPI back around through CineSrc and AniFlow on subsequent episodes', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
+      if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
+        return Response.json({
+          id: 1396, name: 'Breaking Bad', original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 2 }],
+        });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return Response.json({
+          episodes: [
+            { season_number: 1, episode_number: 1, name: 'Pilot', air_date: '2008-01-20' },
+            { season_number: 1, episode_number: 2, name: 'Cat\'s in the Bag', air_date: '2008-01-27' },
+          ],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const controls = makeControls();
+    const ep1 = parsePlayerRoute('tv/1396/s1e1')!;
+    const ep2 = parsePlayerRoute('tv/1396/s1e2')!;
+    const { container, rerender } = render(<PlayerPage route={ep1} controls={controls} />);
+
+    // Ep 1: CineSrc errors -> AniFlow errors -> BingeAPI plays and becomes remembered working provider
+    const cine1 = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('cinesrc.st');
+      return node!;
+    });
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://cinesrc.st', source: cine1.contentWindow, data: { type: 'cinesrc:error' },
+    })));
+    const ani1 = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('api.aniflow.cc');
+      return node!;
+    });
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://api.aniflow.cc', source: ani1.contentWindow,
+      data: { type: 'PLAYER_EVENT', data: { type: 'error' } },
+    })));
+    const binge1 = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('bingeapi.st/embed/tv/1396/1/1');
+      return node!;
+    });
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://bingeapi.st', source: binge1.contentWindow,
+        data: { source: 'bingeapi_player', event: 'duration', info: 2800 },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://bingeapi.st', source: binge1.contentWindow,
+        data: { source: 'bingeapi_player', event: 'play', info: null },
+      }));
+    });
+
+    // Ep 2 starts on BingeAPI -> BingeAPI errors mid-playback -> wraps around to CineSrc at timestamp -> CineSrc errors -> AniFlow
+    rerender(<PlayerPage route={ep2} controls={controls} />);
+    const binge2 = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('bingeapi.st/embed/tv/1396/1/2');
+      return node!;
+    });
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://bingeapi.st', source: binge2.contentWindow,
+        data: { source: 'bingeapi_player', event: 'duration', info: 2800 },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://bingeapi.st', source: binge2.contentWindow,
+        data: { source: 'bingeapi_player', event: 'time', info: 420 },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://bingeapi.st', source: binge2.contentWindow,
+        data: { source: 'bingeapi_player', event: 'error', info: 'broken' },
+      }));
+    });
+    const cine2 = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('cinesrc.st/embed/tv/1396');
+      expect(node?.src).toContain('e=2');
+      expect(node?.src).toContain('t=420');
+      return node!;
+    });
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://cinesrc.st', source: cine2.contentWindow, data: { type: 'cinesrc:error' },
+    })));
+    const ani2 = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('api.aniflow.cc/embed/tv/1396/1/2');
+      expect(node?.src).toContain('startAt=420');
+      return node!;
+    });
+    // Final failure on AniFlow stops without looping back to BingeAPI
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://api.aniflow.cc', source: ani2.contentWindow,
+      data: { type: 'PLAYER_EVENT', data: { type: 'error' } },
+    })));
+    await waitFor(() => {
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(screen.getByText(/Playback unavailable/)).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
+  });
+
+  it('auto-switches away from EmnexAnime when HLS is unsupported in the browser', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
+        return Response.json({
+          id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 1 }],
+        });
+      }
+      if (url.startsWith('/api/anime/tv/95479')) {
+        return Response.json({ source: { id: 113415, episode: 1 }, emnex: true });
+      }
+      if (url.startsWith('/api/anime/stream/113415/1')) {
+        return Response.json({
+          provider: 'HD-1', type: 'sub', hls: 'https://api.emnexanime.site/hls?u=test',
+          subtitles: [], intro: null, outro: null,
+        });
+      }
+      if (url === '/api/tv/95479/season/1') {
+        return Response.json({
+          episodes: [{ season_number: 1, episode_number: 1, name: 'Ryomen Sukuna', air_date: '2020-10-03' }],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/95479/s1e1')!} controls={makeControls()} />);
+    await waitFor(() => {
+      expect(container.querySelector('iframe')?.src).toContain('https://cinesrc.st/embed/tv/95479');
+    });
+  });
+
+  it('auto-switches Archive editions from direct stream to relay on error without manual buttons', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ segments: [] }));
+
+    const { container } = render(<PlayerPage route={parsePlayerRoute('edition/night/watch')!} controls={makeControls()} />);
+    const video = await waitFor(() => {
+      const node = container.querySelector('video');
+      expect(node?.src).toContain('archive.org');
+      return node!;
+    });
+
+    // Direct stream fails -> automatically switches to relay /stream/...
+    fireEvent.error(video);
+    await waitFor(() => {
+      expect(container.querySelector('video')?.getAttribute('src')).toBe('/stream/night');
+    });
+    expect(screen.queryByRole('button', { name: /Try relay stream|Retry/ })).toBeNull();
+
+    // Relay stream also fails -> shows error state without manual retry/relay buttons
+    fireEvent.error(container.querySelector('video')!);
+    await waitFor(() => expect(screen.getByText('The video could not load.')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: /Try relay stream|Retry/ })).toBeNull();
+  });
+
+  it('computes eligible providers, clamps invalid initial providers, and cycles without repeating', () => {
+    const animeRegular = eligibleEmbedProviders({ animeEligible: true, mediaType: 'tv', season: 1 });
+    expect(animeRegular).toEqual(['emnex', 'cinesrc', 'aniflow', 'binge']);
+    const animeSpecial = eligibleEmbedProviders({ animeEligible: true, mediaType: 'tv', season: 0 });
+    expect(animeSpecial).toEqual(['emnex', 'cinesrc', 'aniflow']);
+    const movie = eligibleEmbedProviders({ animeEligible: false, mediaType: 'movie' });
+    expect(movie).toEqual(['cinesrc', 'aniflow', 'binge']);
+
+    expect(pickInitialProvider('binge', animeSpecial)).toBe('emnex');
+    expect(pickInitialProvider('emnex', movie)).toBe('cinesrc');
+    expect(pickInitialProvider('aniflow', movie)).toBe('aniflow');
+
+    const failed = new Set<'emnex' | 'cinesrc' | 'aniflow' | 'binge'>(['binge']);
+    expect(nextUntriedProvider('binge', failed, animeRegular)).toBe('emnex');
+    failed.add('emnex');
+    expect(nextUntriedProvider('emnex', failed, animeRegular)).toBe('cinesrc');
+    failed.add('cinesrc');
+    expect(nextUntriedProvider('cinesrc', failed, animeRegular)).toBe('aniflow');
+    failed.add('aniflow');
+    expect(nextUntriedProvider('aniflow', failed, animeRegular)).toBeNull();
+  });
+
+  it('preserves watched coverage across mid-episode failover and marks episode complete on AniFlow and BingeAPI', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
+      if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
+        return Response.json({
+          id: 1396, name: 'Breaking Bad', original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 2 }],
+        });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return Response.json({
+          episodes: [
+            { season_number: 1, episode_number: 1, name: 'Pilot', air_date: '2008-01-20' },
+            { season_number: 1, episode_number: 2, name: 'Cat\'s in the Bag', air_date: '2008-01-27' },
+          ],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    vi.useFakeTimers();
+    const controls = makeControls();
+    const { container, unmount } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e1')!} controls={controls} />);
+    await act(async () => {});
+    const cineFrame = container.querySelector('iframe')!;
+    expect(cineFrame.src).toContain('cinesrc.st');
+
+    // Watch first half (0 -> 500s of 1000s episode) on CineSrc
+    const cineMsg = (type: string, currentTime = 0) => act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://cinesrc.st', source: cineFrame.contentWindow,
+      data: { type: `cinesrc:${type}`, currentTime, duration: 1000 },
+    })));
+    cineMsg('loadedmetadata', 0);
+    cineMsg('play', 0);
+    for (let t = 0; t <= 500; t += 10) {
+      cineMsg('timeupdate', t);
+      act(() => vi.advanceTimersByTime(10_000));
+    }
+
+    // CineSrc fails mid-episode -> auto-switches to AniFlow
+    await act(async () => { cineMsg('error', 500); });
+    const aniFrame = container.querySelector('iframe')!;
+    expect(aniFrame.src).toContain('api.aniflow.cc/embed/tv/1396/1/1');
+
+    // Watch second half (500 -> 960s) on AniFlow and emit ended without timestamps
+    const aniMsg = (data: Record<string, unknown>) => act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://api.aniflow.cc', source: aniFrame.contentWindow,
+      data: { type: 'PLAYER_EVENT', data },
+    })));
+    for (let t = 500; t <= 960; t += 10) {
+      aniMsg({ type: 'progress', currentTime: t, duration: 1000, paused: false });
+      act(() => vi.advanceTimersByTime(10_000));
+    }
+    expect(controls.toggleWatched).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 'tv-1396' }),
+      'tv-1396/cinesrc-s1e1',
+      { force: true, skipConfirm: true },
+    );
+    unmount();
+
+    // Now test full episode completion on BingeAPI when it emits advancing time events without an explicit play event
+    const bingeControls = makeControls();
+    const { container: bingeContainer } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e2')!} controls={bingeControls} />);
+    await act(async () => {});
+    const cine2 = bingeContainer.querySelector('iframe')!;
+    await act(async () => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://cinesrc.st', source: cine2.contentWindow, data: { type: 'cinesrc:error' },
+    })));
+    const ani2 = bingeContainer.querySelector('iframe')!;
+    await act(async () => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://api.aniflow.cc', source: ani2.contentWindow,
+      data: { type: 'PLAYER_EVENT', data: { type: 'error' } },
+    })));
+    await act(async () => {});
+    const bingeFrame = bingeContainer.querySelector('iframe')!;
+    expect(bingeFrame.src).toContain('bingeapi.st/embed/tv/1396/1/2');
+    const bingeMsg = (event: string, info: unknown = null) => act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://bingeapi.st', source: bingeFrame.contentWindow,
+      data: { source: 'bingeapi_player', event, info },
+    })));
+    bingeMsg('duration', 1000);
+    for (let t = 0; t <= 950; t += 10) {
+      bingeMsg('time', t);
+      act(() => vi.advanceTimersByTime(10_000));
+    }
+    bingeMsg('ended');
+    expect(bingeControls.toggleWatched).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 'tv-1396' }),
+      'tv-1396/cinesrc-s1e2',
+      { force: true, skipConfirm: true },
+    );
   });
 });

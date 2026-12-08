@@ -80,7 +80,7 @@ interface PlayerControlsProps {
   onEmnexServerChange?: (server: string) => void;
   onHlsLevelChange?: (level: number) => void;
   onOpenSettings?: () => void;
-  onOpenProviderSources: () => void;
+  onOpenProviderSources?: () => void;
   onTogglePip?: () => void;
   onToggleTheatre?: () => void;
   onToggleEpisodes?: () => void;
@@ -250,7 +250,7 @@ function PlayerSettingsBody({
   onEmnexAudioChange?: (audio: 'sub' | 'dub') => void;
   onEmnexServerChange?: (server: string) => void;
   onHlsLevelChange?: (level: number) => void;
-  onOpenProviderSources: () => void;
+  onOpenProviderSources?: () => void;
 }>) {
   const prefs = controls.library.preferences;
   const skipIntro = prefs.intro ?? preferenceDefaults.intro;
@@ -821,7 +821,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
             onEmnexAudioChange={onEmnexAudioChange}
             onEmnexServerChange={onEmnexServerChange}
             onHlsLevelChange={onHlsLevelChange}
-            onOpenProviderSources={() => { setSettingsSheetOpen(false); onOpenProviderSources(); }}
+            onOpenProviderSources={onOpenProviderSources ? () => { setSettingsSheetOpen(false); onOpenProviderSources(); } : undefined}
           />
         </PlayerSettingsMenu>
 

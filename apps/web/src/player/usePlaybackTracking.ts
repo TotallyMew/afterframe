@@ -185,17 +185,30 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     positionRef.current = pos;
     setPosition(pos);
     if (pos.duration > 0) void loadSegmentsForDuration(pos.duration);
+    const prevSampleTime = !seeking ? trackingRef.current.sample?.time : undefined;
     if (seeking) trackingRef.current.sample = null;
-    const advanced = samplePlayback(trackingRef.current, pos, performance.now());
+    const now = performance.now();
+    const advanced = samplePlayback(trackingRef.current, pos, now);
+    if (!advanced && !seeking && externalControls && prevSampleTime !== undefined && pos.currentTime > prevSampleTime + 15) {
+      const skippedSeg = segmentsRef.current.find(seg =>
+        ['intro', 'recap', 'credits'].includes(seg.kind)
+        && prevSampleTime >= seg.start - 5
+        && prevSampleTime <= seg.start + 20
+        && Math.abs(pos.currentTime - seg.end) <= 4,
+      );
+      if (skippedSeg) {
+        trackingRef.current.skipped = mergeRanges(trackingRef.current.skipped, skippedSeg.start, skippedSeg.end);
+      }
+    }
     if (!endedRef.current && !unidentifiedEpisodeRef.current) {
       historyRef.current ??= { id: crypto.randomUUID(), started: Date.now(), tracking: viewingSession(), lastSaved: 0, lastCoverage: 0 };
       if (seeking) historyRef.current.tracking.sample = null;
-      samplePlayback(historyRef.current.tracking, pos, performance.now());
+      samplePlayback(historyRef.current.tracking, pos, now);
     }
-    if (advanced && !endedRef.current) checkForCompletion(pos);
+    if ((advanced || externalControls) && !endedRef.current) checkForCompletion(pos);
     if (!seeking) persistPlayback(pos);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadSegmentsForDuration, checkForCompletion, persistPlayback]);
+  }, [externalControls, loadSegmentsForDuration, checkForCompletion, persistPlayback]);
 
   // Save on unmount / pagehide
   useEffect(() => {
@@ -260,7 +273,7 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     && !position.paused && !position.seeking && !unidentifiedEpisodeRef.current;
 
   useEffect(() => {
-    if (disableAutoAdvance || !adjacent.next || (externalControls && provider !== 'aniflow') || !allowAutoplay || countdownCancelled || (!ended && !inEndingForNext)) {
+    if (disableAutoAdvance || !adjacent.next || (externalControls && provider !== 'aniflow' && provider !== 'binge') || !allowAutoplay || countdownCancelled || (!ended && !inEndingForNext)) {
       setCountdown(null);
       return;
     }

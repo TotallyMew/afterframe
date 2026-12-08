@@ -2,29 +2,18 @@ import { animePlayers, type AnimeProvider } from './types';
 
 export function EmbedNoticeBar({
   provider,
-  providerControls,
-  animeEligible,
   embedStatus,
   streamMeta,
   fallbackNotice,
-  onSwitchProvider,
-  onToggleProviderControls,
-  onReload,
 }: Readonly<{
   provider: AnimeProvider;
-  providerControls: boolean;
-  animeEligible: boolean;
   embedStatus: { message: string; canRetry: boolean };
   streamMeta?: string;
   fallbackNotice?: string;
-  onSwitchProvider: (next: AnimeProvider) => void;
-  onToggleProviderControls: () => void;
-  onReload: () => void;
 }>) {
-  const isExternalControls = (provider === 'aniflow' || provider === 'binge') || (provider === 'cinesrc' && providerControls);
+  const isExternalControls = provider === 'aniflow' || provider === 'binge';
   const modeLabel = isExternalControls ? 'External controls' : (streamMeta || 'Afterframe controls');
-  const detail = (embedStatus.canRetry ? embedStatus.message : '')
-    || fallbackNotice
+  const detail = fallbackNotice
     || embedStatus.message
     || (
       isExternalControls
@@ -38,17 +27,6 @@ export function EmbedNoticeBar({
         {animePlayers[provider].label} · {modeLabel}
       </span>
       <output className="af-embed-notice-text">{detail}</output>
-    </div>
-    <div className="af-actions af-source-actions">
-      {(animeEligible || provider !== 'emnex') && embedStatus.canRetry && <button type="button" className="af-button af-secondary af-source-btn" onClick={() => onSwitchProvider(animePlayers[provider].next)}>
-        Try fallback source
-      </button>}
-      {provider === 'cinesrc' && (providerControls || embedStatus.canRetry) && <button type="button" className="af-button af-secondary af-source-btn" onClick={onToggleProviderControls}>
-        {providerControls ? 'Return to Afterframe controls' : 'Try fallback controls'}
-      </button>}
-      <button type="button" className="af-button af-secondary af-source-btn" onClick={onReload}>
-        Reload
-      </button>
     </div>
   </div>;
 }

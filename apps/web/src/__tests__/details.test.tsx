@@ -765,4 +765,100 @@ describe('DetailsPage & ComicDetailsPage regressions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add personal note' }));
     expect(screen.getByRole('region', { name: `Edit personal note for ${item.title}` })).toBeTruthy();
   });
+
+  it('stays on Season 2 when marking the final episode watched, prioritizes Season 2 ratings, and keeps ratings dropdown independent of the episode list', async () => {
+    const item = { key: 'tv-99905', id: 99905, type: 'tv' as const, title: 'Dexter: Resurrection' };
+    const s1Episodes = Array.from({ length: 4 }, (_, i) => ({
+      season_number: 1, episode_number: i + 1, name: `S1 Ep ${i + 1}`, air_date: '2025-01-01',
+    }));
+    const s2Episodes = Array.from({ length: 6 }, (_, i) => ({
+      season_number: 2, episode_number: i + 1, name: `S2 Ep ${i + 1}`, air_date: '2026-01-01',
+    }));
+    const watchedMap: LibraryControls['library']['watched'] = {};
+    for (const ep of s1Episodes) watchedMap[`${item.key}/cinesrc-s1e${ep.episode_number}`] = { item, updated: 1 };
+    for (const ep of s2Episodes.slice(0, 5)) watchedMap[`${item.key}/cinesrc-s2e${ep.episode_number}`] = { item, updated: 2 };
+    const progressMap: LibraryControls['library']['progress'] = {
+      [`${item.key}/cinesrc-s2e6`]: {
+        item,
+        episode: { season: 2, number: 6, title: 'S2 Ep 6' },
+        time: 600,
+        duration: 3000,
+        updated: 3,
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input);
+      if (path === '/api/tv/99905') {
+        return Response.json({
+          id: 99905,
+          name: item.title,
+          seasons: [
+            { season_number: 1, name: 'Season 1', episode_count: 4 },
+            { season_number: 2, name: 'Season 2', episode_count: 6 },
+          ],
+        });
+      }
+      if (path === '/api/tv/99905/season/1') return Response.json({ episodes: s1Episodes });
+      if (path === '/api/tv/99905/season/2') return Response.json({ episodes: s2Episodes });
+      if (path.startsWith('/api/tv/99905/ratings-map')) {
+        return Response.json({
+          seasons: [
+            {
+              season_number: 1,
+              name: 'Season 1',
+              episodes: s1Episodes.map(ep => ({ episode_number: ep.episode_number, name: ep.name, vote_average: 8.8, vote_count: 500, air_date: ep.air_date, rating_source: 'imdb' })),
+            },
+            {
+              season_number: 2,
+              name: 'Season 2',
+              episodes: s2Episodes.map((ep, idx) => ({ episode_number: ep.episode_number, name: ep.name, vote_average: idx < 3 ? 9.1 : null, vote_count: idx < 3 ? 400 : 0, air_date: ep.air_date, rating_source: idx < 3 ? 'imdb' : null })),
+            },
+          ],
+        });
+      }
+      return Response.json({ results: [] });
+    });
+
+    const toggleWatched = vi.fn(async () => {});
+    const controls = makeControls({ toggleWatched });
+    controls.library.watched = watchedMap;
+    controls.library.progress = progressMap;
+
+    const { container, rerender } = render(<DetailsPage type="tv" id={item.id} controls={controls} />);
+
+    // Both the episode list AND the ratings heatmap prioritize Season 2
+    await screen.findByText('S2 Ep 6');
+    expect(screen.getByRole('tab', { name: 'Season 2' }).getAttribute('aria-selected')).toBe('true');
+    const s2RatingsGrid = await screen.findByRole('list', { name: 'Season 2 episode ratings' });
+    // Empty/unrated heatmap cells render the same 3-slot structure as rated cells so dimensions match
+    const cells = Array.from(s2RatingsGrid.querySelectorAll('.af-heatmap-cell'));
+    expect(cells).toHaveLength(6);
+    expect(cells.every(cell => cell.querySelectorAll('.af-heatmap-episode, .af-heatmap-score, .af-heatmap-rating-source').length === 3)).toBe(true);
+
+    // Manually marking S2 E6 watched clears progress and marks watched -> must NOT teleport to Season 1
+    fireEvent.click(screen.getByRole('button', { name: 'Mark S2 Ep 6 as watched' }));
+    expect(toggleWatched).toHaveBeenCalledWith(expect.objectContaining({ key: item.key }), `${item.key}/cinesrc-s2e6`);
+
+    const completedControls = makeControls({ toggleWatched });
+    completedControls.library.watched = { ...watchedMap, [`${item.key}/cinesrc-s2e6`]: { item, updated: 4 } };
+    completedControls.library.progress = {};
+    rerender(<DetailsPage type="tv" id={item.id} controls={completedControls} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Season 2' }).getAttribute('aria-selected')).toBe('true');
+      expect(screen.getByText('S2 Ep 6')).toBeTruthy();
+    });
+
+    // Switching Ratings dropdown from Season 2 to Season 1 must NOT swap the episode list to Season 1
+    fireEvent.click(screen.getByRole('combobox', { name: 'Ratings season' }));
+    const s1Option = await screen.findByRole('option', { name: 'Season 1' });
+    fireEvent.pointerDown(s1Option);
+    fireEvent.mouseUp(s1Option);
+    fireEvent.click(s1Option);
+
+    await screen.findByRole('list', { name: 'Season 1 episode ratings' });
+    expect(screen.getByRole('tab', { name: 'Season 2' }).getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('#episodes')?.textContent).toContain('S2 Ep 6');
+  });
 });

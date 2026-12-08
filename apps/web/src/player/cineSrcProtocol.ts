@@ -109,7 +109,8 @@ interface CineMessageContext {
   onNavigateEpisodeRef: RefObject<(target: EpisodePosition & { key?: string }) => void>;
   backHrefRef: RefObject<string>;
   clearTimers: () => void;
-  onSourceFailure: () => void;
+  onSourceFailure: (reason?: string) => void;
+  onSourceReady?: () => void;
   startStallTimeout: () => void;
   waitForCineStream: (message?: string, restart?: boolean) => void;
   restoreAudioAndRate: () => void;
@@ -175,6 +176,7 @@ function handleCinePlay(_data: Record<string, unknown>, ctx: CineMessageContext)
   if (!ctx.unidentifiedEpisodeRef.current && ctx.positionRef.current.duration > 0) {
     ctx.clearTimers();
     ctx.setEmbedStatus({ message: '', canRetry: false });
+    ctx.onSourceReady?.();
     ctx.startStallTimeout();
   }
   ctx.revealControls();
@@ -292,7 +294,7 @@ function handleCineSourceUsed(data: Record<string, unknown>, ctx: CineMessageCon
   const allowAutoplay = ctx.controlsRef.current.library.preferences.autoplay ?? preferenceDefaults.autoplay;
   if (ctx.endedRef.current && ctx.hasEpisode && allowAutoplay) {
     ctx.unidentifiedEpisodeRef.current = true;
-    ctx.setEmbedStatus({ message: 'Playback changed without an episode update. Select the episode below to reconnect your progress.', canRetry: true });
+    ctx.setEmbedStatus({ message: 'Playback changed without an episode update. Select the episode below to reconnect your progress.', canRetry: false });
   } else {
     ctx.waitForCineStream('Connecting to the video source…', hadSource);
   }
@@ -359,12 +361,12 @@ function handleCineError(_data: Record<string, unknown>, ctx: CineMessageContext
   if (ctx.durationMismatchRef.current) return;
   ctx.clearTimers();
   ctx.setPictureVisible(false);
+  cineSrcServers.delete(ctx.mediaItemKey);
   if (ctx.positionRef.current.duration > 0) ctx.persistPlayback(ctx.positionRef.current, true);
   ctx.trackingRef.current.sample = null;
   ctx.pausedRef.current = true;
   ctx.setPosition(prev => ({ ...prev, paused: true }));
-  ctx.setEmbedStatus({ message: 'CineSrc could not play this source. Try another server in the player or retry.', canRetry: true });
-  ctx.onSourceFailure();
+  ctx.onSourceFailure('CineSrc could not play this source.');
 }
 
 const cineMessageHandlers: Record<string, (data: Record<string, unknown>, ctx: CineMessageContext) => void> = {
@@ -453,7 +455,8 @@ export interface CineSrcControllerOptions {
   checkForCompletion: (pos: PlaybackPosition, isEnded?: boolean) => void;
   revealControls: () => void;
   rememberAudioPref: (nextVol: number, nextMuted: boolean) => void;
-  selectProvider: (next: AnimeProvider) => void;
+  onProviderFail: (provider: AnimeProvider, reason?: string) => void;
+  onProviderReady?: (provider: AnimeProvider) => void;
   setPictureVisible: (v: boolean) => void;
   setHasPlayed: (v: boolean) => void;
   setEnded: (v: boolean) => void;
@@ -476,7 +479,7 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     seekTargetRef, seekStartedRef, relativeJumpRef, resumeTimeRef, skippedToRef, sourceIdRef,
     sourceRevisionRef, segmentDurationRef, autoSkippedRef, pendingAudioRef, pendingAudioTimerRef,
     volumeRef, mutedRef, speedRef, providerControlsRef, onNavigateEpisodeRef, backHrefRef, activeCuesRef,
-    sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, selectProvider,
+    sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, onProviderFail, onProviderReady,
     setPictureVisible, setHasPlayed, setEnded, setCountdownCancelled, setPosition, setEmbedStatus,
     setVolume, setMuted, setSpeed, setSegments, setCaptionStyle,
   } = opts;
@@ -516,7 +519,8 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       clearTimeout(failTimer);
       slowTimer = undefined;
       failTimer = window.setTimeout(() => {
-        selectProvider('aniflow');
+        cineSrcServers.delete(media.item.key);
+        onProviderFail('cinesrc', 'CineSrc stalled during playback.');
       }, 20000);
     };
 
@@ -530,10 +534,11 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       setEmbedStatus({ message, canRetry: false });
       slowTimer = window.setTimeout(() => {
         slowTimer = undefined;
-        setEmbedStatus({ message: 'Still connecting to the video source. You can try another source.', canRetry: true });
+        setEmbedStatus({ message: 'Still connecting to CineSrc…', canRetry: false });
       }, 8000);
       failTimer = window.setTimeout(() => {
-        selectProvider('aniflow');
+        cineSrcServers.delete(media.item.key);
+        onProviderFail('cinesrc', 'CineSrc timed out.');
       }, 20000);
     };
 
@@ -561,14 +566,10 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       clearTimers();
       sendCommand('pause');
       setPosition({ currentTime: 0, duration: 0, paused: true });
-      setEmbedStatus({
-        message: `This source reports ${Math.round(duration / 60)} min; the catalog lists ${expected} min. Choose another source.`,
-        canRetry: true,
-      });
       // A mismatched cut is not a safe timestamp to transfer to another source.
       restoreStateRef.current = null;
       positionRef.current = { currentTime: 0, duration: 0, paused: true };
-      selectProvider('aniflow');
+      onProviderFail('cinesrc', `CineSrc reported ${Math.round(duration / 60)} min instead of ${expected} min.`);
       return false;
     };
 
@@ -586,7 +587,7 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       if (!checkMovieDuration(duration)) return;
       const prev = positionRef.current.duration > 0 ? positionRef.current : null;
       const prevDur = prev?.duration || initialProgressRef.current?.duration;
-      if (prevDur && Math.abs(prevDur - duration) > 2.5 && !prev) {
+      if (prevDur && Math.abs(prevDur - duration) > Math.max(60, prevDur * 0.15) && !prev) {
         trackingRef.current = viewingSession();
         historyRef.current = null;
         setSegments([]);
@@ -604,6 +605,7 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
         if (!prev || (!seeking && currentTime > prev.currentTime + 0.05)) {
           clearTimers();
           setEmbedStatus({ message: '', canRetry: false });
+          onProviderReady?.('cinesrc');
           if (!pausedRef.current) startStallTimeout();
         }
         handleSample(nextPos, seeking);
@@ -619,7 +621,8 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
         const timing = url ? readCaptionTiming(JSON.stringify([media.progressKey, 'cinesrc', sourceIdRef.current, url])) : { offset: 0, timingRate: 1 };
         setCaptionStyle(prev => ({ ...prev, ...timing }));
       },
-      onSourceFailure: () => selectProvider('aniflow'),
+      onSourceFailure: reason => onProviderFail('cinesrc', reason),
+      onSourceReady: () => onProviderReady?.('cinesrc'),
       adjacentRef,
       mediaItemKey: media.item.key,
       mediaItemType: media.item.type,
@@ -704,5 +707,5 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     };
   // Refs and state setters are stable across renders; only source/callback identity restarts CineSrc.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCineSrc, media.item.key, media.item.type, media.episode, media.progressKey, epSeason, epNumber, embedSrc, reloadNonce, sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, selectProvider]);
+  }, [isCineSrc, media.item.key, media.item.type, media.episode, media.progressKey, epSeason, epNumber, embedSrc, reloadNonce, sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, onProviderFail, onProviderReady]);
 }

@@ -27,7 +27,8 @@ import {
 import { readCaptionStyle, readCaptionTiming, writeCaptionStyle, writeCaptionTiming, type CaptionStyle } from './SubtitleMenu';
 import { SubtitleOverlay } from './SubtitleOverlay';
 import {
-  aniflowOrigin, bingeOrigin, cineSrcOrigin, cineSrcServers, segmentNames,
+  aniflowOrigin, animePlayers, bingeOrigin, cineSrcOrigin,
+  eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider, segmentNames,
   type ActiveMedia, type AnimeProvider, type CineRestoreState, type VideoWithAudioTracks,
 } from './types';
 import { usePlaybackTracking } from './usePlaybackTracking';
@@ -127,12 +128,10 @@ interface VideoStageProps {
   nextStillPath?: string | null;
   controls: LibraryControls;
   initialProvider: AnimeProvider | null;
-  onProviderChange: (provider: AnimeProvider) => void;
+  onProviderChange: (provider: AnimeProvider | null) => void;
   initialAnimeAudio?: 'sub' | 'dub' | null;
   onAnimeAudioChange?: (audio: 'sub' | 'dub') => void;
   autoPlayEpisode?: boolean;
-  providerControls: boolean;
-  onProviderControlsChange: (next: boolean) => void;
   preferredQuality: string | undefined;
   onPreferredQualityChange: (quality: string) => void;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
@@ -145,43 +144,46 @@ interface VideoStageProps {
   watchParty?: VideoStagePartyControl;
 }
 
-function deriveStageMode(media: ActiveMedia, initialProvider: AnimeProvider | null, provider: AnimeProvider, providerControls: boolean) {
-  const animeEligible = Boolean(media.embed && isAnimeTitle(media.item));
-  const initialSelectedProvider: AnimeProvider = (initialProvider === 'aniflow' || initialProvider === 'binge') ? initialProvider : animeEligible ? (initialProvider ?? 'emnex') : 'cinesrc';
+function deriveStageMode(media: ActiveMedia, provider: AnimeProvider) {
   const isEmnex = Boolean(media.embed && provider === 'emnex');
   const isCineSrc = Boolean(media.embed && provider === 'cinesrc');
   const isNativeVideo = !media.embed || isEmnex;
-  const externalControls = provider === 'binge' || provider === 'aniflow' || (isCineSrc && providerControls);
-  const showOverlay = isNativeVideo || (isCineSrc && !providerControls);
-  return { animeEligible, initialSelectedProvider, isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay };
+  const externalControls = provider === 'binge' || provider === 'aniflow';
+  const showOverlay = isNativeVideo || isCineSrc;
+  return { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay };
 }
 
 function initialTrackingProgress(
-  embed: boolean,
-  initialSelectedProvider: AnimeProvider,
   saved: LibraryControls['library']['progress'][string] | undefined,
 ) {
-  if (!embed) return saved;
-  return (saved?.provider || 'cinesrc') === initialSelectedProvider ? saved : null;
+  return saved ?? null;
 }
 
 export function VideoStage({
   isFullscreen, toggleFullscreen, media, displayItem, displayEpisode, backHref, adjacent, nextStillPath, controls,
   initialProvider, onProviderChange, initialAnimeAudio, onAnimeAudioChange, autoPlayEpisode,
-  providerControls, onProviderControlsChange,
   preferredQuality, onPreferredQualityChange, onNavigateEpisode,
   theatreMode, onToggleTheatre, hasEpisodesDrawer, episodesOpen, onToggleEpisodes, episodesDrawer,
   watchParty,
 }: Readonly<VideoStageProps>) {
-  const initialMode = deriveStageMode(media, initialProvider, initialProvider ?? 'cinesrc', providerControls);
-  const { animeEligible, initialSelectedProvider } = initialMode;
+  const epSeason = media.episode?.season;
+  const epNumber = media.episode?.number;
+  const animeEligible = Boolean(media.embed && isAnimeTitle(media.item));
+  const eligibleProviders = useMemo(
+    () => eligibleEmbedProviders({ animeEligible, mediaType: media.item.type, season: epSeason }),
+    [animeEligible, media.item.type, epSeason],
+  );
+  const eligibleProvidersRef = useRef(eligibleProviders);
+  eligibleProvidersRef.current = eligibleProviders;
+  const initialSelectedProvider = pickInitialProvider(initialProvider, eligibleProviders);
 
   const prefs = controls.library.preferences;
   const pref = useCallback(<K extends keyof typeof preferenceDefaults>(name: K) => prefs[name] ?? preferenceDefaults[name], [prefs]);
   const preferredSubtitleLang = resolvePreferredSubtitleLang(prefs);
 
   const [provider, setProvider] = useState<AnimeProvider>(initialSelectedProvider);
-  const { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay } = deriveStageMode(media, initialProvider, provider, providerControls);
+  const [allSourcesFailed, setAllSourcesFailed] = useState(false);
+  const { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay } = deriveStageMode(media, provider);
   const quality = preferredQuality ?? prefs.quality ?? '';
 
   const videoBoxRef = useRef<HTMLDivElement>(null);
@@ -199,7 +201,7 @@ export function VideoStage({
   const restoreStateRef = useRef<CineRestoreState | null>(null);
 
   const trackingRef = useRef<ViewingSession>(viewingSession(
-    initialTrackingProgress(media.embed, initialSelectedProvider, initialProgressRef.current),
+    initialTrackingProgress(initialProgressRef.current),
   ));
   const historyRef = useRef<{ id: string; started: number; tracking: ViewingSession; lastSaved: number; lastCoverage: number } | null>(null);
   const completedRef = useRef(false);
@@ -233,7 +235,6 @@ export function VideoStage({
   const emnexTimingsRef = useRef<{ intro: { start: number; end: number } | null; outro: { start: number; end: number } | null }>({ intro: null, outro: null });
 
   const [direct, setDirect] = useState(true);
-  const [reloadNonce, setReloadNonce] = useState(0);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [embedStatus, setEmbedStatus] = useState<{ message: string; canRetry: boolean }>({ message: media.embed ? 'Loading player…' : '', canRetry: false });
   const [pictureVisible, setPictureVisible] = useState(!media.embed);
@@ -305,8 +306,10 @@ export function VideoStage({
   speedRef.current = speed;
   const providerRef = useRef(provider);
   providerRef.current = provider;
-  const providerControlsRef = useRef(providerControls);
-  providerControlsRef.current = providerControls;
+  const providerControlsRef = useRef(false);
+  const failedProvidersRef = useRef(new Set<AnimeProvider>());
+  const allSourcesFailedRef = useRef(false);
+  const resetEmnexForSwitchRef = useRef<() => void>(() => {});
   const adjacentRef = useRef(adjacent);
   adjacentRef.current = adjacent;
   const onNavigateEpisodeRef = useRef(onNavigateEpisode);
@@ -334,15 +337,29 @@ export function VideoStage({
   const remoteSyncGuardRef = useRef<{ until: number; expectedPaused?: boolean } | null>(null);
   const lastUserCommandAtRef = useRef(0);
 
+  const confirmProviderWorking = useCallback((working: AnimeProvider) => {
+    if (providerRef.current === working && !allSourcesFailedRef.current) {
+      onProviderChange(working);
+    }
+  }, [onProviderChange]);
+
   const selectProvider = useCallback((next: AnimeProvider) => {
     if (providerRef.current === next) return;
     const pos = positionRef.current;
+    const resumeAt = pos.duration > 0 && !endedRef.current ? pos.currentTime : restoreStateRef.current?.time;
     if (pos.duration > 0 && !endedRef.current) {
       restoreStateRef.current = { time: pos.currentTime, volume: volumeRef.current, muted: mutedRef.current, playbackRate: speedRef.current };
-      if (next === 'emnex') emnexResumeTimeRef.current = pos.currentTime;
     }
-    trackingRef.current = viewingSession(initialProgressRef.current?.provider === next ? initialProgressRef.current : null);
-    historyRef.current = null;
+    if (next === 'emnex' && resumeAt !== undefined && resumeAt > 2) {
+      emnexResumeTimeRef.current = resumeAt;
+    }
+    if (durationMismatchRef.current) {
+      trackingRef.current = viewingSession(null);
+      historyRef.current = null;
+    } else {
+      trackingRef.current.sample = null;
+      if (historyRef.current) historyRef.current.tracking.sample = null;
+    }
     sourceRevisionRef.current += 1;
     segmentDurationRef.current = null;
     durationMismatchRef.current = false;
@@ -361,15 +378,32 @@ export function VideoStage({
     setPosition(positionRef.current);
     providerRef.current = next;
     setProvider(next);
-    onProviderChange(next);
     if (watchPartyRef.current?.active) {
       watchPartyRef.current.onResyncRequest();
     }
-  }, [onProviderChange]);
+  }, []);
 
-  useEffect(() => {
-    onProviderChange(provider);
-  }, [provider, onProviderChange]);
+  const failCurrentProvider = useCallback((failedProvider: AnimeProvider, reason?: string) => {
+    if (providerRef.current !== failedProvider || allSourcesFailedRef.current) return;
+    failedProvidersRef.current.add(failedProvider);
+    const next = nextUntriedProvider(failedProvider, failedProvidersRef.current, eligibleProvidersRef.current);
+    if (next) {
+      if (failedProvider === 'emnex') resetEmnexForSwitchRef.current();
+      setEmbedStatus({ message: `Switching to ${animePlayers[next].label}…`, canRetry: false });
+      selectProvider(next);
+      return;
+    }
+    allSourcesFailedRef.current = true;
+    setAllSourcesFailed(true);
+    setPictureVisible(false);
+    setBuffering(false);
+    clearTimeout(bufferingTimerRef.current);
+    setEmbedStatus({
+      message: reason ? `All playback sources failed. ${reason}` : 'All playback sources failed for this title.',
+      canRetry: true,
+    });
+    onProviderChange(null);
+  }, [selectProvider, onProviderChange]);
 
   const showFeedback = useCallback((label: string) => {
     clearTimeout(actionFeedbackTimerRef.current);
@@ -576,9 +610,6 @@ export function VideoStage({
     setSegments,
   });
 
-  const epSeason = media.episode?.season;
-  const epNumber = media.episode?.number;
-
   const {
     hlsRef,
     dubFallback,
@@ -596,14 +627,13 @@ export function VideoStage({
     handleEmnexServerChange,
     handleHlsLevelChange,
     resetEmnexForSwitch,
-    resetEmnexForReload,
   } = useEmnexController({
-    isEmnex,
+    isEmnex: isEmnex && !allSourcesFailed,
     animeEligible,
     media,
     epSeason,
     epNumber,
-    reloadNonce,
+    reloadNonce: 0,
     initialAnimeAudio,
     onAnimeAudioChange,
     initialPrefsRef,
@@ -621,7 +651,8 @@ export function VideoStage({
     emnexResumeTimeRef,
     suppressAutoplayRef,
     emnexTimingsRef,
-    selectProvider,
+    onProviderFail: failCurrentProvider,
+    onProviderReady: confirmProviderWorking,
     setSegments,
     setActiveCues,
     setSubTracks,
@@ -633,6 +664,7 @@ export function VideoStage({
     setPictureVisible,
     setEmbedStatus,
   });
+  resetEmnexForSwitchRef.current = resetEmnexForSwitch;
 
   const handleCaptionStyleChange = useCallback((next: CaptionStyle) => {
     setCaptionStyle(next);
@@ -652,12 +684,12 @@ export function VideoStage({
 
   // Compute iframe src ONLY when CineSrc config/source intentionally changes
   const embedSrc = useMemo(() => {
-    if (!isCineSrc || reloadNonce < 0) return '';
+    if (!isCineSrc || allSourcesFailed) return '';
     return buildCineSrcEmbedUrl({
       item: media.item,
       epSeason,
       epNumber,
-      providerControls,
+      providerControls: false,
       quality,
       autoPlayEpisode,
       disableResume: inPartyMode,
@@ -665,9 +697,9 @@ export function VideoStage({
       saved: initialProgressRef.current,
       initPrefs: initialPrefsRef.current,
     });
-  }, [isCineSrc, media.item, epSeason, epNumber, providerControls, quality, reloadNonce, autoPlayEpisode, inPartyMode]);
+  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, quality, autoPlayEpisode, inPartyMode]);
 
-  const reloadCineWithState = useCallback((nextProviderControls: boolean, nextQuality: string) => {
+  const reloadCineWithQuality = useCallback((nextQuality: string) => {
     const pos = positionRef.current;
     const pending = seekTargetRef.current !== null && performance.now() - seekStartedRef.current < 1800
       ? seekTargetRef.current : undefined;
@@ -679,9 +711,8 @@ export function VideoStage({
       muted: mutedRef.current,
       playbackRate: speedRef.current,
     };
-    if (nextProviderControls !== providerControlsRef.current) onProviderControlsChange(nextProviderControls);
     if (nextQuality !== quality) onPreferredQualityChange(nextQuality);
-  }, [onProviderControlsChange, onPreferredQualityChange, quality]);
+  }, [onPreferredQualityChange, quality]);
 
   const rememberAudioPref = useCallback((nextVol: number, nextMuted: boolean) => {
     const curPrefs = controlsRef.current.library.preferences;
@@ -697,12 +728,12 @@ export function VideoStage({
   }, []);
 
   useCineSrcController({
-    isCineSrc,
+    isCineSrc: isCineSrc && !allSourcesFailed,
     media,
     epSeason,
     epNumber,
     embedSrc,
-    reloadNonce,
+    reloadNonce: 0,
     frameRef,
     providerRef,
     initialProgressRef,
@@ -746,7 +777,8 @@ export function VideoStage({
     checkForCompletion,
     revealControls,
     rememberAudioPref,
-    selectProvider,
+    onProviderFail: failCurrentProvider,
+    onProviderReady: confirmProviderWorking,
     setPictureVisible,
     setHasPlayed,
     setEnded,
@@ -783,8 +815,8 @@ export function VideoStage({
     };
     const resize = track ? new ResizeObserver(positionNativeCaptions) : null;
     if (resize) resize.observe(video);
-    track?.addEventListener('cuechange', positionNativeCaptions);
-    video.textTracks?.addEventListener('change', syncTextTrack);
+    track?.addEventListener?.('cuechange', positionNativeCaptions);
+    video.textTracks?.addEventListener?.('change', syncTextTrack);
 
     const audioList = video.audioTracks;
     const syncAudioTracks = () => {
@@ -804,20 +836,20 @@ export function VideoStage({
       setNativeAudioTracks(list);
     };
     if (audioList) {
-      audioList.addEventListener('addtrack', syncAudioTracks);
-      audioList.addEventListener('removetrack', syncAudioTracks);
-      audioList.addEventListener('change', syncAudioTracks);
+      audioList.addEventListener?.('addtrack', syncAudioTracks);
+      audioList.addEventListener?.('removetrack', syncAudioTracks);
+      audioList.addEventListener?.('change', syncAudioTracks);
       syncAudioTracks();
     }
 
     return () => {
       resize?.disconnect();
-      track?.removeEventListener('cuechange', positionNativeCaptions);
-      video.textTracks?.removeEventListener('change', syncTextTrack);
+      track?.removeEventListener?.('cuechange', positionNativeCaptions);
+      video.textTracks?.removeEventListener?.('change', syncTextTrack);
       if (audioList) {
-        audioList.removeEventListener('addtrack', syncAudioTracks);
-        audioList.removeEventListener('removetrack', syncAudioTracks);
-        audioList.removeEventListener('change', syncAudioTracks);
+        audioList.removeEventListener?.('addtrack', syncAudioTracks);
+        audioList.removeEventListener?.('removetrack', syncAudioTracks);
+        audioList.removeEventListener?.('change', syncAudioTracks);
       }
     };
   }, [media.embed, nativeSrc, positionNativeCaptions]);
@@ -1326,21 +1358,7 @@ export function VideoStage({
     toggleFullscreen();
   };
 
-  const handleSwitchProvider = (next: AnimeProvider) => {
-    resetEmnexForSwitch();
-    selectProvider(next);
-  };
-
   const ExternalEmbed = provider === 'binge' ? BingeEmbed : AniflowEmbed;
-  const handleReloadPlayer = () => {
-    cineSrcServers.delete(media.item.key);
-    restoreStateRef.current = (provider === 'aniflow' || provider === 'binge') ? { time: positionRef.current.currentTime } : null;
-    resetEmnexForReload();
-    if (isEmnex && positionRef.current.duration > 0 && positionRef.current.currentTime > 2) {
-      emnexResumeTimeRef.current = positionRef.current.currentTime;
-    }
-    setReloadNonce(n => n + 1);
-  };
 
   const displayTime = scrubTime ?? position.currentTime;
   const lastRevealMoveRef = useRef(0);
@@ -1358,18 +1376,17 @@ export function VideoStage({
     activeEmnexServer,
     captionsSrc,
     showCineLoading,
-    showCineRecovery,
+    showAllSourcesFailed,
     showPictureLayer,
     showEmbedNotice,
     emnexStreamMeta,
   } = deriveStageFlags({
     media,
     provider,
-    animeEligible,
     isEmnex,
     isCineSrc,
     isNativeVideo,
-    providerControls,
+    allSourcesFailed,
     displayItem,
     displayEpisode,
     position,
@@ -1471,15 +1488,11 @@ export function VideoStage({
       onChooseSubTrack={track => void chooseSubtitleTrack(track, true)}
       onChangeCaptionStyle={handleCaptionStyleChange}
       onSpeedChange={val => { setSpeed(val); sendCommand('setPlaybackRate', val); showFeedback(`${val}×`); }}
-      onQualityChange={val => { if (val !== quality) reloadCineWithState(providerControls, val); }}
+      onQualityChange={val => { if (val !== quality) reloadCineWithQuality(val); }}
       onEmnexAudioChange={handleEmnexAudioChange}
       onEmnexServerChange={handleEmnexServerChange}
       onHlsLevelChange={handleHlsLevelChange}
       onOpenSettings={loadEmnexServers}
-      onOpenProviderSources={() => {
-        if (settingsMenuRef.current) settingsMenuRef.current.open = false;
-        reloadCineWithState(true, quality);
-      }}
       onTogglePip={togglePip}
       onToggleTheatre={onToggleTheatre}
       onToggleEpisodes={onToggleEpisodes}
@@ -1548,6 +1561,7 @@ export function VideoStage({
           } else {
             setPictureVisible(true);
             setEmbedStatus({ message: '', canRetry: false });
+            confirmProviderWorking('emnex');
           }
           pausedRef.current = video.paused;
           handleSample({ currentTime: video.currentTime, duration: video.duration, paused: video.paused }, true);
@@ -1685,14 +1699,16 @@ export function VideoStage({
             if (!hlsRef.current && emnexStream?.hls && videoRef.current?.src) {
               void tryNextEmnexServerOrFail(emnexStream.provider);
             }
+          } else if (direct) {
+            setDirect(false);
           } else {
             setVideoError(true);
           }
         }}
       />
 
-      {isCineSrc && embedSrc && <iframe
-        key={`${provider}:${providerControls}:${quality}:${dubFallback}:${reloadNonce}`}
+      {isCineSrc && !allSourcesFailed && embedSrc && <iframe
+        key={`${provider}:${quality}:${dubFallback}`}
         ref={frameRef}
         src={embedSrc}
         title={`${titleText} video player`}
@@ -1700,11 +1716,11 @@ export function VideoStage({
         allowFullScreen
         sandbox="allow-scripts allow-same-origin allow-presentation"
         referrerPolicy="no-referrer"
-        onError={() => selectProvider('aniflow')}
+        onError={() => failCurrentProvider('cinesrc', 'CineSrc could not be reached.')}
       />}
 
-      {(provider === 'aniflow' || provider === 'binge') && media.embed && <ExternalEmbed
-        key={`${provider}:${reloadNonce}`}
+      {(provider === 'aniflow' || provider === 'binge') && media.embed && !allSourcesFailed && <ExternalEmbed
+        key={provider}
         frameRef={frameRef}
         type={media.item.type}
         id={media.item.id}
@@ -1721,12 +1737,17 @@ export function VideoStage({
         skipOutro={pref('credits')}
         title={titleText}
         onStatus={status => {
-          if (status.canRetry && providerRef.current === 'aniflow' && (media.item.type === 'movie' || (epSeason ?? 1) > 0)) { selectProvider('binge'); return; }
+          if (status.canRetry) {
+            failCurrentProvider(providerRef.current, status.message);
+            return;
+          }
+          if (!status.message) confirmProviderWorking(providerRef.current);
           setEmbedStatus(status);
           setPictureVisible(!status.message);
         }}
         onPlayback={(pos, event) => {
           if (event === 'play' || (pos && !pos.paused)) {
+            confirmProviderWorking(providerRef.current);
             if (endedRef.current) {
               endedRef.current = false;
               completedRef.current = false;
@@ -1735,15 +1756,30 @@ export function VideoStage({
             }
             setHasPlayed(true);
           }
+          const isTerminal = event === 'ended' || event === 'complete';
+          if (isTerminal) {
+            const fallbackDur = pos?.duration ?? positionRef.current.duration;
+            const endPos = fallbackDur > 0
+              ? { currentTime: pos && pos.currentTime < fallbackDur - 2 ? pos.currentTime : fallbackDur, duration: fallbackDur, paused: true }
+              : null;
+            if (endPos) {
+              if (trackingRef.current.sample && endPos.currentTime > trackingRef.current.sample.time) {
+                handleSample({ ...endPos, paused: false }, false);
+              }
+              pausedRef.current = true;
+              positionRef.current = endPos;
+              setPosition(endPos);
+              endedRef.current = true;
+              setEnded(true);
+              persistPlayback(endPos, true);
+              checkForCompletion(endPos, true);
+            }
+            return;
+          }
           if (pos) {
             pausedRef.current = Boolean(pos.paused);
             handleSample(pos, event === 'seeked');
             if (pos.paused) persistPlayback(pos, true);
-            if (event === 'ended' || event === 'complete') {
-              endedRef.current = true;
-              setEnded(true);
-              checkForCompletion(pos, true);
-            }
           } else if (event === 'pause') {
             trackingRef.current.sample = null;
             pausedRef.current = true;
@@ -1766,35 +1802,22 @@ export function VideoStage({
 
       <StageStatusOverlays
         showCineLoading={showCineLoading}
-        showCineRecovery={showCineRecovery}
+        showAllSourcesFailed={showAllSourcesFailed}
         showPictureLayer={showPictureLayer}
         externalControls={externalControls}
         backdrop={displayItem.backdrop}
         embedStatusMessage={embedStatus.message}
-        isCineSrc={isCineSrc}
-        animeEligible={animeEligible}
-        provider={provider}
         tapSeek={tapSeek}
         buffering={buffering}
         showVideoError={videoError && Boolean(media.nativeMedia)}
-        direct={direct}
         sourcePage={sourcePage}
         actionFeedback={actionFeedback}
-        onTryCineControls={() => reloadCineWithState(true, quality)}
-        onSwitchProvider={handleSwitchProvider}
-        onReload={handleReloadPlayer}
         onPictureClick={handlePictureClick}
         onPictureDoubleClick={handlePictureDoubleClick}
-        onRetryVideo={() => {
-          setVideoError(false);
-          videoRef.current?.load();
-          void videoRef.current?.play().catch(() => {});
-        }}
-        onTryDirect={() => { setVideoError(false); setDirect(prev => !prev); }}
       />
 
       <StagePlayerOverlay
-        showOverlay={showOverlay}
+        showOverlay={showOverlay && !allSourcesFailed}
         titleText={titleText}
         subTitleText={subTitleText}
         hasDisplayEpisode={Boolean(displayEpisode)}
@@ -1829,14 +1852,9 @@ export function VideoStage({
 
     {showEmbedNotice && <EmbedNoticeBar
       provider={provider}
-      providerControls={providerControls}
-      animeEligible={animeEligible}
       embedStatus={embedStatus}
       streamMeta={emnexStreamMeta}
       fallbackNotice={isEmnex ? emnexFallbackNotice : undefined}
-      onSwitchProvider={handleSwitchProvider}
-      onToggleProviderControls={() => reloadCineWithState(!providerControls, quality)}
-      onReload={handleReloadPlayer}
     />}
   </>;
 }

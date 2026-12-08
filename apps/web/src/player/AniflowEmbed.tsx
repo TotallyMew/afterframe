@@ -88,9 +88,26 @@ export function AniflowEmbed({
     const { onStatus: status } = callbacks.current;
     status({ message: 'Connecting to AniFlow…', canRetry: false });
     const timeout = window.setTimeout(() => {
-      callbacks.current.onStatus({ message: 'AniFlow is taking longer than expected. Reload the player or try another source.', canRetry: true });
+      callbacks.current.onStatus({ message: 'AniFlow timed out.', canRetry: true });
     }, 30_000);
+    let stallTimer: number | undefined;
+    let hasStartedPlaying = false;
+    let lastMediaTime = -1;
+    let lastDuration = 0;
     let lastPaused = false;
+    const clearStallTimer = () => {
+      if (stallTimer !== undefined) {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
+    };
+    const armStallTimer = () => {
+      clearStallTimer();
+      stallTimer = window.setTimeout(() => {
+        stallTimer = undefined;
+        callbacks.current.onStatus({ message: 'AniFlow stalled during playback.', canRetry: true });
+      }, 25_000);
+    };
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== aniflowOrigin || !frameRef.current || event.source !== frameRef.current.contentWindow) return;
       const parsed = readAniflowEvent(event.data);
@@ -98,7 +115,8 @@ export function AniflowEmbed({
       const { name, data } = parsed;
       if (name === 'error') {
         clearTimeout(timeout);
-        callbacks.current.onStatus({ message: 'AniFlow could not play this source. Reload the player or try another source.', canRetry: true });
+        clearStallTimer();
+        callbacks.current.onStatus({ message: 'AniFlow could not play this source.', canRetry: true });
         return;
       }
       if (!['ready', 'play', 'pause', 'progress', 'time', 'status', 'seeked', 'ended', 'complete'].includes(name)) return;
@@ -106,17 +124,39 @@ export function AniflowEmbed({
       const validPosition = typeof currentTime === 'number' && typeof duration === 'number'
         && Number.isFinite(currentTime) && Number.isFinite(duration) && duration > 0
         && currentTime >= 0 && currentTime <= duration + 0.5;
+      if (validPosition) lastDuration = duration;
       if (validPosition || name === 'ready' || name === 'play') {
         clearTimeout(timeout);
         callbacks.current.onStatus({ message: '', canRetry: false });
       }
+      const isTerminal = name === 'ended' || name === 'complete';
+      const advancing = validPosition && name !== 'seeked' && name !== 'pause' && !isTerminal && lastMediaTime >= 0 && currentTime > lastMediaTime + 0.05;
       let paused: boolean;
       if (typeof data.paused === 'boolean') paused = data.paused;
-      else if (name === 'pause' || name === 'ended' || name === 'complete') paused = true;
-      else if (name === 'play') paused = false;
+      else if (name === 'pause' || isTerminal) paused = true;
+      else if (name === 'play' || advancing) paused = false;
       else paused = lastPaused;
       lastPaused = paused;
-      callbacks.current.onPlayback(validPosition ? { currentTime: Math.min(currentTime, duration), duration, paused } : null, name);
+      if (name === 'pause' || isTerminal || paused) {
+        clearStallTimer();
+        if (validPosition) lastMediaTime = currentTime;
+      } else if (name === 'play') {
+        hasStartedPlaying = true;
+        if (validPosition) lastMediaTime = currentTime;
+        armStallTimer();
+      } else if (validPosition) {
+        if (!hasStartedPlaying || currentTime > lastMediaTime + 0.05 || name === 'seeked') {
+          hasStartedPlaying = true;
+          lastMediaTime = currentTime;
+          armStallTimer();
+        }
+      }
+      const reportedPosition = validPosition
+        ? { currentTime: Math.min(currentTime, duration), duration, paused }
+        : isTerminal && lastDuration > 0
+          ? { currentTime: lastDuration, duration: lastDuration, paused: true }
+          : null;
+      callbacks.current.onPlayback(reportedPosition, name);
     };
     window.addEventListener('message', onMessage);
     const poll = window.setInterval(() => {
@@ -124,6 +164,7 @@ export function AniflowEmbed({
     }, 2000);
     return () => {
       clearTimeout(timeout);
+      clearStallTimer();
       clearInterval(poll);
       window.removeEventListener('message', onMessage);
     };
@@ -137,6 +178,6 @@ export function AniflowEmbed({
     allowFullScreen
     sandbox="allow-scripts allow-same-origin allow-presentation"
     referrerPolicy="no-referrer"
-    onError={() => callbacks.current.onStatus({ message: 'AniFlow could not be reached. Reload the player to try again.', canRetry: true })}
+    onError={() => callbacks.current.onStatus({ message: 'AniFlow could not be reached.', canRetry: true })}
   /> : null;
 }

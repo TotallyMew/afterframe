@@ -5,7 +5,7 @@ import { Artwork, Icon } from '../components';
 import { PlayerGlyph } from './PlayerGlyph';
 import { formatClock } from './route';
 import {
-  animePlayers, segmentNames,
+  segmentNames,
   type ActiveMedia, type AnimeProvider, type EmnexStreamData, type VideoWithAudioTracks,
 } from './types';
 
@@ -119,66 +119,32 @@ function buildVideoBoxClassName(opts: {
   ].filter(Boolean).join(' ');
 }
 
-function EmbedRecoveryCard({
+function PlaybackUnavailableCard({
   backdrop,
   message,
-  isCineSrc,
-  animeEligible,
-  provider,
-  onTryCineControls,
-  onSwitchProvider,
-  onReload,
 }: Readonly<{
   backdrop?: string;
   message: string;
-  isCineSrc: boolean;
-  animeEligible: boolean;
-  provider: AnimeProvider;
-  onTryCineControls: () => void;
-  onSwitchProvider: (next: AnimeProvider) => void;
-  onReload: () => void;
 }>) {
-  const nextProvider = animePlayers[provider].next;
   return <div className="af-embed-recovery" role="alert">
     {backdrop && <img src={backdrop} alt="" />}
     <div className="af-embed-recovery-card">
-      <strong>Stream needs attention</strong>
+      <strong>Playback unavailable</strong>
       <p>{message}</p>
-      <div className="af-actions">
-        {isCineSrc && <button type="button" className="af-button af-primary" onClick={onTryCineControls}>
-          Try fallback controls
-        </button>}
-        {(animeEligible || provider !== 'emnex') && <button type="button" className={`af-button ${isCineSrc ? 'af-secondary' : 'af-primary'}`}
-          onClick={() => onSwitchProvider(nextProvider)}>
-          Switch to {animePlayers[nextProvider].label}
-        </button>}
-        <button type="button" className="af-button af-secondary" onClick={onReload}>
-          Reload player
-        </button>
-      </div>
     </div>
   </div>;
 }
 
 function VideoErrorOverlay({
-  direct,
   sourcePage,
-  onRetry,
-  onTryDirect,
 }: Readonly<{
-  direct: boolean;
   sourcePage: string;
-  onRetry: () => void;
-  onTryDirect: () => void;
 }>) {
   return <div className="af-video-error" role="alert">
     <p>The video could not load.</p>
-    <div className="af-actions">
-      <button type="button" className="af-button af-secondary" onClick={onRetry}>Retry</button>
-      {direct
-        ? <button type="button" className="af-button af-primary" onClick={onTryDirect}>Try relay stream</button>
-        : sourcePage && <a className="af-button af-primary" href={sourcePage} target="_blank" rel="noopener noreferrer">Open source</a>}
-    </div>
+    {sourcePage && <div className="af-actions">
+      <a className="af-button af-primary" href={sourcePage} target="_blank" rel="noopener noreferrer">Open source</a>
+    </div>}
   </div>;
 }
 
@@ -307,72 +273,52 @@ function computeStageVisibility(opts: {
   isNativeVideo: boolean;
   isCineSrc: boolean;
   isEmnex: boolean;
-  providerControls: boolean;
+  allSourcesFailed: boolean;
   embedStatus: { message: string; canRetry: boolean };
   pictureVisible: boolean;
-  animeEligible: boolean;
   provider: AnimeProvider;
   emnexStream: EmnexStreamData | null;
 }) {
   const hasMsg = Boolean(opts.embedStatus.message);
-  const cineActive = opts.isCineSrc && !opts.providerControls;
   const isAniflow = opts.provider === 'aniflow';
-  const showCineLoading = hasMsg && !opts.embedStatus.canRetry && (cineActive || ((opts.isEmnex || isAniflow) && !opts.pictureVisible));
-  const showCineRecovery = hasMsg && opts.embedStatus.canRetry && !opts.pictureVisible && (cineActive || opts.isEmnex || isAniflow);
-  const showPictureLayer = opts.isNativeVideo || (opts.isCineSrc && opts.pictureVisible);
-  const showEmbedNotice = opts.mediaEmbed && (opts.provider === 'binge' || isAniflow || opts.embedStatus.canRetry || opts.providerControls || Boolean(opts.emnexStream?.fallbackFrom));
+  const showCineLoading = !opts.allSourcesFailed && hasMsg && !opts.embedStatus.canRetry && (opts.isCineSrc || ((opts.isEmnex || isAniflow) && !opts.pictureVisible));
+  const showAllSourcesFailed = opts.allSourcesFailed && opts.mediaEmbed;
+  const showPictureLayer = !opts.allSourcesFailed && (opts.isNativeVideo || (opts.isCineSrc && opts.pictureVisible));
+  const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || isAniflow || Boolean(opts.emnexStream?.fallbackFrom));
   const emnexStreamMeta = opts.isEmnex && opts.emnexStream
     ? `${opts.emnexStream.provider} · ${opts.emnexStream.type.toUpperCase()}`
     : undefined;
-  return { showCineLoading, showCineRecovery, showPictureLayer, showEmbedNotice, emnexStreamMeta };
+  return { showCineLoading, showAllSourcesFailed, showPictureLayer, showEmbedNotice, emnexStreamMeta };
 }
 
 export function StageStatusOverlays({
   showCineLoading,
-  showCineRecovery,
+  showAllSourcesFailed,
   showPictureLayer,
   externalControls,
   backdrop,
   embedStatusMessage,
-  isCineSrc,
-  animeEligible,
-  provider,
   tapSeek,
   buffering,
   showVideoError,
-  direct,
   sourcePage,
   actionFeedback,
-  onTryCineControls,
-  onSwitchProvider,
-  onReload,
   onPictureClick,
   onPictureDoubleClick,
-  onRetryVideo,
-  onTryDirect,
 }: Readonly<{
   showCineLoading: boolean;
-  showCineRecovery: boolean;
+  showAllSourcesFailed: boolean;
   showPictureLayer: boolean;
   externalControls: boolean;
   backdrop?: string;
   embedStatusMessage: string;
-  isCineSrc: boolean;
-  animeEligible: boolean;
-  provider: AnimeProvider;
   tapSeek: { side: 'left' | 'right'; seconds: number; nonce: number } | null;
   buffering: boolean;
   showVideoError: boolean;
-  direct: boolean;
   sourcePage: string;
   actionFeedback: { label: string; nonce: number } | null;
-  onTryCineControls: () => void;
-  onSwitchProvider: (next: AnimeProvider) => void;
-  onReload: () => void;
   onPictureClick: (event: React.MouseEvent<HTMLDivElement>) => void;
   onPictureDoubleClick: (event: React.MouseEvent<HTMLDivElement>) => void;
-  onRetryVideo: () => void;
-  onTryDirect: () => void;
 }>) {
   return <>
     {showCineLoading && <div className="af-embed-loading">
@@ -384,15 +330,9 @@ export function StageStatusOverlays({
       </div>
     </div>}
 
-    {showCineRecovery && <EmbedRecoveryCard
+    {showAllSourcesFailed && <PlaybackUnavailableCard
       backdrop={backdrop}
       message={embedStatusMessage}
-      isCineSrc={isCineSrc}
-      animeEligible={animeEligible}
-      provider={provider}
-      onTryCineControls={onTryCineControls}
-      onSwitchProvider={onSwitchProvider}
-      onReload={onReload}
     />}
 
     {showPictureLayer && <div
@@ -410,17 +350,12 @@ export function StageStatusOverlays({
       <span>{tapSeek.side === 'left' ? `« ${tapSeek.seconds}s` : `${tapSeek.seconds}s »`}</span>
     </div>}
 
-    {buffering && !showCineLoading && !showCineRecovery && !showVideoError && <div className="af-video-buffering">
+    {buffering && !showCineLoading && !showAllSourcesFailed && !showVideoError && <div className="af-video-buffering">
       <progress className="af-playback-spinner" aria-label="Buffering video" />
       <output>Buffering…</output>
     </div>}
 
-    {showVideoError && <VideoErrorOverlay
-      direct={direct}
-      sourcePage={sourcePage}
-      onRetry={onRetryVideo}
-      onTryDirect={onTryDirect}
-    />}
+    {showVideoError && <VideoErrorOverlay sourcePage={sourcePage} />}
 
     {actionFeedback && <div key={actionFeedback.nonce} className="af-action-feedback" aria-hidden="true">
       <span>{actionFeedback.label}</span>
@@ -566,11 +501,10 @@ export function StagePlayerOverlay({
 export function deriveStageFlags(opts: {
   media: ActiveMedia;
   provider: AnimeProvider;
-  animeEligible: boolean;
   isEmnex: boolean;
   isCineSrc: boolean;
   isNativeVideo: boolean;
-  providerControls: boolean;
+  allSourcesFailed: boolean;
   displayItem: Title;
   displayEpisode?: EpisodePosition & { key?: string; duration?: number };
   position: PlaybackPosition;
@@ -587,7 +521,7 @@ export function deriveStageFlags(opts: {
   nextStillPath?: string | null;
   blurPref: boolean | undefined;
 }) {
-  const showNativeVideo = opts.isEmnex || (!opts.media.embed && Boolean(opts.media.nativeMedia));
+  const showNativeVideo = !opts.allSourcesFailed && (opts.isEmnex || (!opts.media.embed && Boolean(opts.media.nativeMedia)));
   const playedPct = opts.position.duration > 0 ? `${(opts.displayTime / opts.position.duration) * 100}%` : '0%';
   const volumePct = `${Math.round(opts.volume * 100)}%`;
   const titleText = opts.displayEpisode?.title || opts.displayItem.title;
@@ -607,10 +541,9 @@ export function deriveStageFlags(opts: {
     isNativeVideo: opts.isNativeVideo,
     isCineSrc: opts.isCineSrc,
     isEmnex: opts.isEmnex,
-    providerControls: opts.providerControls,
+    allSourcesFailed: opts.allSourcesFailed,
     embedStatus: opts.embedStatus,
     pictureVisible: opts.pictureVisible,
-    animeEligible: opts.animeEligible,
     provider: opts.provider,
     emnexStream: opts.emnexStream,
   });

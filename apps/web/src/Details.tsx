@@ -151,7 +151,15 @@ const episodeRatingOptions = [
 
 const ratingsPageSize = 30;
 
-export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title; controls: LibraryControls }>) {
+export function EpisodeRatingsHeatmap({
+  item,
+  controls,
+  preferredSeason,
+}: Readonly<{
+  item: Title;
+  controls: LibraryControls;
+  preferredSeason?: number;
+}>) {
   const hostRef = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
   const [seasons, setSeasons] = useState<RatingsMapSeason[] | null>(null);
@@ -159,7 +167,19 @@ export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title
   const [ratingsPending, setRatingsPending] = useState(false);
   const [ratingsAttempt, setRatingsAttempt] = useState(0);
   const [sourceMode, setSourceMode] = useState<'catalog' | 'personal'>('catalog');
-  const [selection, setSelection] = useState<{ season: number | null; page: number }>({ season: null, page: 0 });
+  const [selection, setSelection] = useState<{ season: number | null; page: number }>(() => ({
+    season: preferredSeason && preferredSeason > 0 ? preferredSeason : null,
+    page: 0,
+  }));
+  const prevPreferredSeasonRef = useRef(preferredSeason);
+
+  useEffect(() => {
+    if (preferredSeason === prevPreferredSeasonRef.current) return;
+    prevPreferredSeasonRef.current = preferredSeason;
+    if (preferredSeason && preferredSeason > 0) {
+      setSelection({ season: preferredSeason, page: 0 });
+    }
+  }, [preferredSeason]);
 
   useEffect(() => {
     const node = hostRef.current;
@@ -284,7 +304,7 @@ export function EpisodeRatingsHeatmap({ item, controls }: Readonly<{ item: Title
             const content = <>
               <span className="af-heatmap-episode">E{ep.episode_number}</span>
               <strong className="af-heatmap-score">{score == null ? '–' : sourceMode === 'personal' ? score : score.toFixed(1)}</strong>
-              {score != null && <span className="af-heatmap-rating-source">{source}</span>}
+              <span className="af-heatmap-rating-source" aria-hidden={score == null || undefined}>{score != null ? source : '\u00A0'}</span>
             </>;
             return <li key={ep.episode_number}>
               {playable && score != null ? <a
@@ -376,7 +396,7 @@ function EpisodeThumbnail({
 }
 
 function EpisodeRow({
-  item, episode, controls, isResumeTarget, animeAudio, onSelectPlay, blurSpoilers,
+  item, episode, controls, isResumeTarget, animeAudio, onSelectPlay, onToggleWatchedStart, blurSpoilers,
 }: Readonly<{
   item: Title;
   episode: Episode;
@@ -384,6 +404,7 @@ function EpisodeRow({
   isResumeTarget: boolean;
   animeAudio?: 'sub' | 'dub';
   onSelectPlay?: () => void;
+  onToggleWatchedStart?: () => void;
   blurSpoilers: boolean;
 }>) {
   const key = episodeKey(item, episode);
@@ -453,7 +474,7 @@ function EpisodeRow({
           <button type="button" className="af-icon-button af-watched af-watched-inline"
             aria-label={`Mark ${episode.name} as ${marked ? 'unwatched' : 'watched'}`}
             title={marked ? 'Mark as unwatched' : 'Mark as watched'} aria-pressed={marked}
-            disabled={!available || !controls.ready || controls.isPending(key)} onClick={() => void controls.toggleWatched(item, key)}>
+            disabled={!available || !controls.ready || controls.isPending(key)} onClick={() => { onToggleWatchedStart?.(); void controls.toggleWatched(item, key); }}>
             <Icon name="check" />
           </button>
         </div>
@@ -533,6 +554,7 @@ function EpisodesBody({
   onSwitchToSub,
   onLoadMore,
   onClearSearch,
+  onToggleWatchedStart,
   blurSpoilers,
 }: Readonly<{
   item: Title;
@@ -553,6 +575,7 @@ function EpisodesBody({
   onSwitchToSub: () => void;
   onLoadMore: () => void;
   onClearSearch: () => void;
+  onToggleWatchedStart?: () => void;
   blurSpoilers: boolean;
 }>) {
   if (season == null) return <p className="af-state">No seasons are listed.</p>;
@@ -597,6 +620,7 @@ function EpisodesBody({
               isResumeTarget={resumeEpisode?.season === episode.season_number && resumeEpisode.number === episode.episode_number}
               animeAudio={effectiveAudio}
               onSelectPlay={effectiveAudio ? () => writeAnimeAudioPreference(item.key, effectiveAudio) : undefined}
+              onToggleWatchedStart={onToggleWatchedStart}
             />
           </div>
         ))}
@@ -613,10 +637,11 @@ function EpisodesBody({
   );
 }
 
-function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readSeason, isAnimeTitle, showHasDub, fillerGuide }: Readonly<{
+function Episodes({ item, seasons, season, onSelectSeason, resumeEpisode, controls, readSeason, isAnimeTitle, showHasDub, fillerGuide }: Readonly<{
   item: Title;
   seasons: Season[];
-  initialSeason: number | undefined;
+  season: number | undefined;
+  onSelectSeason: (seasonNumber: number) => void;
   resumeEpisode?: { season: number; number: number };
   controls: LibraryControls;
   readSeason: (season: number) => Promise<Episode[]>;
@@ -626,8 +651,6 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
   fillerLoading: boolean;
   onRetryFiller: () => void;
 }>) {
-  const [selected, setSelected] = useState<number>();
-  const season = selected ?? initialSeason ?? seasons[0]?.season_number;
   const [results, setResults] = useState<{ season: number; episodes: Episode[] }>();
   const [error, setError] = useState('');
   const [visibleCount, setVisibleCount] = useState(episodeBatchSize);
@@ -689,7 +712,7 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
   }
 
   function selectSeason(seasonNumber: number) {
-    setSelected(seasonNumber);
+    onSelectSeason(seasonNumber);
     setVisibleCount(episodeBatchSize);
     setEpisodeQuery('');
     setError('');
@@ -702,6 +725,7 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
 
   async function handleMarkSeasonWatched() {
     if (!unwatchedAired.length || markingSeason || !controls.ready) return;
+    if (season !== undefined) onSelectSeason(season);
     setMarkingSeason(true);
     try {
       const episodeIds = unwatchedAired.map(ep => episodeKey(item, ep).slice(item.key.length + 1));
@@ -731,6 +755,7 @@ function Episodes({ item, seasons, initialSeason, resumeEpisode, controls, readS
       onSwitchToSub={() => handleAudioMode('sub')}
       onLoadMore={() => setVisibleCount(current => current + episodeBatchSize)}
       onClearSearch={clearSearch}
+      onToggleWatchedStart={season !== undefined ? () => onSelectSeason(season) : undefined}
       blurSpoilers={blurSpoilers}
     />
   );
@@ -818,19 +843,29 @@ function formatTvPlayLabel(
   return regular.length > 0 ? `Play S${regular[0].season_number} E1` : 'Play';
 }
 
-function resolveInitialSeason(
-  orderedSeasons: Season[],
-  resumeEpisode: { season: number; number: number } | undefined,
-  regular: Season[],
-): number | undefined {
+function resolveSeasonParam(orderedSeasons: Season[]): number | undefined {
   // Parse ?season= strictly so missing param never coerces to 0 (Specials)
   const rawSeasonParam = currentSearchParams().get('season');
   const parsedSeason = rawSeasonParam !== null && rawSeasonParam.trim() !== '' ? Number(rawSeasonParam) : Number.NaN;
   if (Number.isInteger(parsedSeason) && orderedSeasons.some(entry => entry.season_number === parsedSeason)) {
     return parsedSeason;
   }
+  return undefined;
+}
+
+function resolveInitialSeason(
+  orderedSeasons: Season[],
+  resumeEpisode: { season: number; number: number } | undefined,
+  selection: { episode: Episode; replay: boolean } | undefined,
+  regular: Season[],
+): number | undefined {
+  const fromParam = resolveSeasonParam(orderedSeasons);
+  if (fromParam !== undefined) return fromParam;
   if (resumeEpisode && orderedSeasons.some(entry => entry.season_number === resumeEpisode.season)) {
     return resumeEpisode.season;
+  }
+  if (selection && !selection.replay && orderedSeasons.some(entry => entry.season_number === selection.episode.season_number)) {
+    return selection.episode.season_number;
   }
   return regular[0]?.season_number;
 }
@@ -1199,7 +1234,7 @@ function buildDetailsViewModel(options: {
   const optimisticEpisode = canShowOptimistic ? { season: regular[0].season_number, number: 1, title: 'Episode 1' } : undefined;
   const startingEpisode = resumeEpisode ?? (selection ? episodePosition(selection.episode) : optimisticEpisode);
   const playLabel = formatTvPlayLabel(resumeEpisode, selection, regular);
-  const initialSeason = resolveInitialSeason(orderedSeasons, resumeEpisode, regular);
+  const initialSeason = resolveInitialSeason(orderedSeasons, resumeEpisode, selection, regular);
   const logo = logoFailed ? undefined : pickTitleLogo(details.images?.logos);
   const trailer = pickTrailer(details.videos?.results);
   const resumePct = resume && resume.duration > 0 ? progressPercent(resume) : 0;
@@ -1217,11 +1252,15 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
   const [logoFailed, setLogoFailed] = useState(false);
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [selectedSeason, setSelectedSeason] = useState<number | undefined>(undefined);
+  const seasonLockedRef = useRef(false);
   const seasonCache = useRef(new Map<number, Promise<Episode[]>>());
 
   useEffect(() => {
     setLogoFailed(false);
     setTrailerOpen(false);
+    setSelectedSeason(undefined);
+    seasonLockedRef.current = false;
   }, [type, id]);
 
   const orderedSeasons = useMemo(() => orderSeasons(details?.seasons), [details]);
@@ -1252,6 +1291,26 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
     watched,
     skipFiller: animeTitle && controls.library.preferences.skipFiller === true,
   });
+
+  const handleSelectSeason = useCallback((nextSeason: number) => {
+    seasonLockedRef.current = true;
+    setSelectedSeason(nextSeason);
+  }, []);
+
+  const computedInitialSeason = resolveInitialSeason(orderedSeasons, resume?.episode, selection, regular);
+  const initialSeasonSettled = Boolean(
+    details
+    && controls.ready
+    && (resolveSeasonParam(orderedSeasons) !== undefined || Boolean(resume?.episode) || selectionResolved),
+  );
+
+  useEffect(() => {
+    if (!initialSeasonSettled || seasonLockedRef.current || computedInitialSeason === undefined) return;
+    seasonLockedRef.current = true;
+    setSelectedSeason(computedInitialSeason);
+  }, [initialSeasonSettled, computedInitialSeason]);
+
+  const activeEpisodeSeason = selectedSeason ?? computedInitialSeason ?? orderedSeasons[0]?.season_number;
 
   if (!details || !item) {
     return (
@@ -1323,7 +1382,8 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
       {type === 'tv' && <Episodes key={`episodes:${item.key}`}
         item={item}
         seasons={orderedSeasons}
-        initialSeason={view.initialSeason}
+        season={activeEpisodeSeason}
+        onSelectSeason={handleSelectSeason}
         resumeEpisode={view.resumeEpisode}
         controls={controls}
         readSeason={readSeason}
@@ -1334,7 +1394,12 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
         onRetryFiller={filler.retry}
       />}
 
-      {showHeatmap && <EpisodeRatingsHeatmap key={`ratings:${item.key}`} item={item} controls={controls} />}
+      {showHeatmap && <EpisodeRatingsHeatmap
+        key={`ratings:${item.key}`}
+        item={item}
+        controls={controls}
+        preferredSeason={activeEpisodeSeason}
+      />}
 
       <UniverseSection type={type} id={id} currentTitle={item} controls={controls} />
 

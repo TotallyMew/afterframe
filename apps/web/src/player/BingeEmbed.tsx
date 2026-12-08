@@ -21,31 +21,64 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
     void request<{ providers?: { binge?: boolean } }>('/api/status', { signal: controller.signal }).then(config => {
       if (controller.signal.aborted) return;
       if (config.providers?.binge === true) setEnabled(true);
-      else callbacks.current.onStatus({ message: 'BingeAPI is disabled on this server. Try another source.', canRetry: true });
+      else callbacks.current.onStatus({ message: 'BingeAPI is disabled on this server.', canRetry: true });
     }).catch(() => {
-      if (!controller.signal.aborted) callbacks.current.onStatus({ message: 'Could not verify whether BingeAPI is enabled. Try another source.', canRetry: true });
+      if (!controller.signal.aborted) callbacks.current.onStatus({ message: 'Could not verify whether BingeAPI is enabled.', canRetry: true });
     });
     return () => controller.abort();
   }, []);
   useEffect(() => {
     if (!enabled) return;
-    if (!src) { callbacks.current.onStatus({ message: 'BingeAPI does not support this episode. Try another source.', canRetry: true }); return; }
+    if (!src) { callbacks.current.onStatus({ message: 'BingeAPI does not support this episode.', canRetry: true }); return; }
     callbacks.current.onStatus({ message: 'Connecting to BingeAPI…', canRetry: false });
-    let duration = 0, time = 0, paused = true, restored = false;
-    const timer = window.setTimeout(() => callbacks.current.onStatus({ message: 'BingeAPI is taking longer than expected. Press play in its player or try another source.', canRetry: true }), 45_000);
+    let duration = 0, time = 0, lastMediaTime = -1, paused = true, restored = false;
+    let stallTimer: number | undefined;
+    const clearStallTimer = () => {
+      if (stallTimer !== undefined) {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
+    };
+    const armStallTimer = () => {
+      clearStallTimer();
+      stallTimer = window.setTimeout(() => {
+        stallTimer = undefined;
+        callbacks.current.onStatus({ message: 'BingeAPI stalled during playback.', canRetry: true });
+      }, 25_000);
+    };
+    const timer = window.setTimeout(() => {
+      clearStallTimer();
+      callbacks.current.onStatus({ message: 'BingeAPI timed out.', canRetry: true });
+    }, 30_000);
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== bingeOrigin || !initial.frameRef.current || event.source !== initial.frameRef.current.contentWindow) return;
       const data = event.data;
       if (!data || typeof data !== 'object' || Array.isArray(data) || data.source !== 'bingeapi_player' || typeof data.event !== 'string') return;
       const name = data.event;
       if (['duration', 'time', 'seek'].includes(name) && (typeof data.info !== 'number' || !Number.isFinite(data.info) || data.info < 0)) return;
-      if (name === 'error') { callbacks.current.onStatus({ message: 'BingeAPI reported a source error. It may try another server; you can also reload or switch source.', canRetry: true }); return; }
+      if (name === 'error') {
+        clearTimeout(timer);
+        clearStallTimer();
+        callbacks.current.onStatus({ message: 'BingeAPI reported a source error.', canRetry: true });
+        return;
+      }
       if (!['play', 'pause', 'time', 'duration', 'seek', 'ended', 'serverchange', 'buffering'].includes(name)) return;
       if (name === 'duration' && typeof data.info === 'number' && Number.isFinite(data.info) && data.info > 0) duration = data.info;
       if ((name === 'time' || name === 'seek') && typeof data.info === 'number' && Number.isFinite(data.info) && data.info >= 0) time = data.info;
       if (name === 'play') paused = false;
+      if (name === 'time' && lastMediaTime >= 0 && time > lastMediaTime + 0.05) paused = false;
       if (name === 'pause' || name === 'ended') paused = true;
+      if (name === 'ended' && duration > 0) time = duration;
       if (name === 'play' || name === 'time') { clearTimeout(timer); callbacks.current.onStatus({ message: '', canRetry: false }); }
+      if (name === 'pause' || name === 'ended') {
+        clearStallTimer();
+        lastMediaTime = time;
+      } else if (name === 'play' || (name === 'buffering' && !paused)) {
+        armStallTimer();
+      } else if (name === 'time' || name === 'seek') {
+        if (!paused && (time > lastMediaTime + 0.05 || name === 'seek')) armStallTimer();
+        lastMediaTime = time;
+      }
       if (!restored && duration > 0) {
         restored = true;
         if (initial.startAt > 0 && initial.startAt < duration) initial.frameRef.current.contentWindow?.postMessage({ source: 'bingeapi_player_command', command: 'seek', value: initial.startAt }, bingeOrigin);
@@ -54,7 +87,7 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
       if (['play', 'pause', 'time', 'seek', 'ended'].includes(name)) callbacks.current.onPlayback(duration > 0 && time <= duration + 0.5 ? { currentTime: Math.min(time, duration), duration, paused } : null, name === 'seek' ? 'seeked' : name);
     };
     window.addEventListener('message', onMessage);
-    return () => { clearTimeout(timer); window.removeEventListener('message', onMessage); };
+    return () => { clearTimeout(timer); clearStallTimer(); window.removeEventListener('message', onMessage); };
   }, [initial, src, enabled]);
-  return src && enabled ? <iframe ref={props.frameRef} src={src} title={`${props.title} video player`} allow="autoplay; fullscreen; picture-in-picture; encrypted-media" sandbox="allow-scripts allow-same-origin allow-presentation" allowFullScreen referrerPolicy="no-referrer" onError={() => callbacks.current.onStatus({ message: 'BingeAPI could not be reached. Reload or switch source.', canRetry: true })} /> : null;
+  return src && enabled ? <iframe ref={props.frameRef} src={src} title={`${props.title} video player`} allow="autoplay; fullscreen; picture-in-picture; encrypted-media" sandbox="allow-scripts allow-same-origin allow-presentation" allowFullScreen referrerPolicy="no-referrer" onError={() => callbacks.current.onStatus({ message: 'BingeAPI could not be reached.', canRetry: true })} /> : null;
 }
