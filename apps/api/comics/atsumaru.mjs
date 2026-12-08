@@ -10,10 +10,12 @@ const formats = new Map([['manga', 'manga'], ['manwha', 'manhwa'], ['manhwa', 'm
 
 function unavailable() { return new Error('Atsumaru is temporarily unavailable.'); }
 
+function json(url) { return sourceJson(url, 'Atsumaru', `${origin}/`); }
+
 function search(query) {
   return cacheMetadata(`comics:atsu:search:${query}`, 60 * minute, async () => {
     const params = new URLSearchParams({ q: query, query_by: 'title,englishTitle,otherNames', per_page: '40' });
-    const result = await sourceJson(`${origin}/collections/manga/documents/search?${params}`, 'Atsumaru');
+    const result = await json(`${origin}/collections/manga/documents/search?${params}`);
     if (!Array.isArray(result?.hits)) throw unavailable();
     return result.hits.map(hit => hit?.document).filter(entry => entry && typeof entry.id === 'string' && identifier.test(entry.id)
       && typeof entry.title === 'string' && entry.medium === 'Comic' && !entry.hidden && !entry.isAdult
@@ -80,7 +82,7 @@ function selectEditions(rows, series) {
 
 function chapterListing(series) {
   return cacheMetadata(`comics:atsu:chapters:${series.id}`, 5 * minute, async () => {
-    const result = await sourceJson(`${origin}/api/manga/allChapters?${new URLSearchParams({ mangaId: series.id })}`, 'Atsumaru');
+    const result = await json(`${origin}/api/manga/allChapters?${new URLSearchParams({ mangaId: series.id })}`);
     if (!Array.isArray(result?.chapters)) throw unavailable();
     return selectEditions(result.chapters, series.id);
   });
@@ -100,7 +102,7 @@ export async function atsuPageList(item, chapterId) {
   const id = chapter.upstreamId;
   return cacheMetadata(`comics:atsu:pages:${series.id}:${id}`, 10 * minute, async () => {
     const params = new URLSearchParams({ mangaId: series.id, chapterId: id });
-    const result = await sourceJson(`${origin}/api/read/chapter?${params}`, 'Atsumaru');
+    const result = await json(`${origin}/api/read/chapter?${params}`);
     const entry = result?.readChapter;
     if (entry?.id !== id || Number(entry.number) !== Number(chapter.number) || (entry.language && entry.language !== 'en')
       || (entry.translatedLanguage && entry.translatedLanguage !== 'en') || !Array.isArray(entry.pages)

@@ -37,13 +37,13 @@ export function seriesQueries(item, preferred = []) {
   }).slice(0, 4);
 }
 
-async function sourceResponse(url, provider, accept) {
+async function sourceResponse(url, provider, accept, referer = '') {
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
     throw new Error(`${provider} returned an invalid URL.`);
   }
   const response = await fetchWithRetry(parsed, {
-    headers: { Accept: accept, 'User-Agent': 'Afterframe/1.0' },
+    headers: { Accept: accept, 'User-Agent': 'Afterframe/1.0', ...(referer ? { Referer: referer } : {}) },
     redirect: 'error',
   }, { timeoutMs: 7000, retries: 1, hostKey: provider, circuitThreshold: 4, circuitCooldownMs: 60_000, pinPublic: true });
   if (!response.ok || !response.headers.get('content-type')?.startsWith(accept)) {
@@ -57,8 +57,8 @@ export async function sourceHtml(url, provider) {
   return readTextWithLimit(await sourceResponse(url, provider, 'text/html'), 3 * 1024 * 1024);
 }
 
-export async function sourceJson(url, provider) {
-  return readJsonWithLimit(await sourceResponse(url, provider, 'application/json'), 4 * 1024 * 1024);
+export async function sourceJson(url, provider, referer = '') {
+  return readJsonWithLimit(await sourceResponse(url, provider, 'application/json', referer), 4 * 1024 * 1024);
 }
 
 export function htmlAttribute(tag, name) {

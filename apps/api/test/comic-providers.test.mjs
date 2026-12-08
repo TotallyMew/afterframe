@@ -25,7 +25,8 @@ const pillReader = (id = '321') => `<img src="https://cdn.readdetectiveconan.com
 test('Atsumaru matches the comic format and selects stable, consistent English editions', async t => {
   const series = 'CaseSeriesA';
   const fixture = item('atsu-editions', 'manhwa');
-  t.mock.method(globalThis, 'fetch', async url => {
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.headers.Referer, 'https://atsu.moe/');
     if (url.pathname.endsWith('/search')) return Response.json({ hits: [
       { document: document('Novel', { medium: 'Novel' }) },
       { document: document('WrongFormat') },
