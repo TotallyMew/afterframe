@@ -182,7 +182,13 @@
   background: var(--af-oled);
   color: var(--af-on-action);
   overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
   --player-gutter: clamp(12px, 2.2vw, 28px);
+}
+.af-video-box :is(input, textarea, .af-embed-recovery-card, .af-video-error) {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .af-watch-stage:is(:fullscreen, .is-window-fullscreen) .af-video-box {
@@ -213,7 +219,8 @@
   .af-video-picture.is-embed-passthrough { pointer-events: none; }
 }
 @media (any-hover: hover) {
-  .af-video-box.has-played:not(.is-paused, .controls-active, :has(.af-player-menu[open])) > .af-video-picture {
+  .af-video-box:not(.is-paused, .controls-active, :has(.af-player-menu[open], .af-player-drawer, .af-embed-loading, .af-embed-recovery, .af-video-error, [role="dialog"], [role="listbox"])),
+  .af-video-box:not(.is-paused, .controls-active, :has(.af-player-menu[open], .af-player-drawer, .af-embed-loading, .af-embed-recovery, .af-video-error, [role="dialog"], [role="listbox"])) :is(.af-video-picture, .af-player-header, .af-player-header *, .af-player-controls, .af-player-controls *, video) {
     cursor: none;
   }
 }

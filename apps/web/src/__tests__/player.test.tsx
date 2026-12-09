@@ -163,7 +163,7 @@ describe('PlayerPage regressions', () => {
       }));
     });
     message('loadedmetadata');
-    act(() => vi.advanceTimersByTime(3000));
+    act(() => vi.advanceTimersByTime(4500));
     // Some providers only send advancing progress after the initial idle timer expires.
     message('timeupdate', 10);
     message('timeupdate', 11);
@@ -172,7 +172,7 @@ describe('PlayerPage regressions', () => {
     const play = bar.querySelector<HTMLButtonElement>('.af-player-play-btn')!;
     act(() => play.focus());
     fireEvent.pointerEnter(bar, { pointerType: 'mouse' });
-    act(() => vi.advanceTimersByTime(2499));
+    act(() => vi.advanceTimersByTime(3999));
     expect(box.classList.contains('controls-active')).toBe(true);
     act(() => vi.advanceTimersByTime(1));
     expect(box.classList.contains('controls-active')).toBe(false);
@@ -185,36 +185,36 @@ describe('PlayerPage regressions', () => {
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(box.classList.contains('controls-active')).toBe(true);
     expect(document.activeElement).toBe(play);
-    act(() => vi.advanceTimersByTime(2000));
+    act(() => vi.advanceTimersByTime(3000));
     fireEvent.keyDown(play, { key: 'ArrowDown' });
-    act(() => vi.advanceTimersByTime(2000));
+    act(() => vi.advanceTimersByTime(3000));
     expect(box.classList.contains('controls-active')).toBe(true);
-    act(() => vi.advanceTimersByTime(500));
+    act(() => vi.advanceTimersByTime(1000));
     expect(box.classList.contains('controls-active')).toBe(false);
 
     // Menus keep their focus; closing one resumes idle hiding without pointer movement.
     const menu = bar.querySelector<HTMLDetailsElement>('.af-player-menu')!;
     act(() => { menu.open = true; menu.querySelector('summary')!.focus(); });
-    act(() => vi.advanceTimersByTime(3000));
+    act(() => vi.advanceTimersByTime(4500));
     expect(box.classList.contains('controls-active')).toBe(true);
     expect(menu.contains(document.activeElement)).toBe(true);
     act(() => { menu.open = false; });
-    act(() => vi.advanceTimersByTime(2500));
+    act(() => vi.advanceTimersByTime(4000));
     expect(box.classList.contains('controls-active')).toBe(false);
 
     message('pause');
-    act(() => vi.advanceTimersByTime(3000));
+    act(() => vi.advanceTimersByTime(4500));
     expect(box.classList.contains('controls-active')).toBe(true);
     expect(box.classList.contains('is-paused')).toBe(true);
     message('play');
-    act(() => vi.advanceTimersByTime(2500));
+    act(() => vi.advanceTimersByTime(4000));
     expect(box.classList.contains('controls-active')).toBe(false);
 
     // Fullscreen focus can land on the video/iframe, outside the controls bar.
     fireEvent.click(screen.getAllByRole('button', { name: 'Fullscreen' })[0]);
     expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeTruthy();
     act(() => frame.focus());
-    act(() => vi.advanceTimersByTime(2500));
+    act(() => vi.advanceTimersByTime(4000));
     expect(box.classList.contains('controls-active')).toBe(false);
     expect(document.activeElement).toBe(box);
     expect(box.querySelector(':focus-visible')).toBeNull();
@@ -227,9 +227,57 @@ describe('PlayerPage regressions', () => {
     act(() => vi.advanceTimersByTime(5000));
     expect(box.classList.contains('controls-active')).toBe(true);
     fireEvent.blur(window);
-    act(() => vi.advanceTimersByTime(2500));
+    act(() => vi.advanceTimersByTime(4000));
     expect(box.classList.contains('controls-active')).toBe(false);
     expect((seek as HTMLInputElement).value).toBe('11');
+    message('timeupdate', 12);
+
+    // Stationary synthetic pointermove events must not keep waking idle controls/cursor.
+    const movePointer = (clientX: number, clientY: number) =>
+      fireEvent(box, new MouseEvent('pointermove', { bubbles: true, clientX, clientY }));
+    movePointer(120, 120);
+    expect(box.classList.contains('controls-active')).toBe(true);
+    act(() => vi.advanceTimersByTime(4000));
+    expect(box.classList.contains('controls-active')).toBe(false);
+    movePointer(120, 120);
+    expect(box.classList.contains('controls-active')).toBe(false);
+    movePointer(124, 120);
+    expect(box.classList.contains('controls-active')).toBe(true);
+    act(() => vi.advanceTimersByTime(4000));
+    expect(box.classList.contains('controls-active')).toBe(false);
+    fireEvent.pointerLeave(box, { pointerType: 'mouse' });
+    movePointer(124, 120);
+    expect(box.classList.contains('controls-active')).toBe(true);
+
+    // Clicking Forward 10 seconds resets the idle timer, and stopping hides it after 4s.
+    const fwd10 = screen.getAllByRole('button', { name: 'Forward 10 seconds' })[0];
+    act(() => vi.advanceTimersByTime(2500));
+    fireEvent.click(fwd10);
+    act(() => vi.advanceTimersByTime(2500));
+    expect(box.classList.contains('controls-active')).toBe(true);
+    fireEvent.click(fwd10);
+    act(() => vi.advanceTimersByTime(2500));
+    expect(box.classList.contains('controls-active')).toBe(true);
+    act(() => vi.advanceTimersByTime(1500));
+    expect(box.classList.contains('controls-active')).toBe(false);
+    message('timeupdate', 22);
+
+    // Double-clicking just after controls fade wakes the HUD instead of toggling fullscreen.
+    const picture = box.querySelector<HTMLDivElement>('.af-video-picture')!;
+    act(() => vi.advanceTimersByTime(100));
+    fireEvent.dblClick(picture);
+    expect(box.classList.contains('controls-active')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeTruthy();
+
+    // Double-clicking once idle (>500ms) toggles fullscreen and prevents text selection on mousedown.
+    act(() => vi.advanceTimersByTime(4000));
+    expect(box.classList.contains('controls-active')).toBe(false);
+    act(() => vi.advanceTimersByTime(600));
+    const dblMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true, detail: 2 });
+    fireEvent(picture, dblMouseDown);
+    expect(dblMouseDown.defaultPrevented).toBe(true);
+    fireEvent.dblClick(picture);
+    expect(screen.getAllByRole('button', { name: 'Fullscreen' }).length).toBeGreaterThan(0);
   });
 
   it('waits for library readiness before mounting playback iframe so resume time applies', async () => {

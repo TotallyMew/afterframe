@@ -159,6 +159,9 @@ function initialTrackingProgress(
   return saved ?? null;
 }
 
+const PLAYER_IDLE_HIDE_MS = 4000;
+const DOUBLE_CLICK_GUARD_MS = 500;
+
 export function VideoStage({
   isFullscreen, toggleFullscreen, media, displayItem, displayEpisode, backHref, adjacent, nextStillPath, controls,
   initialProvider, onProviderChange, initialAnimeAudio, onAnimeAudioChange, autoPlayEpisode,
@@ -210,6 +213,8 @@ export function VideoStage({
   const segmentDurationRef = useRef<number | null>(null);
   const sourceRevisionRef = useRef(0);
   const idleTimerRef = useRef<number | undefined>(undefined);
+  const lastControlsHiddenAtRef = useRef(-Infinity);
+  const lastControlInteractionAtRef = useRef(-Infinity);
   const bufferingTimerRef = useRef<number | undefined>(undefined);
   const volumeTimerRef = useRef<number | undefined>(undefined);
   const clickTimerRef = useRef<number | undefined>(undefined);
@@ -440,7 +445,7 @@ export function VideoStage({
       const box = videoBoxRef.current;
       if (pointerScrubbingRef.current || box?.querySelector('.af-player-menu[open], [role="dialog"], [role="listbox"]')
         || document.querySelector('[role="dialog"][aria-modal="true"]')) {
-        idleTimerRef.current = window.setTimeout(hideWhenIdle, 2500);
+        idleTimerRef.current = window.setTimeout(hideWhenIdle, PLAYER_IDLE_HIDE_MS);
         return;
       }
       // Fullscreen and remote navigation can leave focus on the video, a skip
@@ -449,9 +454,10 @@ export function VideoStage({
       if (focused instanceof HTMLElement && focused !== box && box?.contains(focused)) {
         box.focus({ preventScroll: true });
       }
+      lastControlsHiddenAtRef.current = performance.now();
       setControlsActive(false);
     };
-    idleTimerRef.current = window.setTimeout(hideWhenIdle, 2500);
+    idleTimerRef.current = window.setTimeout(hideWhenIdle, PLAYER_IDLE_HIDE_MS);
   }, []);
 
   useEffect(() => {
@@ -540,6 +546,7 @@ export function VideoStage({
   }, [sendRawCommand, showFeedback]);
 
   const jumpPlayback = useCallback((delta: number) => {
+    revealControls();
     const party = watchPartyRef.current;
     if (party?.active && !party.canControl) {
       showFeedback('Host-only controls');
@@ -564,7 +571,7 @@ export function VideoStage({
       return;
     }
     sendCommand('seek', Math.max(0, Math.min(pos.duration, pos.currentTime + delta)));
-  }, [media.embed, sendCommand, sendRawCommand, showFeedback]);
+  }, [media.embed, revealControls, sendCommand, sendRawCommand, showFeedback]);
 
   const {
     persistPlayback,
@@ -1350,6 +1357,12 @@ export function VideoStage({
   const handlePictureDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     clearTimeout(clickTimerRef.current);
     event.preventDefault();
+    const now = performance.now();
+    if (now - lastControlsHiddenAtRef.current < DOUBLE_CLICK_GUARD_MS
+      || now - lastControlInteractionAtRef.current < DOUBLE_CLICK_GUARD_MS) {
+      revealControls();
+      return;
+    }
     if (window.matchMedia?.('(pointer: coarse)').matches && showOverlay) {
       const rect = event.currentTarget.getBoundingClientRect();
       const ratio = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
@@ -1358,10 +1371,18 @@ export function VideoStage({
     toggleFullscreen();
   };
 
+  const markControlInteraction = (target: EventTarget | null) => {
+    if (!(target instanceof Element)) return;
+    if (!target.closest('.af-player-controls, .af-player-header, .af-mobile-transport, .af-pause-center-play, .af-player-skip, .af-player-undo-skip, .af-next-countdown')) return;
+    lastControlInteractionAtRef.current = performance.now();
+    revealControls();
+  };
+
   const ExternalEmbed = provider === 'binge' ? BingeEmbed : AniflowEmbed;
 
   const displayTime = scrubTime ?? position.currentTime;
   const lastRevealMoveRef = useRef(0);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const liveAnnouncement = useLiveAnnouncements(activeSegment, singleKeyEnabled, countdown, adjacent.next, actionFeedback, undoSkip);
   const {
     showNativeVideo,
@@ -1510,6 +1531,8 @@ export function VideoStage({
       className={videoBoxClassName}
       tabIndex={-1}
       data-mobile-controls={useMobileSheets || undefined}
+      onPointerDownCapture={event => markControlInteraction(event.target)}
+      onClickCapture={event => markControlInteraction(event.target)}
       onKeyDownCapture={event => {
         revealControls();
         if (event.target === event.currentTarget && event.key === 'Enter') {
@@ -1519,10 +1542,17 @@ export function VideoStage({
       }}
       onPointerMove={event => {
         if (event.pointerType === 'touch') return;
+        const prev = lastPointerPosRef.current;
+        if (prev && prev.x === event.clientX && prev.y === event.clientY) return;
+        lastPointerPosRef.current = { x: event.clientX, y: event.clientY };
         const now = performance.now();
         if (now - lastRevealMoveRef.current < 150) return;
         lastRevealMoveRef.current = now;
         revealControls();
+      }}
+      onPointerLeave={event => {
+        if (event.pointerType === 'touch') return;
+        lastPointerPosRef.current = null;
       }}
       onFocus={event => { if (event.target !== event.currentTarget) revealControls(); }}
     >

@@ -338,6 +338,7 @@ export function StageStatusOverlays({
     {showPictureLayer && <div
       className={`af-video-picture ${externalControls ? 'is-embed-passthrough' : ''}`}
       aria-hidden="true"
+      onMouseDown={event => { if (event.detail > 1) event.preventDefault(); }}
       onClick={onPictureClick}
       onDoubleClick={onPictureDoubleClick}
     />}
