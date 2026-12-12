@@ -98,6 +98,15 @@ describe('Subtitle off list option', () => {
     expect(screen.getByRole('button', { name: 'English · Track 4 SDH' })).toBeTruthy();
   });
 
+  it('shows Dub and JP Sub badges for anime dub tracks', () => {
+    mountMenu({ tracks: [
+      { url: 'dub', language: 'English', release: 'Show.S01E01.English.Dub', dubScript: true },
+      { url: 'jpsub', language: 'English', release: 'English (Emnex)', subScript: true },
+    ] });
+    expect(screen.getByRole('button', { name: 'English · Track 1 Dub' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'English · Track 2 JP Sub' })).toBeTruthy();
+  });
+
   it('keeps the off option available with no tracks and supports keyboard tab navigation', () => {
     mountMenu({ tracks: [] });
     expect(screen.getByRole('button', { name: 'Subtitles off' })).toBeTruthy();

@@ -1455,4 +1455,118 @@ describe('PlayerPage regressions', () => {
       { force: true, skipConfirm: true },
     );
   });
+
+  it('shows the Up next countdown immediately after auto-skipping credits with a short post-credits preview', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
+        return Response.json({
+          id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 2 }],
+        });
+      }
+      if (url.startsWith('/api/anime/tv/95479')) {
+        return Response.json({ source: { id: 113415, episode: 1, idType: 'anilist' }, emnex: true });
+      }
+      if (url.startsWith('/api/anime/stream/113415/1')) {
+        return Response.json({
+          provider: 'HD-1', type: 'sub', hls: 'https://api.emnexanime.site/hls?u=ep1', subtitles: [],
+          intro: null, outro: { start: 1335, end: 1425 },
+          servers: [{ provider: 'HD-1', type: 'sub' }], availableTypes: { sub: true, dub: false },
+        });
+      }
+      if (url === '/api/tv/95479/season/1') {
+        return Response.json({
+          episodes: [
+            { season_number: 1, episode_number: 1, name: 'Ryomen Sukuna', air_date: '2020-10-03' },
+            { season_number: 1, episode_number: 2, name: 'For Myself', air_date: '2020-10-10' },
+          ],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const controls = makeControls();
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/95479/s1e1')!} controls={controls} />);
+    const video = await waitFor(() => {
+      const node = container.querySelector('video');
+      expect(node?.src).toContain('hls?u=ep1');
+      return node!;
+    });
+
+    let currentTime = 1336;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 1440 });
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => currentTime, set: (v: number) => { currentTime = v; } });
+    fireEvent.loadedMetadata(video);
+    fireEvent.timeUpdate(video);
+
+    await waitFor(() => expect(currentTime).toBe(1425));
+    fireEvent.timeUpdate(video);
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Next episode' })).toBeTruthy());
+    expect(screen.getByText(/Up next · S1 E2/i)).toBeTruthy();
+  });
+
+  it('keeps credits active and shows Up next even when HLS duration shrinks slightly below outro end', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
+        return Response.json({
+          id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 2 }],
+        });
+      }
+      if (url.startsWith('/api/anime/tv/95479')) {
+        return Response.json({ source: { id: 113415, episode: 1, idType: 'anilist' }, emnex: true });
+      }
+      if (url.startsWith('/api/anime/stream/113415/1')) {
+        return Response.json({
+          provider: 'HD-1', type: 'sub', hls: 'https://api.emnexanime.site/hls?u=ep1', subtitles: [],
+          intro: null, outro: { start: 1350, end: 1440 },
+          servers: [{ provider: 'HD-1', type: 'sub' }], availableTypes: { sub: true, dub: false },
+        });
+      }
+      if (url === '/api/tv/95479/season/1') {
+        return Response.json({
+          episodes: [
+            { season_number: 1, episode_number: 1, name: 'Ryomen Sukuna', air_date: '2020-10-03' },
+            { season_number: 1, episode_number: 2, name: 'For Myself', air_date: '2020-10-10' },
+          ],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const controls = makeControls();
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/95479/s1e1')!} controls={controls} />);
+    const video = await waitFor(() => {
+      const node = container.querySelector('video');
+      expect(node?.src).toContain('hls?u=ep1');
+      return node!;
+    });
+
+    let duration = 1440.0;
+    let currentTime = 100;
+    Object.defineProperty(video, 'duration', { configurable: true, get: () => duration });
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => currentTime, set: (v: number) => { currentTime = v; } });
+    fireEvent.loadedMetadata(video);
+    fireEvent.timeUpdate(video);
+
+    // Simulate HLS duration shrinking slightly to 1439.6s (less than outro end 1440) before entering credits
+    duration = 1439.6;
+    currentTime = 1355;
+    fireEvent.timeUpdate(video);
+
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Next episode' })).toBeTruthy());
+    expect(screen.getByText(/Up next · S1 E2/i)).toBeTruthy();
+  });
 });

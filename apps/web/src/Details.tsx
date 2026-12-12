@@ -21,6 +21,7 @@ import { RewatchCard } from './library/RewatchCard';
 import { normalizeEpisodeKey, SeriesPacingEstimator } from './PacingEstimator';
 import { readAnimeAudioPreference, writeAnimeAudioPreference } from './player/types';
 import { currentSearchParams } from './router';
+import { SeasonTabs } from './SeasonTabs';
 import { AfSelect, FilterPopover, SwitchField } from './UiControls';
 import { UniverseSection } from './UniverseSection';
 import { useFillerGuide, withFillerEpisodes, type FillerGuide } from './filler';
@@ -492,47 +493,6 @@ function resolveEffectiveAudio(isAnimeTitle: boolean, dubAvailable: boolean, aud
 function formatSeasonWatchedFact(airedCount: number, watchedCount: number, totalCount: number): string {
   if (airedCount > 0) return `${watchedCount} of ${airedCount} watched`;
   return totalCount > 0 ? `${totalCount} episodes` : '';
-}
-
-function SeasonTabs({
-  seasons,
-  season,
-  onSelectSeason,
-}: Readonly<{
-  seasons: Season[];
-  season: number | undefined;
-  onSelectSeason: (seasonNumber: number) => void;
-}>) {
-  if (seasons.length <= 1) return null;
-  return (
-    <div className="af-season-tabs" role="tablist" aria-label="Seasons">
-      {seasons.map((option, idx) => (
-        <button
-          key={option.season_number}
-          type="button"
-          role="tab"
-          aria-selected={season === option.season_number}
-          tabIndex={season === option.season_number ? 0 : -1}
-          className="af-season-tab"
-          onClick={() => onSelectSeason(option.season_number)}
-          onKeyDown={event => {
-            let nextIdx = -1;
-            if (event.key === 'ArrowRight') nextIdx = (idx + 1) % seasons.length;
-            else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + seasons.length) % seasons.length;
-            else if (event.key === 'Home') nextIdx = 0;
-            else if (event.key === 'End') nextIdx = seasons.length - 1;
-            if (nextIdx < 0) return;
-            event.preventDefault();
-            onSelectSeason(seasons[nextIdx].season_number);
-            const tabs = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-            tabs?.[nextIdx]?.focus();
-          }}
-        >
-          {option.name}
-        </button>
-      ))}
-    </div>
-  );
 }
 
 function EpisodesBody({

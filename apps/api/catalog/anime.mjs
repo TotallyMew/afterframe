@@ -324,12 +324,43 @@ function range(value) {
   return end >= start ? { start, end } : null;
 }
 
-function mapEpisodeRule(from, to, episode) {
+const compiledRefDescriptorPattern = /^(?:anidb:[1-9]\d*:R|tvdb_show:[1-9]\d*:s[1-9]\d*)$/;
+
+function hasCompiledOneToOneReference(targets, sourceSpan) {
+  if (!targets || typeof targets !== 'object') return false;
+  for (const [descriptor, rules] of Object.entries(targets)) {
+    if (!compiledRefDescriptorPattern.test(descriptor) || !rules || typeof rules !== 'object') continue;
+    for (const [from, to] of Object.entries(rules)) {
+      const refFrom = range(from);
+      if (!refFrom || refFrom.start > sourceSpan.start || refFrom.end < sourceSpan.end) continue;
+      const [intervals, ratio = '1'] = String(to).split('|');
+      const parsedTargets = intervals.split(',').map(range);
+      if (ratio !== '1' || parsedTargets.some(target => !target)) continue;
+      const targetLen = parsedTargets.reduce((sum, target) => sum + (target.end - target.start + 1), 0);
+      if (targetLen === refFrom.end - refFrom.start + 1) return true;
+    }
+  }
+  return false;
+}
+
+function mapEpisodeRule(from, to, episode, { allowCompiled = false, targets = null } = {}) {
   const source = range(from);
   if (!source || episode < source.start || episode > source.end) return { matched: false, number: null };
-  // Split or combined episodes may use a different cut. Only use one-to-one mappings.
-  const [intervals, ratio = '1'] = to.split('|');
+  // Split or combined episodes may use a different cut. Only use one-to-one mappings unless corroborated.
+  const [intervals, ratio = '1'] = String(to).split('|');
   const parsedTargets = intervals.split(',').map(range);
+  if (allowCompiled && /^-[2-9]\d*$/.test(ratio)) {
+    const factor = -Number(ratio);
+    const sourceLen = source.end - source.start + 1;
+    if (parsedTargets.length === 1 && parsedTargets[0]) {
+      const targetLen = parsedTargets[0].end - parsedTargets[0].start + 1;
+      if (Number.isFinite(sourceLen) && targetLen === sourceLen * factor && parsedTargets[0].start === 1
+        && hasCompiledOneToOneReference(targets, source)) {
+        return { matched: true, number: 1 + (episode - source.start) };
+      }
+    }
+    return { matched: true, number: null };
+  }
   if (ratio !== '1' || parsedTargets.some(target => !target)) return { matched: true, number: null };
   const lengths = parsedTargets.map(target => target.end - target.start + 1);
   if (lengths.reduce((sum, length) => sum + length, 0) !== source.end - source.start + 1) return { matched: true, number: null };
@@ -339,7 +370,7 @@ function mapEpisodeRule(from, to, episode) {
   return { matched: true, number: parsedTargets[index].start + offset };
 }
 
-export function matchAnimeEpisode(targets, episode, prefix = 'anilist') {
+export function matchAnimeEpisode(targets, episode, prefix = 'anilist', { allowCompiled = false } = {}) {
   if (!targets) return null;
   const matches = new Map();
   const pattern = prefix === 'mal' ? malDescriptorPattern : anilistDescriptorPattern;
@@ -347,13 +378,27 @@ export function matchAnimeEpisode(targets, episode, prefix = 'anilist') {
     const id = pattern.exec(descriptor)?.[1];
     if (!id) continue;
     for (const [from, to] of Object.entries(rules)) {
-      const mapped = mapEpisodeRule(from, to, episode);
+      const mapped = mapEpisodeRule(from, to, episode, { allowCompiled, targets });
       if (!mapped.matched) continue;
       if (mapped.number === null) return null;
       matches.set(`${id}/${mapped.number}`, { id: Number(id), episode: mapped.number });
     }
   }
   return matches.size === 1 ? matches.values().next().value : null;
+}
+
+function findCoveredMalId(targets, episode) {
+  if (!targets) return null;
+  const matched = new Set();
+  for (const [descriptor, rules] of Object.entries(targets)) {
+    const id = malDescriptorPattern.exec(descriptor)?.[1];
+    if (!id || !rules || typeof rules !== 'object') continue;
+    for (const from of Object.keys(rules)) {
+      const source = range(from);
+      if (source && episode >= source.start && episode <= source.end) matched.add(Number(id));
+    }
+  }
+  return matched.size === 1 ? matched.values().next().value : null;
 }
 
 function measureSeasonRuleSpan(rules) {
@@ -503,18 +548,18 @@ export async function animeSource(type, id, season, episode) {
 
 export async function animeStreamSource(type, id, season, episode) {
   const { targets, episode: resolvedEp } = resolveSeasonMapping(await animeMappings(), type, id, season, episode);
-  const anilist = matchAnimeEpisode(targets, resolvedEp, 'anilist');
+  const anilist = matchAnimeEpisode(targets, resolvedEp, 'anilist', { allowCompiled: true });
   if (anilist) return { ...anilist, idType: 'anilist' };
-  const mal = matchAnimeEpisode(targets, resolvedEp, 'mal');
+  const mal = matchAnimeEpisode(targets, resolvedEp, 'mal', { allowCompiled: true });
   if (mal) return { ...mal, idType: 'mal' };
   return null;
 }
 
 export async function animeMalSource(type, id, season, episode) {
   const { targets, episode: resolvedEp } = resolveSeasonMapping(await animeMappings(), type, id, season, episode);
-  const mal = matchAnimeEpisode(targets, resolvedEp, 'mal');
+  const mal = matchAnimeEpisode(targets, resolvedEp, 'mal', { allowCompiled: true });
   if (mal) return { malId: mal.id, episode: mal.episode };
-  const anilist = matchAnimeEpisode(targets, resolvedEp, 'anilist');
+  const anilist = matchAnimeEpisode(targets, resolvedEp, 'anilist', { allowCompiled: true });
   if (!anilist) return null;
   const malId = await cacheMetadata(`anilist-mal:${anilist.id}`, 7 * 86400000, async () => {
     const response = await fetchWithRetry('https://graphql.anilist.co', {
@@ -687,18 +732,21 @@ export function applyAnimeDubSchedule(seasonData, targets, { dubInfo, dubSchedul
   const episodes = seasonData.episodes.map(episode => {
     if (!Number.isSafeInteger(episode?.episode_number) || episode.episode_number < 1) return episode;
     const absEp = episode.episode_number + episodeOffset;
-    const anilistMatch = matchAnimeEpisode(targets, absEp, 'anilist');
-    const malMatch = matchAnimeEpisode(targets, absEp, 'mal');
+    const anilistMatch = matchAnimeEpisode(targets, absEp, 'anilist', { allowCompiled: true });
+    const malMatch = matchAnimeEpisode(targets, absEp, 'mal', { allowCompiled: true });
+    const coveredMalId = malMatch ? null : findCoveredMalId(targets, absEp);
     const relEp = anilistMatch?.episode ?? malMatch?.episode;
-    if (!relEp) return episode;
-
     const feedMap = (anilistMatch ? feedByAnilist.get(anilistMatch.id) : null)
       ?? (malMatch ? feedByMal.get(malMatch.id) : null);
     const sched = (anilistMatch ? schedByAnilist.get(anilistMatch.id) : null)
       ?? (malMatch ? schedByMal.get(malMatch.id) : null);
-    const inDubbed = Boolean(malMatch && dubbedSet.has(malMatch.id));
+    const inDubbed = Boolean(
+      (malMatch && dubbedSet.has(malMatch.id))
+      || (coveredMalId && dubbedSet.has(coveredMalId) && !incompleteSet.has(coveredMalId)),
+    );
     const inIncomplete = Boolean(malMatch && incompleteSet.has(malMatch.id));
-    const airedAt = feedMap?.get(relEp);
+    if (!relEp && !inDubbed) return episode;
+    const airedAt = relEp ? feedMap?.get(relEp) : undefined;
 
     if (!airedAt && !sched && !inDubbed && !inIncomplete && !feedMap?.size) return episode;
 

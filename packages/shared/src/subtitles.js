@@ -1,7 +1,7 @@
 const subtitleOrigin = 'https://subs.bright67.online';
 const openSubtitlesOrigin = 'https://opensubtitles-v3.strem.io';
 const downloadOrigin = 'https://subs5.strem.io';
-const cueTiming = /^\s*((?:\d{1,3}:)?\d{2}:\d{2}[.,]\d{1,3})\s+-->\s+((?:\d{1,3}:)?\d{2}:\d{2}[.,]\d{1,3})(?:\s|$)/;
+const cueTiming = /^\s*((?:\d{1,3}:)?\d{2}:\d{2}[.,]\d{1,3})\s+-->\s+((?:\d{1,3}:)?\d{2}:\d{2}[.,]\d{1,3})(.*)$/;
 const languageNames = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' });
 const languageAliases = {
   pob: 'Portuguese (Brazil)',
@@ -64,6 +64,9 @@ const forcedLanguagePartPattern = /\b([a-z]+(?:'[a-z]+)?)[\s._-]+(?:parts?|only|
 const sdhPattern = /\b(?:sdh|hearing[\s._-]*impaired)\b/i;
 const hiTagPattern = /(?:^|[.\-_([\s])HI(?=[.\-_)\]\s]|$)/;
 const hiExtPattern = /[.\-_]hi\.(?:srt|vtt)$/i;
+const ccPattern = /\bcc\b|\bclosed[\s._-]+captions?\b|\[cc\]|\(cc\)/i;
+const dubScriptPattern = /\bdub(?:titles?|[\s._-]*(?:cc|captions?|subs?|script))\b|\benglish[\s._-]+dub\b/i;
+const japaneseSubPattern = /(?:\bjapanese\b|\bcr\b|\bcrunchyroll\b|\bsub(?:bed|s)?\b)/i;
 const openSubFileIdPattern = /\/file\/(\d+)(?:\/|$)/;
 const brightGraceMs = 2500;
 const supportedFormats = new Set(['srt', 'vtt']);
@@ -100,6 +103,22 @@ export function isHearingImpairedSubtitle(text) {
   return sdhPattern.test(text) || hiTagPattern.test(text) || hiExtPattern.test(text);
 }
 
+export function isClosedCaptionSubtitle(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  return ccPattern.test(text);
+}
+
+export function isDubScriptSubtitle(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  return dubScriptPattern.test(text);
+}
+
+function isLikelyJapaneseSubRelease(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  if (isClosedCaptionSubtitle(text) || isHearingImpairedSubtitle(text) || isDubScriptSubtitle(text)) return false;
+  return japaneseSubPattern.test(text);
+}
+
 export function playbackLanguage(value) {
   const name = value?.trim() || '';
   if (!name) return '';
@@ -129,11 +148,37 @@ function sortTracks(tracks) {
   ));
 }
 
-function optionalTrackFlags(forced, hearingImpaired) {
+function optionalTrackFlags(forced, hearingImpaired, closedCaption = false, dubScript = false, subScript = false) {
   return {
     ...(forced ? { forced: true } : {}),
     ...(hearingImpaired ? { hearingImpaired: true } : {}),
+    ...(closedCaption ? { closedCaption: true } : {}),
+    ...(dubScript ? { dubScript: true } : {}),
+    ...(subScript ? { subScript: true } : {}),
   };
+}
+
+function dubTrackTier(track) {
+  if (track.subScript) return 5;
+  if (track.forced) return 4;
+  if (track.dubScript) return 0;
+  if (track.closedCaption || track.hearingImpaired) return 1;
+  if (!isLikelyJapaneseSubRelease(track.release || '')) return 2;
+  return 3;
+}
+
+export function orderTracksForAudio(tracks, { language, preferDubCaptions = false } = {}) {
+  const matching = (Array.isArray(tracks) ? tracks : []).filter(t => samePlaybackLanguage(t.language, language));
+  if (!preferDubCaptions) {
+    return matching.sort((a, b) => (
+      Number(Boolean(a.forced)) - Number(Boolean(b.forced))
+      || Number(Boolean(a.hearingImpaired || a.closedCaption)) - Number(Boolean(b.hearingImpaired || b.closedCaption))
+    ));
+  }
+  return matching
+    .map((track, idx) => ({ track, idx, tier: dubTrackTier(track) }))
+    .sort((a, b) => a.tier - b.tier || a.idx - b.idx)
+    .map(entry => entry.track);
 }
 
 function parseOpenSubtitleEntry(entry, title, seen) {
@@ -148,12 +193,14 @@ function parseOpenSubtitleEntry(entry, title, seen) {
   const release = cleanReleaseName(metaParts[0] || '');
   const forced = isForcedSubtitle(metaText, title);
   const hearingImpaired = isHearingImpairedSubtitle(metaText);
+  const closedCaption = isClosedCaptionSubtitle(metaText);
+  const dubScript = isDubScriptSubtitle(metaText);
   const fileId = openSubFileIdPattern.exec(url.pathname)?.[1] || '';
   return [{
     url: url.href,
     language,
     release,
-    ...optionalTrackFlags(forced, hearingImpaired),
+    ...optionalTrackFlags(forced, hearingImpaired, closedCaption, dubScript),
     _fileId: fileId,
   }];
 }
@@ -197,11 +244,13 @@ function parseBrightEntry(entry, title) {
   const metaText = [entry.release, entry.fileName, ...extraReleases].filter(v => typeof v === 'string' && v.trim()).join(' ');
   const forced = Boolean(entry.isForced) || isForcedSubtitle(metaText, title);
   const hearingImpaired = Boolean(entry.isHearingImpaired) || isHearingImpairedSubtitle(metaText);
+  const closedCaption = isClosedCaptionSubtitle(metaText);
+  const dubScript = isDubScriptSubtitle(metaText);
   return {
     url: url.href,
     language: playbackLanguage(language).slice(0, 50),
     release: cleanReleaseName(entry.release || entry.fileName || ''),
-    ...optionalTrackFlags(forced, hearingImpaired),
+    ...optionalTrackFlags(forced, hearingImpaired, closedCaption, dubScript),
     _fileId: extractNumericId(entry.id),
   };
 }
@@ -225,12 +274,12 @@ async function brightSubtitles(item, episode, signal) {
 }
 
 function stripInternal(track) {
-  const { url, language, release, forced, hearingImpaired } = track;
+  const { url, language, release, forced, hearingImpaired, closedCaption, dubScript, subScript } = track;
   return {
     url,
     language,
     release,
-    ...optionalTrackFlags(forced, hearingImpaired),
+    ...optionalTrackFlags(forced, hearingImpaired, closedCaption, dubScript, subScript),
   };
 }
 
@@ -265,6 +314,26 @@ function appendExtraForcedTracks(merged, brightTracks, coveredFileIds) {
   }
 }
 
+function appendExtraDubCaptionTracks(merged, brightTracks, coveredFileIds) {
+  const seenUrls = new Set(merged.map(t => t.url));
+  const dubPerLang = new Map();
+  for (const track of merged) {
+    if (!track.forced && (track.closedCaption || track.hearingImpaired || track.dubScript)) {
+      dubPerLang.set(track.language, (dubPerLang.get(track.language) ?? 0) + 1);
+    }
+  }
+  for (const track of brightTracks) {
+    if (track.forced || seenUrls.has(track.url)) continue;
+    if (!track.closedCaption && !track.hearingImpaired && !track.dubScript) continue;
+    if (track._fileId && coveredFileIds.has(track._fileId)) continue;
+    const count = dubPerLang.get(track.language) ?? 0;
+    if (count >= 3) continue;
+    dubPerLang.set(track.language, count + 1);
+    seenUrls.add(track.url);
+    merged.push(stripInternal(track));
+  }
+}
+
 function mergeSubtitleTracks(openTracks, brightTracks) {
   const brightByFileId = new Map();
   for (const track of brightTracks) {
@@ -279,13 +348,16 @@ function mergeSubtitleTracks(openTracks, brightTracks) {
     coveredFileIds.add(track._fileId);
     const forced = Boolean(track.forced || match.forced);
     const hearingImpaired = Boolean(track.hearingImpaired || match.hearingImpaired);
+    const closedCaption = Boolean(track.closedCaption || match.closedCaption);
+    const dubScript = Boolean(track.dubScript || match.dubScript);
     return stripInternal({
       ...track,
       release: track.release || match.release,
-      ...optionalTrackFlags(forced, hearingImpaired),
+      ...optionalTrackFlags(forced, hearingImpaired, closedCaption, dubScript),
     });
   });
   appendExtraForcedTracks(merged, brightTracks, coveredFileIds);
+  appendExtraDubCaptionTracks(merged, brightTracks, coveredFileIds);
   return sortTracks(merged);
 }
 
@@ -325,19 +397,108 @@ function cueSeconds(value) {
   return value.replace(',', '.').split(':').reduce((seconds, part) => seconds * 60 + Number(part), 0);
 }
 
+function clampPercent(value, min = 0, max = 100) {
+  return Math.max(min, Math.min(max, Math.round(value * 10) / 10));
+}
+
+function parseVttCueSettings(settingsText) {
+  if (!settingsText) return {};
+  const pos = {};
+  const linePct = /\bline:(-?\d+(?:\.\d+)?)%/i.exec(settingsText);
+  const lineNum = !linePct ? /\bline:(-?\d+(?:\.\d+)?)(?=\s|$)/i.exec(settingsText) : null;
+  if (linePct) {
+    pos.line = clampPercent(Number(linePct[1]), 4, 96);
+  } else if (lineNum) {
+    const n = Number(lineNum[1]);
+    pos.line = n < 0 ? clampPercent(95 + n * 6, 5, 95) : clampPercent(n * 6 + 6, 5, 92);
+  }
+  const positionMatch = /\bposition:(\d+(?:\.\d+)?)%/i.exec(settingsText);
+  if (positionMatch) pos.position = clampPercent(Number(positionMatch[1]), 4, 96);
+  const alignMatch = /\balign:(start|left|center|middle|end|right)\b/i.exec(settingsText);
+  if (alignMatch) {
+    const rawAlign = alignMatch[1].toLowerCase();
+    pos.align = rawAlign === 'left' || rawAlign === 'start' ? 'start' : rawAlign === 'right' || rawAlign === 'end' ? 'end' : 'center';
+  }
+  if ((pos.line !== undefined && pos.line < 75) || (pos.position !== undefined && Math.abs(pos.position - 50) > 10)) {
+    pos.isSign = true;
+  }
+  return pos;
+}
+
+function parseAssTags(rawText, playRes) {
+  const pos = {};
+  const anMatch = /\\an([1-9])\b/.exec(rawText);
+  if (anMatch) {
+    const anchor = Number(anMatch[1]);
+    pos.anchor = anchor;
+    if (anchor >= 4) pos.isSign = true;
+  }
+  const posMatch = /\\pos\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/.exec(rawText);
+  if (posMatch) {
+    const rawX = Number(posMatch[1]);
+    const rawY = Number(posMatch[2]);
+    let resX = playRes.x;
+    let resY = playRes.y;
+    if (!resX || !resY) {
+      if (rawX <= 100 && rawY <= 100) {
+        resX = 100;
+        resY = 100;
+      } else if (rawX <= 384 && rawY <= 288) {
+        resX = 384;
+        resY = 288;
+      } else if (rawX <= 1280 && rawY <= 720) {
+        resX = 1280;
+        resY = 720;
+      } else {
+        resX = 1920;
+        resY = 1080;
+      }
+    }
+    pos.position = clampPercent((rawX / resX) * 100, 4, 96);
+    pos.line = clampPercent((rawY / resY) * 100, 4, 96);
+    pos.isSign = true;
+  }
+  return pos;
+}
+
+function isBracketedSignText(text) {
+  return /^(?:\[[^\]\n]+\]|【[^】\n]+】|『[^』\n]+』)$/.test(text.trim());
+}
+
+function isShortAllCapsSignText(text) {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 48 || trimmed.startsWith('-')) return false;
+  const upperMatches = trimmed.match(/[A-Z]/g);
+  if (!upperMatches || upperMatches.length < 2 || /[a-z]/.test(trimmed)) return false;
+  if (/[!?]$/.test(trimmed) && trimmed.length > 16) return false;
+  return true;
+}
+
 export async function loadSubtitle(track, signal) {
   const response = await subtitleRequest(track.url, signal);
   const bytes = await response.text();
   if (bytes.length > 1000000) throw new Error('This subtitle file is too large.');
+  const normalized = bytes.replace(/\r\n?/g, '\n');
+  const resXMatch = /PlayResX:\s*(\d+)/i.exec(normalized);
+  const resYMatch = /PlayResY:\s*(\d+)/i.exec(normalized);
+  const playRes = {
+    x: resXMatch ? Number(resXMatch[1]) : 0,
+    y: resYMatch ? Number(resYMatch[1]) : 0,
+  };
   const cues = [];
-  for (const block of bytes.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n/)) {
+  let boldOnlyCount = 0;
+  for (const block of normalized.split(/\n[ \t]*\n/)) {
     const lines = block.split('\n');
     const timingIndex = lines.findIndex(line => cueTiming.test(line));
     if (timingIndex < 0 || /^(NOTE|STYLE|REGION)(?:\s|$)/.test(lines[0])) continue;
-    const [, startTime, endTime] = cueTiming.exec(lines[timingIndex]);
+    const [, startTime, endTime, settings] = cueTiming.exec(lines[timingIndex]);
     const start = cueSeconds(startTime);
     const end = cueSeconds(endTime);
-    const text = lines.slice(timingIndex + 1).join('\n')
+    const rawBody = lines.slice(timingIndex + 1).join('\n');
+    const vttPos = parseVttCueSettings(settings);
+    const assPos = parseAssTags(rawBody, playRes);
+    const rawBoldOnly = /^\s*<b>[\s\S]*<\/b>\s*$/i.test(rawBody.replace(/\{\\[^{}]*\}/g, ''));
+    const text = rawBody
       .replace(/\{\\[^{}]*\}/g, '')
       .replace(/<[^<>]*>/g, '')
       .replace(/&nbsp;/gi, ' ')
@@ -347,8 +508,23 @@ export async function loadSubtitle(track, signal) {
       .replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>')
       .trim();
-    if (end > start && text) cues.push({ start, end, text });
+    if (end > start && text) {
+      if (rawBoldOnly) boldOnlyCount += 1;
+      const mergedPos = { ...vttPos, ...assPos };
+      const cue = { start, end, text };
+      if (Object.keys(mergedPos).length > 0) cue.pos = mergedPos;
+      if (rawBoldOnly) cue._boldOnly = true;
+      cues.push(cue);
+    }
   }
   if (!cues.length) throw new Error('This subtitle file has no readable captions.');
+  const boldRatio = boldOnlyCount / cues.length;
+  for (const cue of cues) {
+    const isSelectiveBoldSign = Boolean(cue._boldOnly) && boldRatio < 0.45;
+    delete cue._boldOnly;
+    if (!cue.pos && (isBracketedSignText(cue.text) || isSelectiveBoldSign || isShortAllCapsSignText(cue.text))) {
+      cue.pos = { isSign: true };
+    }
+  }
   return cues.sort((a, b) => a.start - b.start || a.end - b.end);
 }

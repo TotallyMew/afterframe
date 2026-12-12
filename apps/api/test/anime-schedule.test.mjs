@@ -8,6 +8,7 @@ import {
   sliceVirtualSeason,
   virtualSeasonsFromTargets,
 } from '../catalog/anime.mjs';
+import { seasonalAnime } from '../catalog/discovery.mjs';
 
 const overgearedTargets = { 'anilist:212888': { '1-12': '1-12' } };
 
@@ -234,4 +235,96 @@ test('applyAnimeDubSchedule attaches aired, scheduled, and estimated dub dates o
   assert.equal(result.season.episodes[2].dub_aired, false);
   assert.equal(result.season.episodes[2].dub_air_date, '2026-12-04');
   assert.equal(result.season.episodes[2].dub_estimated, true);
+});
+
+test('applyAnimeDubSchedule marks compiled Saiki K.-style seasons as dubbed when corroborated', () => {
+  const saikiTargets = {
+    'anidb:12112:R': { '1-24': '1-24' },
+    'anilist:21804': { '1-24': '1-120|-5' },
+    'mal:33255': { '1-24': '1-120|-5' },
+  };
+  const season = {
+    season_number: 1,
+    episodes: [
+      { season_number: 1, episode_number: 1, name: 'Episode 1', air_date: '2016-07-04' },
+      { season_number: 1, episode_number: 24, name: 'Episode 24', air_date: '2016-12-26' },
+    ],
+  };
+  const result = applyAnimeDubSchedule(
+    season,
+    saikiTargets,
+    {
+      dubInfo: { dubbed: new Set([33255]), incomplete: new Set() },
+      dubSchedules: { feedByAnilist: new Map(), feedByMal: new Map(), schedByAnilist: new Map(), schedByMal: new Map() },
+    },
+    { now: new Date('2026-12-12T00:00:00Z') },
+  );
+  assert.equal(result.dubAvailable, true);
+  assert.equal(result.season.dub_available, true);
+  assert.equal(result.season.episodes[0].dub_aired, true);
+  assert.equal(result.season.episodes[1].dub_aired, true);
+});
+
+test('seasonalAnime excludes unmapped AniList entries by default when TMDB is enabled', async t => {
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = String(input);
+    if (url.includes('graphql.anilist.co')) {
+      return Response.json({
+        data: {
+          Page: {
+            pageInfo: { currentPage: 1, hasNextPage: false },
+            media: [
+              {
+                id: 990001,
+                idMal: 990001,
+                countryOfOrigin: 'JP',
+                title: { romaji: 'Mapped Show', english: 'Mapped Show', native: 'マップド' },
+                synonyms: [],
+                coverImage: { large: 'https://s4.anilist.co/mapped.jpg' },
+                startDate: { year: 2026, month: 10, day: 1 },
+                season: 'FALL',
+                seasonYear: 2026,
+                format: 'TV',
+                status: 'RELEASING',
+                episodes: 12,
+                popularity: 5000,
+              },
+              {
+                id: 218039,
+                idMal: 65170,
+                countryOfOrigin: 'JP',
+                title: { romaji: 'DemVAMPS', english: null, native: 'デヴァンプス' },
+                synonyms: [],
+                coverImage: { large: 'https://s4.anilist.co/demvamps.jpg' },
+                startDate: { year: 2026, month: 12, day: 11 },
+                season: 'FALL',
+                seasonYear: 2026,
+                format: 'ONA',
+                status: 'RELEASING',
+                episodes: null,
+                popularity: 7867,
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (url.includes('anibridge-mappings')) {
+      return Response.json({
+        'tmdb_show:555111:s1': { 'anilist:990001': { '1-12': '1-12' } },
+      });
+    }
+    if (url.includes('dubInfo.json')) {
+      return Response.json({ dubbed: [], incomplete: [] });
+    }
+    return Response.json({});
+  });
+
+  const emptyTmdb = async () => ({ results: [] });
+  const defaultRes = await seasonalAnime(new URLSearchParams({ season: 'FALL', year: '2026' }), emptyTmdb, true);
+  assert.deepEqual(defaultRes.results.map(r => r.id), [990001]);
+  assert.equal(defaultRes.unavailableCount, 1);
+
+  const allRes = await seasonalAnime(new URLSearchParams({ season: 'FALL', year: '2026', includeUnavailable: '1' }), emptyTmdb, true);
+  assert.deepEqual(allRes.results.map(r => r.id), [990001, 218039]);
 });

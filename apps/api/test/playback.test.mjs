@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { activeSkipSegment, bufferedIntervals, completionReached, movieDurationMismatch, samplePlayback, viewingSession } from '@afterframe/shared/playback';
-import { findSubtitles, isForcedSubtitle, isHearingImpairedSubtitle, playbackLanguage, samePlaybackLanguage } from '@afterframe/shared/subtitles';
+import { findSubtitles, isClosedCaptionSubtitle, isDubScriptSubtitle, isForcedSubtitle, isHearingImpairedSubtitle, orderTracksForAudio, playbackLanguage, samePlaybackLanguage } from '@afterframe/shared/subtitles';
 import {
   isReasonableSegment,
   mergeSkipCandidates,
@@ -47,6 +47,26 @@ test('seeking into credits does not establish watching coverage', () => {
   samplePlayback(tracking, { currentTime: 90, seeking: true }, 1000);
   assert.equal(completionReached(tracking.ranges, { currentTime: 90, duration: 100 }, credits), false);
   assert.equal(completionReached([[0, 89]], { currentTime: 90, duration: 100 }, credits), true);
+});
+
+test('orderTracksForAudio prioritizes English dub/CC tracks over Japanese-sub tracks when watching dub', () => {
+  assert.equal(isClosedCaptionSubtitle('Show.S01E01.en[cc].srt'), true);
+  assert.equal(isDubScriptSubtitle('Show.S01E01.English.Dub.CC.srt'), true);
+  const tracks = [
+    { url: 'emnex-jp', language: 'English', release: 'English (Emnex)', subScript: true },
+    { url: 'os-jp', language: 'English', release: 'Show.S01E01.JAPANESE.WEBRip.NF.en' },
+    { url: 'os-cc', language: 'English', release: 'Show.S01E01.WEBRip.en[cc]', closedCaption: true },
+    { url: 'os-dub', language: 'English', release: 'Show.S01E01.English.Dub', dubScript: true },
+    { url: 'os-forced', language: 'English', release: 'Show.S01E01.Forced', forced: true },
+  ];
+  assert.deepEqual(
+    orderTracksForAudio(tracks, { language: 'English', preferDubCaptions: true }).map(t => t.url),
+    ['os-dub', 'os-cc', 'os-jp', 'os-forced', 'emnex-jp'],
+  );
+  assert.deepEqual(
+    orderTracksForAudio(tracks, { language: 'English', preferDubCaptions: false }).map(t => t.url),
+    ['emnex-jp', 'os-jp', 'os-dub', 'os-cc', 'os-forced'],
+  );
 });
 
 test('remembered subtitle language matches provider names and language codes', () => {

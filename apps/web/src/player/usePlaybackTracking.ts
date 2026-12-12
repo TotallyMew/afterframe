@@ -19,9 +19,9 @@ export function introAutoSkipReady(segment: SkipSegment | undefined, currentTime
 function endSegmentReachesEnd(segment: SkipSegment | undefined, allSegments: SkipSegment[], duration: number): boolean {
   if (!segment || !Number.isFinite(duration) || duration <= 0) return false;
   if (segment.kind !== 'credits' && segment.kind !== 'preview') return false;
-  if (segment.end >= duration - 8) return true;
+  if (segment.end >= duration - 12) return true;
   if (segment.kind === 'credits') {
-    return allSegments.some(other => other.kind === 'preview' && other.start <= segment.end + 5 && other.end >= duration - 8);
+    return allSegments.some(other => other.kind === 'preview' && other.start <= segment.end + 5 && other.end >= duration - 12);
   }
   return false;
 }
@@ -74,8 +74,15 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   const [undoSkip, setUndoSkip] = useState<{ from: number; kind: SkipSegment['kind'] } | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [countdownCancelled, setCountdownCancelled] = useState(false);
+  const [endingZoneStart, setEndingZoneStart] = useState<number | null>(null);
+  const endingSeekPendingRef = useRef<number | null>(null);
 
   useEffect(() => () => clearTimeout(undoSkipTimerRef.current), []);
+
+  useEffect(() => {
+    endingSeekPendingRef.current = null;
+    setEndingZoneStart(null);
+  }, [media.progressKey, provider]);
 
   const persistPlayback = useCallback((pos: PlaybackPosition, force = false, markCompleted = false) => {
     const lib = controlsRef.current;
@@ -138,6 +145,13 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   const loadSegmentsForDuration = useCallback(async (duration: number) => {
     if (!media.item.id || !Number.isFinite(duration) || duration <= 0) return;
     const rounded = Math.round(duration);
+    if (segmentsRef.current.some(s => s.end > duration && s.end <= duration + 2)) {
+      setSegments(current => current.flatMap(s => {
+        if (s.end <= duration) return [s];
+        if (s.end <= duration + 2 && duration > s.start + 3) return [{ ...s, end: duration }];
+        return [];
+      }));
+    }
     if (segmentDurationRef.current !== null && Math.abs(segmentDurationRef.current - rounded) <= 1) return;
     const durationChanged = segmentDurationRef.current !== null && Math.abs(segmentDurationRef.current - rounded) > 1;
     segmentDurationRef.current = rounded;
@@ -226,7 +240,8 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   const allowAutoplay = pref('autoplay');
 
   const skipSegment = useCallback((segment: SkipSegment) => {
-    const reachesEnd = endSegmentReachesEnd(segment, segmentsRef.current, positionRef.current.duration);
+    const dur = positionRef.current.duration;
+    const reachesEnd = endSegmentReachesEnd(segment, segmentsRef.current, dur);
     if (reachesEnd && adjacentRef.current.next) {
       checkForCompletion(positionRef.current, endedRef.current);
       onNavigateEpisodeRef.current(adjacentRef.current.next);
@@ -237,6 +252,10 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     trackingRef.current.skipped = mergeRanges(trackingRef.current.skipped, segment.start, segment.end);
     trackingRef.current.sample = null;
     sendCommand('seek', segment.end);
+    if (segment.kind === 'credits' && dur > 0 && dur - segment.end <= 45 && adjacentRef.current.next) {
+      endingSeekPendingRef.current = segment.end;
+      setEndingZoneStart(prev => (prev === null ? segment.end : Math.min(prev, segment.end)));
+    }
     clearTimeout(undoSkipTimerRef.current);
     setUndoSkip({ from: previousTime, kind: segment.kind });
     undoSkipTimerRef.current = window.setTimeout(() => setUndoSkip(null), 6000);
@@ -269,8 +288,28 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disableAutoAdvance, activeSegment, autoSkipReady, segments, position.paused, position.seeking, position.duration, adjacent.next, adjacent.ready, media.episode, allowAutoplay, countdownCancelled, pref, skipSegment, checkForCompletion]);
 
-  const inEndingForNext = endSegmentReachesEnd(activeSegment, segments, position.duration)
-    && !position.paused && !position.seeking && !unidentifiedEpisodeRef.current;
+  const inTerminalSegment = endSegmentReachesEnd(activeSegment, segments, position.duration);
+
+  useEffect(() => {
+    if (endingSeekPendingRef.current !== null && position.currentTime >= endingSeekPendingRef.current - 0.5) {
+      endingSeekPendingRef.current = null;
+    }
+    if (inTerminalSegment && activeSegment) {
+      endingSeekPendingRef.current = null;
+      setEndingZoneStart(prev => (prev === null || activeSegment.start < prev ? activeSegment.start : prev));
+    } else if (endingSeekPendingRef.current === null && endingZoneStart !== null && position.currentTime < endingZoneStart - 2) {
+      setEndingZoneStart(null);
+    }
+  }, [inTerminalSegment, activeSegment, position.currentTime, endingZoneStart]);
+
+  const inLatchedEnding = endingZoneStart !== null && position.duration > 0 && position.currentTime >= endingZoneStart - 0.5;
+  const externalNearEnd = externalControls
+    && (provider === 'aniflow' || provider === 'binge')
+    && position.duration > 60
+    && position.currentTime >= position.duration - 2;
+  const inEndingForNext = ((inTerminalSegment && !position.seeking) || inLatchedEnding || externalNearEnd)
+    && !position.paused
+    && !unidentifiedEpisodeRef.current;
 
   useEffect(() => {
     if (disableAutoAdvance || !adjacent.next || (externalControls && provider !== 'aniflow' && provider !== 'binge') || !allowAutoplay || countdownCancelled || (!ended && !inEndingForNext)) {

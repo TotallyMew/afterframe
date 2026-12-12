@@ -1,6 +1,6 @@
 import type { PlaybackPosition } from '@afterframe/shared/playback';
 import type { SubtitleCue } from '@afterframe/shared/subtitles';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { CaptionStyle } from './SubtitleMenu';
 
 export function subtitleClockTime(position: PlaybackPosition, elapsedMs: number, playbackRate: number): number {
@@ -24,8 +24,8 @@ function getPrefixMaxEnd(cues: SubtitleCue[]): Float64Array {
   return maxEnd;
 }
 
-export function findActiveCaptionText(cues: SubtitleCue[] | undefined, lookupTime: number): string {
-  if (!cues?.length) return '';
+export function findActiveCues(cues: SubtitleCue[] | undefined, lookupTime: number): SubtitleCue[] {
+  if (!cues?.length) return [];
   let low = 0;
   let high = cues.length;
   while (low < high) {
@@ -34,13 +34,92 @@ export function findActiveCaptionText(cues: SubtitleCue[] | undefined, lookupTim
     else high = mid;
   }
   const prefixMaxEnd = getPrefixMaxEnd(cues);
-  const matched: string[] = [];
+  const matched: SubtitleCue[] = [];
   for (let i = low - 1; i >= 0 && prefixMaxEnd[i] > lookupTime; i--) {
     const cue = cues[i];
-    if (lookupTime >= cue.start && lookupTime < cue.end) matched.push(cue.text);
+    if (lookupTime >= cue.start && lookupTime < cue.end) matched.push(cue);
   }
   matched.reverse();
-  return matched.join('\n');
+  return matched;
+}
+
+export function findActiveCaptionText(cues: SubtitleCue[] | undefined, lookupTime: number): string {
+  return findActiveCues(cues, lookupTime).map(cue => cue.text).join('\n');
+}
+
+function hasExplicitCoords(cue: SubtitleCue): boolean {
+  const pos = cue.pos;
+  if (!pos) return false;
+  return pos.line !== undefined || pos.position !== undefined || (pos.anchor !== undefined && pos.anchor !== 2 && pos.anchor !== 8);
+}
+
+export function partitionActiveCues(active: SubtitleCue[]): {
+  positioned: SubtitleCue[];
+  top: SubtitleCue[];
+  bottom: SubtitleCue[];
+} {
+  const positioned: SubtitleCue[] = [];
+  const top: SubtitleCue[] = [];
+  const bottom: SubtitleCue[] = [];
+  const hasShortDialogue = active.some(c => !c.pos?.isSign && (c.end - c.start) < 6);
+  const hasMultiple = active.length > 1;
+  for (const cue of active) {
+    if (hasExplicitCoords(cue)) {
+      positioned.push(cue);
+      continue;
+    }
+    const isLongOverlay = (cue.end - cue.start) >= 8 && hasShortDialogue;
+    const isTopAnchor = cue.pos?.anchor === 8;
+    const isSeparatedSign = Boolean(cue.pos?.isSign) && (hasMultiple || /^\[[^\]\n]+\]$/.test(cue.text.trim()));
+    if (isTopAnchor || isLongOverlay || isSeparatedSign) {
+      top.push(cue);
+    } else {
+      bottom.push(cue);
+    }
+  }
+  return { positioned, top, bottom };
+}
+
+function positionedCueStyle(cue: SubtitleCue): CSSProperties {
+  const pos = cue.pos ?? {};
+  const anchor = pos.anchor;
+  let top = pos.line;
+  let left = pos.position;
+  let tx = '-50%';
+  let ty = '-50%';
+  let textAlign: CSSProperties['textAlign'] = pos.align === 'start' ? 'left' : pos.align === 'end' ? 'right' : 'center';
+
+  if (anchor !== undefined && top === undefined && left === undefined) {
+    const col = (anchor - 1) % 3; // 0: left, 1: center, 2: right
+    const row = Math.floor((anchor - 1) / 3); // 0: bottom, 1: middle, 2: top
+    left = col === 0 ? 8 : col === 2 ? 92 : 50;
+    top = row === 2 ? 8 : row === 1 ? 50 : 90;
+    tx = col === 0 ? '0%' : col === 2 ? '-100%' : '-50%';
+    ty = row === 2 ? '0%' : row === 0 ? '-100%' : '-50%';
+    textAlign = col === 0 ? 'left' : col === 2 ? 'right' : 'center';
+  } else {
+    if (top === undefined) top = 88;
+    if (left === undefined) left = 50;
+    if (pos.align === 'start') tx = '0%';
+    else if (pos.align === 'end') tx = '-100%';
+    if (top <= 15) ty = '0%';
+    else if (top >= 85) ty = '-100%';
+  }
+
+  return {
+    top: `${top}%`,
+    left: `${left}%`,
+    transform: `translate(${tx}, ${ty})`,
+    textAlign,
+  };
+}
+
+function sameCueSlice(a: SubtitleCue[], b: SubtitleCue[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 export function SubtitleOverlay({ cues, position, playbackRate, style, videoRef }: Readonly<{
@@ -50,7 +129,7 @@ export function SubtitleOverlay({ cues, position, playbackRate, style, videoRef 
   style: CaptionStyle;
   videoRef?: RefObject<HTMLVideoElement | null>;
 }>) {
-  const [text, setText] = useState('');
+  const [active, setActive] = useState<SubtitleCue[]>([]);
   const anchorRef = useRef<{ sample: PlaybackPosition; position: PlaybackPosition; at: number; rate: number } | null>(null);
   const timingRate = style.timingRate ?? 1;
   useEffect(() => {
@@ -66,13 +145,44 @@ export function SubtitleOverlay({ cues, position, playbackRate, style, videoRef 
     const draw = () => {
       const elapsed = performance.now() - anchor.at;
       const time = videoRef?.current?.currentTime ?? subtitleClockTime(anchor.position, elapsed, anchor.rate);
-      setText(findActiveCaptionText(cues, time * timingRate - style.offset));
+      const next = findActiveCues(cues, time * timingRate - style.offset);
+      setActive(prev => (sameCueSlice(prev, next) ? prev : next));
       if (!position.paused && !position.seeking && (videoRef?.current || elapsed < 500)) frame = requestAnimationFrame(draw);
     };
     draw();
     return () => { if (frame !== undefined) cancelAnimationFrame(frame); };
   }, [cues, position, playbackRate, timingRate, style.offset, videoRef]);
 
+  if (!active.length) return null;
+  const { positioned, top, bottom } = partitionActiveCues(active);
+
   // Only this small overlay updates between progress messages, not the player UI.
-  return text ? <div className="af-player-caption" data-size={style.size} data-bg={style.bg} aria-hidden="true"><span>{text}</span></div> : null;
+  return <>
+    {positioned.map((cue, idx) => (
+      <div
+        key={`pos-${cue.start}-${cue.end}-${idx}`}
+        className="af-player-caption af-player-caption-positioned"
+        data-size={style.size}
+        data-bg={style.bg}
+        style={positionedCueStyle(cue)}
+        aria-hidden="true"
+      >
+        <div className="af-player-caption-cue"><span>{cue.text}</span></div>
+      </div>
+    ))}
+    {top.length > 0 && (
+      <div className="af-player-caption af-player-caption-top" data-size={style.size} data-bg={style.bg} aria-hidden="true">
+        {top.map((cue, idx) => (
+          <div key={`top-${cue.start}-${cue.end}-${idx}`} className="af-player-caption-cue"><span>{cue.text}</span></div>
+        ))}
+      </div>
+    )}
+    {bottom.length > 0 && (
+      <div className="af-player-caption" data-size={style.size} data-bg={style.bg} aria-hidden="true">
+        {bottom.map((cue, idx) => (
+          <div key={`bot-${cue.start}-${cue.end}-${idx}`} className="af-player-caption-cue"><span>{cue.text}</span></div>
+        ))}
+      </div>
+    )}
+  </>;
 }

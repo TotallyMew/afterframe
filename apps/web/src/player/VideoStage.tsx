@@ -4,7 +4,7 @@ import {
   bufferedIntervals, preferenceDefaults, viewingSession,
   type PlaybackPosition, type SkipSegment, type ViewingSession,
 } from '@afterframe/shared/playback';
-import { findSubtitles, loadSubtitle, playbackLanguage, samePlaybackLanguage, type SubtitleCue, type SubtitleTrack } from '@afterframe/shared/subtitles';
+import { findSubtitles, loadSubtitle, orderTracksForAudio, playbackLanguage, samePlaybackLanguage, type SubtitleCue, type SubtitleTrack } from '@afterframe/shared/subtitles';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { EpisodePosition, Title } from '../catalog';
 import type { LibraryControls } from '../library';
@@ -101,10 +101,22 @@ function applyNativeVideoCommand(
   }
 }
 
-function orderAutoSubtitleCandidates(list: SubtitleTrack[], lang: string): SubtitleTrack[] {
-  return list
-    .filter(t => samePlaybackLanguage(t.language, lang))
-    .sort((a, b) => Number(Boolean(a.forced)) - Number(Boolean(b.forced)));
+function orderAutoSubtitleCandidates(list: SubtitleTrack[], lang: string, preferDubCaptions = false): SubtitleTrack[] {
+  return orderTracksForAudio(list, { language: lang, preferDubCaptions });
+}
+
+function mergeDistinctSubTracks(first: SubtitleTrack[], second: SubtitleTrack[]): SubtitleTrack[] {
+  const byUrl = new Map<string, SubtitleTrack>();
+  for (const track of [...first, ...second]) {
+    if (!byUrl.has(track.url)) byUrl.set(track.url, track);
+  }
+  const all = [...byUrl.values()];
+  const languages = [...new Set(all.map(t => t.language))];
+  const ordered: SubtitleTrack[] = [];
+  for (const language of languages) {
+    ordered.push(...orderTracksForAudio(all, { language, preferDubCaptions: true }));
+  }
+  return ordered;
 }
 
 async function trySubtitleCandidates(
@@ -324,6 +336,7 @@ export function VideoStage({
   const subTracksRef = useRef(subTracks);
   subTracksRef.current = subTracks;
   const subLoadingRef = useRef(false);
+  const externalSubsMergedRef = useRef(false);
   const subDownloadRef = useRef<AbortController | null>(null);
   const watchPartyRef = useRef(watchParty);
   watchPartyRef.current = watchParty;
@@ -374,6 +387,7 @@ export function VideoStage({
     setCaptionStyle(prev => ({ ...prev, offset: 0, timingRate: 1 }));
     setSubTracks(null);
     subTracksRef.current = null;
+    externalSubsMergedRef.current = false;
     setSegments([]);
     autoSkippedRef.current.clear();
     setPictureVisible(false);
@@ -646,6 +660,7 @@ export function VideoStage({
     initialPrefsRef,
     initialProgressRef,
     controlsRef,
+    displayItemRef,
     providerRef,
     positionRef,
     videoRef,
@@ -658,6 +673,7 @@ export function VideoStage({
     emnexResumeTimeRef,
     suppressAutoplayRef,
     emnexTimingsRef,
+    externalSubsMergedRef,
     onProviderFail: failCurrentProvider,
     onProviderReady: confirmProviderWorking,
     setSegments,
@@ -907,6 +923,11 @@ export function VideoStage({
     rememberAudioPref(nextVol, nextMuted);
   }, [media.embed, sendCommand, rememberAudioPref]);
 
+  const preferDubCaptions = animeEligible && (
+    (isEmnex && (emnexStream?.type ?? emnexAudio) === 'dub')
+    || (!isEmnex && samePlaybackLanguage(prefs.audioLanguage, 'English'))
+  );
+
   const chooseSubtitleTrack = useCallback(async (track: SubtitleTrack, remember = true) => {
     subDownloadRef.current?.abort();
     const controller = new AbortController();
@@ -922,7 +943,7 @@ export function VideoStage({
       if (remember && (controlsRef.current.library.preferences.subtitles ?? preferenceDefaults.subtitles)) {
         void controlsRef.current.setPreference('subtitleLanguage', track.language, 'Preferred subtitles');
       }
-      setSubStatus('');
+      setSubStatus(track.subScript ? 'Subtitles follow the Japanese audio (no English dub captions available).' : '');
       return true;
     } catch {
       if (controller.signal.aborted) return false;
@@ -932,15 +953,30 @@ export function VideoStage({
   }, [media.progressKey, emnexStream?.provider]);
 
   const autoSelectSubtitlesFromTracks = useCallback(async (tracks: SubtitleTrack[], lang: string) => {
-    const candidates = orderAutoSubtitleCandidates(tracks, lang);
+    const candidates = orderAutoSubtitleCandidates(tracks, lang, preferDubCaptions);
     const loaded = await trySubtitleCandidates(candidates, 0, chooseSubtitleTrack);
     if (!loaded && tracks.length && !candidates.length) {
       setSubStatus(`${lang} subtitles are unavailable for this video.`);
     }
-  }, [chooseSubtitleTrack]);
+  }, [chooseSubtitleTrack, preferDubCaptions]);
 
   const loadEmbedSubtitles = useCallback(async (autoSelectLang?: string) => {
     if (subTracksRef.current !== null) {
+      if (isEmnex && preferDubCaptions && !externalSubsMergedRef.current && !subLoadingRef.current) {
+        subLoadingRef.current = true;
+        try {
+          const externalTracks = await findSubtitles(displayItemRef.current, media.episode, AbortSignal.timeout(8_000)).catch(() => [] as SubtitleTrack[]);
+          externalSubsMergedRef.current = true;
+          if (externalTracks.length) {
+            const merged = mergeDistinctSubTracks(externalTracks, subTracksRef.current);
+            setSubTracks(merged);
+            subTracksRef.current = merged;
+            setSubLang(pickInitialSubLang(merged, autoSelectLang || preferredSubtitleLang || 'English'));
+          }
+        } finally {
+          subLoadingRef.current = false;
+        }
+      }
       if (autoSelectLang) await autoSelectSubtitlesFromTracks(subTracksRef.current, autoSelectLang);
       return;
     }
@@ -949,6 +985,7 @@ export function VideoStage({
     setSubStatus('Loading subtitle tracks…');
     try {
       const tracks = await findSubtitles(displayItemRef.current, media.episode, AbortSignal.timeout(10_000));
+      externalSubsMergedRef.current = true;
       setSubTracks(tracks);
       subTracksRef.current = tracks;
       setSubLang(pickInitialSubLang(tracks, autoSelectLang || preferredSubtitleLang));
@@ -959,7 +996,7 @@ export function VideoStage({
     } finally {
       subLoadingRef.current = false;
     }
-  }, [media.episode, preferredSubtitleLang, autoSelectSubtitlesFromTracks]);
+  }, [isEmnex, preferDubCaptions, media.episode, preferredSubtitleLang, autoSelectSubtitlesFromTracks]);
 
   // Keyboard shortcuts (Space, Left/Right, J/L, Up/Down, M, C, S, T, E, F, Shift+N/P, 0-9)
   const singleKeyEnabled = controls.library.preferences.singleKeyShortcuts !== false;

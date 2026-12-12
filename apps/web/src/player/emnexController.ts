@@ -3,12 +3,13 @@ import {
   type PlaybackPosition, type SkipSegment, type ViewingSession,
 } from '@afterframe/shared/playback';
 import {
-  isForcedSubtitle, isHearingImpairedSubtitle, loadSubtitle, playbackLanguage, samePlaybackLanguage,
+  findSubtitles, isClosedCaptionSubtitle, isDubScriptSubtitle, isForcedSubtitle,
+  isHearingImpairedSubtitle, loadSubtitle, orderTracksForAudio, playbackLanguage, samePlaybackLanguage,
   type SubtitleCue, type SubtitleTrack,
 } from '@afterframe/shared/subtitles';
 import type Hls from 'hls.js';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { request } from '../catalog';
+import { request, type Title } from '../catalog';
 import type { LibraryControls } from '../library';
 import { readCaptionTiming, type CaptionStyle } from './SubtitleMenu';
 import {
@@ -60,19 +61,28 @@ function cleanEmnexSubtitleLang(raw: string): string {
   return cleaned.trim();
 }
 
-function formatEmnexSubtitleTrack(entry: { lang: string; url: string }): SubtitleTrack {
+function formatEmnexSubtitleTrack(
+  entry: { lang: string; url: string },
+  { isDub = false, isMultiLangBundle = false }: { isDub?: boolean; isMultiLangBundle?: boolean } = {},
+): SubtitleTrack {
   const cleaned = cleanEmnexSubtitleLang(entry.lang);
   const parenIdx = cleaned.indexOf('(');
   const base = (parenIdx > 0 ? cleaned.slice(0, parenIdx) : cleaned).trim();
   const language = playbackLanguage(base) || cleaned;
   const forced = isForcedSubtitle(cleaned);
   const hearingImpaired = isHearingImpairedSubtitle(cleaned);
+  const closedCaption = isClosedCaptionSubtitle(cleaned);
+  const dubScript = isDubScriptSubtitle(cleaned);
+  const subScript = isDub && isMultiLangBundle && !forced && !hearingImpaired && !closedCaption && !dubScript;
   return {
     url: entry.url,
     language,
     release: cleaned !== language ? cleaned : '',
     ...(forced ? { forced: true } : {}),
     ...(hearingImpaired ? { hearingImpaired: true } : {}),
+    ...(closedCaption ? { closedCaption: true } : {}),
+    ...(dubScript ? { dubScript: true } : {}),
+    ...(subScript ? { subScript: true } : {}),
   };
 }
 
@@ -102,20 +112,26 @@ export function pickInitialSubLang(tracks: SubtitleTrack[], wantedLang: string):
   return langs[0] || '';
 }
 
-function pickInitialEmnexSubTrack(
-  tracks: SubtitleTrack[],
-  wantedLang: string,
-  dataType: 'sub' | 'dub',
-  defaultEntryUrl?: string,
-): SubtitleTrack | undefined {
-  if (!wantedLang || !tracks.length) return undefined;
-  const langTracks = tracks.filter(t => samePlaybackLanguage(t.language, wantedLang));
-  const preferred = langTracks.find(t => !t.forced) ?? langTracks[0];
-  if (preferred) return preferred;
-  if (dataType === 'sub' && defaultEntryUrl) {
-    return tracks.find(t => t.url === defaultEntryUrl);
+function mergeEmnexAndExternalTracks(externalTracks: SubtitleTrack[], emnexTracks: SubtitleTrack[]): SubtitleTrack[] {
+  const byUrl = new Map<string, SubtitleTrack>();
+  for (const track of [...externalTracks, ...emnexTracks]) {
+    if (!byUrl.has(track.url)) byUrl.set(track.url, track);
   }
-  return undefined;
+  const all = [...byUrl.values()];
+  const languages = [...new Set(all.map(t => t.language))];
+  const ordered: SubtitleTrack[] = [];
+  for (const language of languages) {
+    ordered.push(...orderTracksForAudio(all, { language, preferDubCaptions: true }));
+  }
+  return ordered;
+}
+
+function pickAutoDubSubtitleTrack(tracks: SubtitleTrack[], wantedLang: string): SubtitleTrack | undefined {
+  if (!wantedLang || !tracks.length) return undefined;
+  const ranked = orderTracksForAudio(tracks, { language: wantedLang, preferDubCaptions: true });
+  const explicitDubOrCc = ranked.find(t => !t.forced && !t.subScript && (t.dubScript || t.closedCaption || t.hearingImpaired));
+  if (explicitDubOrCc) return explicitDubOrCc;
+  return ranked.find(t => !t.forced && !t.subScript && !/\bjapanese\b/i.test(t.release || ''));
 }
 
 export interface EmnexControllerOptions {
@@ -130,6 +146,7 @@ export interface EmnexControllerOptions {
   initialPrefsRef: RefObject<LibraryControls['library']['preferences']>;
   initialProgressRef: RefObject<LibraryControls['library']['progress'][string] | undefined>;
   controlsRef: RefObject<LibraryControls>;
+  displayItemRef: RefObject<Title>;
   providerRef: RefObject<AnimeProvider>;
   positionRef: RefObject<PlaybackPosition>;
   videoRef: RefObject<VideoWithAudioTracks | null>;
@@ -142,6 +159,7 @@ export interface EmnexControllerOptions {
   emnexResumeTimeRef: RefObject<number | null>;
   suppressAutoplayRef?: RefObject<boolean>;
   emnexTimingsRef: RefObject<{ intro: { start: number; end: number } | null; outro: { start: number; end: number } | null }>;
+  externalSubsMergedRef?: RefObject<boolean>;
   onProviderFail: (provider: AnimeProvider, reason?: string) => void;
   onProviderReady?: (provider: AnimeProvider) => void;
   setSegments: (segments: SkipSegment[]) => void;
@@ -182,9 +200,9 @@ export function useEmnexController(opts: EmnexControllerOptions) {
   const {
     isEmnex, animeEligible, media, epSeason, epNumber, reloadNonce,
     initialAnimeAudio, onAnimeAudioChange,
-    initialPrefsRef, initialProgressRef, controlsRef, providerRef, positionRef, videoRef,
+    initialPrefsRef, initialProgressRef, controlsRef, displayItemRef, providerRef, positionRef, videoRef,
     trackingRef, sourceRevisionRef, segmentDurationRef, autoSkippedRef, subDownloadRef, subTracksRef,
-    emnexResumeTimeRef, suppressAutoplayRef, emnexTimingsRef, onProviderFail, onProviderReady,
+    emnexResumeTimeRef, suppressAutoplayRef, emnexTimingsRef, externalSubsMergedRef, onProviderFail, onProviderReady,
     setSegments, setActiveCues, setSubTracks, setSubLang, setSubStatus, setCaptionStyle,
     setBufferedCss, setAutoplayBlocked, setPictureVisible, setEmbedStatus,
   } = opts;
@@ -311,6 +329,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     setActiveCues(null);
     setSubTracks(null);
     subTracksRef.current = null;
+    if (externalSubsMergedRef) externalSubsMergedRef.current = false;
     setEmnexStream(null);
     setEmnexFallbackNotice('');
     setHlsLevels([]);
@@ -384,19 +403,61 @@ export function useEmnexController(opts: EmnexControllerOptions) {
       const initialSegments = clampEmnexSegments(data.intro, data.outro, positionRef.current.duration);
       if (initialSegments.length) setSegments(initialSegments);
 
-      const tracks = Array.isArray(data.subtitles) ? data.subtitles.map(formatEmnexSubtitleTrack) : [];
+      const rawSubs = Array.isArray(data.subtitles) ? data.subtitles : [];
+      const distinctLangs = new Set(rawSubs.map(entry => formatEmnexSubtitleTrack(entry).language));
+      const isMultiLangBundle = distinctLangs.size >= 2;
+      const isDub = data.type === 'dub';
+      const tracks = rawSubs.map(entry => formatEmnexSubtitleTrack(entry, { isDub, isMultiLangBundle }));
       if (tracks.length) {
         setSubTracks(tracks);
         subTracksRef.current = tracks;
       }
-      const defaultEntry = Array.isArray(data.subtitles) ? data.subtitles.find(entry => entry.default) : undefined;
+      const defaultEntry = rawSubs.find(entry => entry.default);
       const defaultLang = defaultEntry ? formatEmnexSubtitleTrack(defaultEntry).language : '';
       const wantedLang = resolveWantedEmnexSubtitleLang(data.type, defaultLang, controlsRef.current.library.preferences);
       setSubLang(pickInitialSubLang(tracks, wantedLang));
       setSubStatus('');
 
-      const match = pickInitialEmnexSubTrack(tracks, wantedLang, data.type, defaultEntry?.url);
-      if (match) void loadInitialEmnexSubtitle(match, data.provider);
+      if (!isDub) {
+        if (wantedLang && tracks.length) {
+          const langTracks = tracks.filter(t => samePlaybackLanguage(t.language, wantedLang));
+          const match = langTracks.find(t => !t.forced) ?? langTracks[0] ?? (defaultEntry?.url ? tracks.find(t => t.url === defaultEntry.url) : undefined);
+          if (match) void loadInitialEmnexSubtitle(match, data.provider);
+        }
+        return;
+      }
+
+      const directDubTrack = wantedLang ? pickAutoDubSubtitleTrack(tracks, wantedLang) : undefined;
+      if (directDubTrack) {
+        void loadInitialEmnexSubtitle(directDubTrack, data.provider);
+        return;
+      }
+
+      const resolveDubExternalSubtitles = async () => {
+        const extTimeout = createTimeoutController(controller.signal, 8_000);
+        try {
+          const externalTracks = await findSubtitles(displayItemRef.current, media.episode, extTimeout.signal).catch(() => [] as SubtitleTrack[]);
+          if (controller.signal.aborted) return;
+          if (externalSubsMergedRef) externalSubsMergedRef.current = true;
+          const merged = externalTracks.length ? mergeEmnexAndExternalTracks(externalTracks, tracks) : tracks;
+          if (merged.length) {
+            setSubTracks(merged);
+            subTracksRef.current = merged;
+            setSubLang(pickInitialSubLang(merged, wantedLang || 'English'));
+          }
+          if (!wantedLang) return;
+          const match = pickAutoDubSubtitleTrack(merged, wantedLang);
+          if (match) {
+            void loadInitialEmnexSubtitle(match, data.provider);
+          } else if (merged.some(t => samePlaybackLanguage(t.language, wantedLang) && t.subScript)) {
+            setSubStatus('No English dub captions found. Tracks below follow the Japanese audio.');
+          }
+        } finally {
+          extTimeout.cleanup();
+        }
+      };
+
+      void resolveDubExternalSubtitles();
     };
 
     const fetchStream = async () => {

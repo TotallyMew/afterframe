@@ -153,7 +153,7 @@ const seasonalVariableDefs = Object.entries(animeVariables).map(([name, type]) =
 const seasonalQuery = `query(${seasonalVariableDefs}) {
   Page(page:$page, perPage:20) { pageInfo { currentPage hasNextPage } media(type:ANIME, isAdult:false, seasonYear:$year, startDate_like:$yearPattern, season:$season, format:$format,
     status:$status, genre:$genre, tag:$theme, episodes_greater:$min, episodes_lesser:$max, sort:$sort) {
-    id idMal title { romaji english } coverImage { extraLarge large } startDate { year month day } season seasonYear format status episodes popularity
+    id idMal countryOfOrigin title { romaji english native } synonyms coverImage { extraLarge large } startDate { year month day } season seasonYear format status episodes popularity
     nextAiringEpisode { episode airingAt }
   } } }`;
 
@@ -382,7 +382,7 @@ function parseSeasonalParams(params) {
 }
 
 function fetchSeasonalAnilistPage(variables, pageNum) {
-  return cacheMetadata(`anime-season:v4:${JSON.stringify({ ...variables, page: pageNum })}`, 20 * 60000, async () => {
+  return cacheMetadata(`anime-season:v5:${JSON.stringify({ ...variables, page: pageNum })}`, 20 * 60000, async () => {
     const response = await fetchWithRetry('https://graphql.anilist.co', {
       method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
       redirect: 'error',
@@ -452,7 +452,7 @@ async function runInBatches(items, batchSize, worker, start = 0) {
 async function enrichSeasonalResults(results, tmdb, tmdbEnabled) {
   const populateFallbacks = async () => {
     if (!tmdbEnabled || typeof tmdb !== 'function') return;
-    const unmapped = results.filter(item => !item.catalog).slice(0, 8);
+    const unmapped = results.filter(item => !item.catalog);
     await runInBatches(unmapped, 4, async item => {
       const found = await fallbackAnimeCatalog(item, tmdb);
       if (found?.catalog) {
@@ -491,6 +491,10 @@ export async function seasonalAnime(params, tmdb = null, tmdbEnabled = false) {
     return { ...item, catalog: match?.catalog ?? undefined, catalogSeason: match?.season ?? undefined, mal: null };
   });
   await enrichSeasonalResults(results, tmdb, tmdbEnabled);
+  if (tmdbEnabled && params.get('includeUnavailable') !== '1') {
+    const visible = results.filter(item => Boolean(item.catalog));
+    return { results: visible, nextPage, unavailableCount: results.length - visible.length };
+  }
   return { results, nextPage };
 }
 

@@ -191,7 +191,7 @@ h2 { font-size: var(--af-type-section); line-height: 1.12; font-weight: 700; }
 .af-feature-indicators button:hover img, .af-feature-indicators button[aria-pressed=true] img { opacity: 1; }
 .af-feature-indicators button[aria-pressed=true] { border-color: var(--af-selection); }
 .af-title-page { min-height: 300px; padding-top: 30px; }
-.af-content { display: grid; gap: clamp(var(--af-space-5), 3.5vw, var(--af-space-7)); padding-bottom: var(--af-space-7); }
+.af-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(var(--af-space-5), 3.5vw, var(--af-space-7)); padding-bottom: var(--af-space-7); }
 .af-section { border-top: 1px solid var(--af-divider); padding-top: var(--af-space-5); min-width: 0; }
 .af-app[data-page=home] .af-section:first-child { border-top: 0; padding-top: 0; }
 .af-app[data-page=home] .af-content { gap: clamp(23px, 2.15vw, 36px); }
@@ -1896,17 +1896,59 @@ h3:focus:not(:focus-visible) {
   color: var(--af-selection);
 }
 
-.af-season-tabs {
+.af-season-tabs-wrap {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--af-space-1);
+  min-width: 0;
+  max-width: 100%;
   margin-bottom: var(--af-space-4);
   border-bottom: 1px solid var(--af-hairline);
+}
+.af-season-tabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: var(--af-space-1);
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--af-control-edge) transparent;
 }
-.af-season-tabs::-webkit-scrollbar { display: none; }
+.af-season-tabs::-webkit-scrollbar { height: 4px; }
+.af-season-tabs::-webkit-scrollbar-track { background: transparent; }
+.af-season-tabs::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--af-control-edge);
+}
+.af-season-tabs::-webkit-scrollbar-thumb:hover { background: var(--af-secondary-ink); }
+.af-season-tabs-wrap.can-scroll-left .af-season-tabs {
+  mask-image: linear-gradient(to right, transparent, #000 18px, #000 100%);
+}
+.af-season-tabs-wrap.can-scroll-right .af-season-tabs {
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent);
+}
+.af-season-tabs-wrap.can-scroll-left.can-scroll-right .af-season-tabs {
+  mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+}
+.af-season-scroll-btn {
+  flex: none;
+  inline-size: 2rem;
+  block-size: 2rem;
+  min-inline-size: 2rem;
+  min-block-size: 2rem;
+  border: 1px solid var(--af-control-edge);
+  border-radius: var(--af-radius-control);
+}
+.af-season-scroll-btn:hover:not(:disabled) { background: var(--af-panel); }
+.af-season-scroll-btn:disabled {
+  color: var(--af-secondary-ink);
+  opacity: .35;
+  cursor: default;
+}
 .af-season-tab {
   position: relative;
   flex: none;

@@ -1,4 +1,5 @@
 import { ModalToastHost } from './Toast';
+import { regularSeriesCounts } from '@afterframe/shared/library';
 import { useEffect, useRef, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Artwork, Icon, Loading, SaveButton } from './components';
@@ -21,7 +22,7 @@ export function ScheduleDetails({ entry, type, controls, href, returnFocus, onCl
     const load = async () => {
       const data = await request<Details>(`/api/${entry.catalog}`, { signal: task.signal });
       if (task.signal.aborted) return;
-      setItem(normalizeTitle(data, 'tv'));
+      setItem({ ...normalizeTitle(data, 'tv'), totalEpisodes: regularSeriesCounts(data).episodes });
       const season = entry.catalogSeason || 1;
       if (!entry.episode || entry.airingAt * 1000 > Date.now()
         || (!entry.timeKnown && new Date(entry.airingAt * 1000).toDateString() === new Date().toDateString())) return;

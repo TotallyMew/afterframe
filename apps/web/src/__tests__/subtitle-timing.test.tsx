@@ -89,4 +89,44 @@ describe('Subtitle synchronization', () => {
     expect(findActiveCaptionText(cues, 55)).toBe('[Sign: Episode 1]');
     expect(findActiveCaptionText(cues, 61)).toBe('');
   });
+
+  it('parses WebVTT/ASS positioning and separates on-screen signs/books from dialogue cues', async () => {
+    const vtt = [
+      'WEBVTT',
+      'PlayResX: 1280',
+      'PlayResY: 720',
+      '',
+      '00:00:01.000 --> 00:00:05.000 line:15% position:75% align:center',
+      'Chapter 4: Psychic Lab',
+      '',
+      '00:00:01.000 --> 00:00:05.000',
+      '{\\pos(320,180)}Page 12 Notes',
+      '',
+      '00:00:01.000 --> 00:00:05.000',
+      '{\\an8}Book Title',
+      '',
+      '00:00:01.000 --> 00:00:05.000',
+      'What are you reading?',
+    ].join('\n');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(vtt));
+    const cues = await loadSubtitle({ url: 'https://example.test/positioned.vtt', language: 'English', release: '' }, AbortSignal.timeout(1000));
+    expect(cues[0].pos).toEqual({ line: 15, position: 75, align: 'center', isSign: true });
+    expect(cues[1].pos).toEqual({ position: 25, line: 25, isSign: true });
+    expect(cues[2].pos).toEqual({ anchor: 8, isSign: true });
+    expect(cues[3].pos).toBeUndefined();
+
+    const { container } = render(
+      <SubtitleOverlay cues={cues} position={{ currentTime: 2, duration: 100, paused: true }} playbackRate={1} style={defaultCaptionStyle} />,
+    );
+    const positioned = container.querySelectorAll('.af-player-caption-positioned');
+    expect(positioned).toHaveLength(2);
+    expect(positioned[0].textContent).toBe('Chapter 4: Psychic Lab');
+    expect((positioned[0] as HTMLElement).style.top).toBe('15%');
+    expect((positioned[0] as HTMLElement).style.left).toBe('75%');
+    expect(positioned[1].textContent).toBe('Page 12 Notes');
+    expect((positioned[1] as HTMLElement).style.top).toBe('25%');
+    expect(container.querySelector('.af-player-caption-top')?.textContent).toBe('Book Title');
+    const bottom = container.querySelector('.af-player-caption:not(.af-player-caption-top):not(.af-player-caption-positioned)');
+    expect(bottom?.textContent).toBe('What are you reading?');
+  });
 });

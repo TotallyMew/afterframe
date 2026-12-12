@@ -428,6 +428,10 @@
   z-index: 2;
   inset-inline: 10%;
   bottom: 5%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25em;
   color: var(--af-on-action);
   text-align: center;
   font-size: clamp(14px, 2.2cqw, 28px);
@@ -436,6 +440,18 @@
   white-space: pre-line;
   pointer-events: none;
   transition: bottom 180ms var(--af-ease-out);
+}
+.af-player-caption-cue { max-width: 100%; }
+.af-player-caption-top {
+  bottom: auto;
+  top: 6%;
+  transition: top 180ms var(--af-ease-out);
+}
+.af-player-caption-positioned {
+  inset-inline: auto;
+  bottom: auto;
+  max-width: 82%;
+  transition: none;
 }
 .af-player-caption[data-size="small"] { font-size: clamp(12px, 1.7cqw, 22px); }
 .af-player-caption[data-size="large"] { font-size: clamp(18px, 2.8cqw, 36px); }
@@ -453,8 +469,15 @@
   background: transparent;
   text-shadow: 0 2px 4px var(--af-oled), 0 0 4px var(--af-oled), 1px 1px 0 var(--af-oled), -1px -1px 0 var(--af-oled), 1px -1px 0 var(--af-oled), -1px 1px 0 var(--af-oled);
 }
-.af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption {
+.af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption:not(.af-player-caption-top):not(.af-player-caption-positioned) {
   bottom: max(112px, 16%);
+}
+.af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption-top {
+  bottom: auto;
+  top: max(68px, 12%);
+}
+.af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption-positioned {
+  bottom: auto;
 }
 
 /* Skip Segment Pill with Keycap */
@@ -918,6 +941,7 @@
   bottom: 12px;
   width: min(372px, calc(100% - 24px));
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr);
   border: 1px solid var(--af-hairline-strong);
   border-radius: var(--af-radius-overlay);
@@ -942,9 +966,15 @@
 }
 .af-player-drawer-head strong { font-family: var(--af-display); font-size: 1rem; font-weight: 500; }
 .af-player-drawer-head .af-meta { margin: 2px 0 0; font-size: var(--af-type-caption); }
-.af-drawer-tabs {
+.af-season-tabs-wrap.af-drawer-tabs {
   margin: 0;
-  padding-inline: 10px;
+  padding-inline: 6px;
+}
+.af-drawer-tabs .af-season-scroll-btn {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  min-inline-size: 1.75rem;
+  min-block-size: 1.75rem;
 }
 .af-drawer-tabs .af-season-tab {
   min-block-size: 2.25rem;
@@ -1132,6 +1162,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
 /* Below-Stage Now Playing Card */
 .af-watch-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--af-space-5);
   max-width: var(--watch-width);
   margin: var(--af-space-5) auto 0;
@@ -1285,7 +1316,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   .af-player-btn { width: 44px; height: 44px; }
   .af-player-btn .af-icon { width: 19px; height: 19px; }
 
-  .af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption {
+  .af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption:not(.af-player-caption-top):not(.af-player-caption-positioned) {
     bottom: 88px;
   }
   .af-player-skip { min-height: 44px; padding-inline: 12px; font-size: var(--af-type-caption); }
@@ -1452,6 +1483,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
 .af-episodes-sheet {
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto auto minmax(0, 1fr);
 }
 .af-episodes-sheet .af-sheet-handle {

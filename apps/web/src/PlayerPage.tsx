@@ -1,8 +1,9 @@
 import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
 import { isAnimeTitle } from '@afterframe/shared/discover';
+import { regularSeriesCounts } from '@afterframe/shared/library';
 import { archiveCatalog, type ArchiveEpisode, type ArchiveTitle } from '@afterframe/shared/catalog';
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   episodeKey, episodeLabel, episodePosition, filterEpisodes, formatDate, imagePath, isAired, navigate, normalizeTitle,
   playerHref, previousBrowse, request, timeCode, titleHref, webHref,
@@ -21,6 +22,7 @@ import { cineSrcOrigin, type ActiveMedia, type AnimeProvider, type PlayerRoute }
 import { VideoStage } from './player/VideoStage';
 import { WatchPartyPanel, WatchPartyTrigger, useWatchParty } from './player/WatchParty';
 import { AfSelect, useMediaQuery } from './UiControls';
+import { SeasonTabs } from './SeasonTabs';
 import { useFillerGuide, withFillerEpisodes } from './filler';
 import './player.css';
 
@@ -64,13 +66,6 @@ function formatCurrentMeta(
   const runtimeText = runtimeMinutes ? `${runtimeMinutes} min` : '';
   const airDateText = currentEpisodeData?.air_date ? formatDate(currentEpisodeData.air_date) : '';
   return [`S${hydratedEpisode.season} E${hydratedEpisode.number}`, runtimeText, airDateText].filter(Boolean).join(' · ');
-}
-
-function nextSeasonTabIndex(key: string, currentIdx: number, count: number): number {
-  if (key === 'Home') return 0;
-  if (key === 'End') return count - 1;
-  const delta = key === 'ArrowRight' ? 1 : -1;
-  return (currentIdx + delta + count) % count;
 }
 
 function drawerEpisodeStateLabel(active: boolean, marked: boolean, aired: boolean): string {
@@ -311,7 +306,7 @@ function computeHistoryDurations(history: LibraryControls['library']['history'])
 
 function hydrateMediaItem(loaded: ActiveMedia, details: Details | undefined): Title {
   if (!details || !loaded.embed) return loaded.item;
-  return { ...loaded.item, ...normalizeTitle(details, loaded.item.type), totalEpisodes: details.number_of_episodes };
+  return { ...loaded.item, ...normalizeTitle(details, loaded.item.type), totalEpisodes: regularSeriesCounts(details).episodes ?? details.number_of_episodes };
 }
 
 function resolveArchiveSourcePage(nativeMedia: ActiveMedia['nativeMedia']): string {
@@ -401,7 +396,6 @@ function PlayerDrawerEpisodes({
   seasonEpisodes,
   controls,
   onSelectSeason,
-  onSeasonTabKey,
   partyControlsLocked,
   onNavigateEpisode,
 }: Readonly<{
@@ -412,22 +406,21 @@ function PlayerDrawerEpisodes({
   seasonEpisodes: Episode[];
   controls: LibraryControls;
   onSelectSeason: (season: number) => void;
-  onSeasonTabKey: (event: ReactKeyboardEvent<HTMLDivElement>, prefix: string) => void;
   partyControlsLocked?: boolean;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
 }>) {
   const showSeasonTabs = !loaded.archive && orderedSeasons.length > 1;
   return <>
     {showSeasonTabs && (
-      <div className="af-season-tabs af-drawer-tabs" role="tablist" tabIndex={0} aria-label="Drawer seasons" onKeyDown={event => onSeasonTabKey(event, 'af-drawer-season')}>
-        {orderedSeasons.map(s => (
-          <button key={s.season_number} id={`af-drawer-season-${s.season_number}`} type="button" role="tab" aria-selected={seasonNumber === s.season_number}
-            tabIndex={seasonNumber === s.season_number ? 0 : -1}
-            className="af-season-tab" onClick={() => onSelectSeason(s.season_number)}>
-            {s.season_number === 0 ? 'Specials' : `S${s.season_number}`}
-          </button>
-        ))}
-      </div>
+      <SeasonTabs
+        seasons={orderedSeasons}
+        season={seasonNumber}
+        onSelectSeason={onSelectSeason}
+        ariaLabel="Drawer seasons"
+        idPrefix="af-drawer-season"
+        className="af-drawer-tabs"
+        compactLabels
+      />
     )}
     <div className="af-drawer-list">
       {loaded.archive?.episodes
@@ -641,7 +634,6 @@ function CatalogEpisodesSection({
   onSelectSeason,
   onLoadMore,
   onEpisodeQueryChange,
-  onSeasonTabKey,
   onRetrySeason,
 }: Readonly<{
   loaded: ActiveMedia;
@@ -658,7 +650,6 @@ function CatalogEpisodesSection({
   onSelectSeason: (season: number) => void;
   onLoadMore: () => void;
   onEpisodeQueryChange: (query: string) => void;
-  onSeasonTabKey: (event: ReactKeyboardEvent<HTMLDivElement>, prefix: string) => void;
   onRetrySeason: () => void;
 }>) {
   const filteredEpisodes = useMemo(
@@ -742,22 +733,13 @@ function CatalogEpisodesSection({
         </label>
       </div>}
     </header>
-    {orderedSeasons.length > 1 && <div className="af-season-tabs" role="tablist" tabIndex={0} aria-label="Seasons" onKeyDown={event => onSeasonTabKey(event, 'af-player-season')}>
-      {orderedSeasons.map(season => (
-        <button
-          key={season.season_number}
-          id={`af-player-season-${season.season_number}`}
-          type="button"
-          role="tab"
-          aria-selected={seasonNumber === season.season_number}
-          tabIndex={seasonNumber === season.season_number ? 0 : -1}
-          className="af-season-tab"
-          onClick={() => onSelectSeason(season.season_number)}
-        >
-          {season.name}
-        </button>
-      ))}
-    </div>}
+    <SeasonTabs
+      seasons={orderedSeasons}
+      season={seasonNumber}
+      onSelectSeason={onSelectSeason}
+      ariaLabel="Seasons"
+      idPrefix="af-player-season"
+    />
     {episodesContent}
   </section>;
 }
@@ -1120,12 +1102,15 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       }
       const aired = episodes.filter(isAired);
       const idx = aired.findIndex(ep => ep.episode_number === loadedEpisodeNumber);
-      if (idx < 0) {
-        setAdjacent({ ready: true });
-        return;
-      }
-      const prev = idx > 0 ? episodePosition(aired[idx - 1]) : undefined;
-      const nextEpObj = aired.slice(idx + 1).find(episode => !skipFiller || episode.filler !== true);
+      const prev = idx >= 0
+        ? (idx > 0 ? episodePosition(aired[idx - 1]) : undefined)
+        : (() => {
+          const prevEp = [...aired].reverse().find(ep => ep.episode_number < loadedEpisodeNumber!);
+          return prevEp ? episodePosition(prevEp) : undefined;
+        })();
+      const nextEpObj = idx >= 0
+        ? aired.slice(idx + 1).find(episode => !skipFiller || episode.filler !== true)
+        : aired.find(ep => ep.episode_number > loadedEpisodeNumber! && (!skipFiller || ep.filler !== true));
       const next = nextEpObj ? episodePosition(nextEpObj) : undefined;
       setNextEpisodeStill(nextEpObj?.still_path ?? null);
       setAdjacent({ previous: prev, next, ready: false });
@@ -1225,15 +1210,6 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
     setVisibleEpisodeCount(playerEpisodeBatchSize);
   };
 
-  const handleSeasonTabKey = (event: ReactKeyboardEvent<HTMLDivElement>, prefix: string) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || orderedSeasons.length < 2) return;
-    event.preventDefault();
-    const idx = orderedSeasons.findIndex(s => s.season_number === seasonNumber);
-    const nextSeason = orderedSeasons[nextSeasonTabIndex(event.key, idx, orderedSeasons.length)].season_number;
-    selectSeason(nextSeason);
-    document.getElementById(`${prefix}-${nextSeason}`)?.focus();
-  };
-
   const episodesDrawerBody = (
     <PlayerDrawerEpisodes
       loaded={loaded}
@@ -1243,7 +1219,6 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       seasonEpisodes={seasonEpisodes}
       controls={controls}
       onSelectSeason={selectSeason}
-      onSeasonTabKey={handleSeasonTabKey}
       partyControlsLocked={partyControlsLocked}
       onNavigateEpisode={navigateEpisode}
     />
@@ -1340,7 +1315,6 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
         onSelectSeason={selectSeason}
         onLoadMore={() => setVisibleEpisodeCount(current => current + playerEpisodeBatchSize)}
         onEpisodeQueryChange={handleEpisodeQueryChange}
-        onSeasonTabKey={handleSeasonTabKey}
         onRetrySeason={() => setSeasonAttempt(v => v + 1)}
       />
 

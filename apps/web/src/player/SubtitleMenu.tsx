@@ -153,18 +153,24 @@ function SubtitleTrackOption({
   selected: boolean;
   onChooseTrack: (track: SubtitleTrack) => void;
 }>) {
-  const cc = /\bcc\b|\bclosed[\s._-]+captions?\b/i.test(track.release || '');
-  const accessibilityTag = cc ? 'CC' : 'SDH';
+  const cc = Boolean(track.closedCaption) || /\bcc\b|\bclosed[\s._-]+captions?\b/i.test(track.release || '');
+  const dub = Boolean(track.dubScript);
+  const sdh = Boolean(track.hearingImpaired) && !cc;
+  const jpSub = Boolean(track.subScript) && !track.forced && !dub && !cc && !sdh;
+  const hasBadges = Boolean(track.forced || cc || sdh || dub || jpSub);
   return (
     <button type="button" className="af-subtitle-choice" aria-pressed={selected}
       title={track.release || undefined}
       onClick={() => onChooseTrack(track)}>
       <span className="af-subtitle-choice-main">
         <span className="af-subtitle-choice-label">{track.language} · Track {index + 1}</span>
-        {(track.forced || track.hearingImpaired || cc) && (
+        {hasBadges && (
           <span className="af-subtitle-badges">
+            {dub && <span className="af-subtitle-badge" title="Matches English dub dialogue">Dub</span>}
             {track.forced && <span className="af-subtitle-badge" title="Foreign dialogue only">Forced</span>}
-            {(track.hearingImpaired || cc) && <span className="af-subtitle-badge" title={cc ? 'Closed captions' : 'Subtitles for the deaf and hard of hearing'}>{accessibilityTag}</span>}
+            {cc && <span className="af-subtitle-badge" title="Closed captions">CC</span>}
+            {sdh && <span className="af-subtitle-badge" title="Subtitles for the deaf and hard of hearing">SDH</span>}
+            {jpSub && <span className="af-subtitle-badge" title="Translated from Japanese audio; wording may differ from English dub">JP Sub</span>}
           </span>
         )}
       </span>

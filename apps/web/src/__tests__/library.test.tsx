@@ -18,36 +18,43 @@ const sampleSeries: Title = {
   type: 'tv',
   title: 'Severance',
   year: '2022',
+  totalEpisodes: 2,
 };
 
-function Harness() {
+function Harness({ series = sampleSeries }: Readonly<{ series?: Title }>) {
   const confirm = useConfirm();
   const controls = useLibrary(confirm);
   return <div>
     <p data-testid="state">{controls.state}</p>
     <p data-testid="saved">{controls.library.saved[sampleMovie.key] ? 'yes' : 'no'}</p>
-    <p data-testid="series-status">{controls.library.saved[sampleSeries.key]?.watchStatus ?? 'none'}</p>
+    <p data-testid="series-status">{controls.library.saved[series.key]?.watchStatus ?? 'none'}</p>
+    <p data-testid="series-completed-at">{controls.library.saved[series.key]?.completedAt ?? 'none'}</p>
     <p data-testid="msg">{controls.mutationMessage}</p>
     <p data-testid="error">{controls.error}</p>
     <p data-testid="recoverable">{controls.recoverable.length}</p>
     <button type="button" onClick={() => void controls.toggleSaved(sampleMovie)}>Toggle save</button>
-    <button type="button" onClick={() => void controls.toggleWatched(sampleSeries, 'tv-99/s1e1')}>Watch ep 1</button>
-    <button type="button" onClick={() => void controls.setStatus(sampleSeries, 'hold', { id: sampleSeries.id })}>Put series on hold</button>
-    <button type="button" onClick={() => void controls.setStatus(sampleSeries, 'completed', {
-      id: sampleSeries.id, number_of_episodes: 9, number_of_seasons: 2,
+    <button type="button" onClick={() => void controls.toggleWatched(series, `${series.key}/cinesrc-s1e1`)}>Watch ep 1</button>
+    <button type="button" onClick={() => void controls.toggleWatched(series, `${series.key}/cinesrc-s1e2`)}>Watch ep 2</button>
+    <button type="button" onClick={() => void controls.toggleWatched(series, `${series.key}/s1e1`)}>Watch legacy ep 1</button>
+    <button type="button" onClick={() => void controls.toggleWatched(series, `${series.key}/cinesrc-s0e1`)}>Watch special 1</button>
+    <button type="button" onClick={() => void controls.markEpisodesWatched(series, ['cinesrc-s1e1', 'cinesrc-s1e2'])}>Mark season watched</button>
+    <button type="button" onClick={() => void controls.setStatus(series, 'hold', { id: series.id })}>Put series on hold</button>
+    <button type="button" onClick={() => void controls.setStatus(series, 'dropped', { id: series.id })}>Drop series</button>
+    <button type="button" onClick={() => void controls.setStatus(series, 'completed', {
+      id: series.id, number_of_episodes: 9, number_of_seasons: 2,
       seasons: [{ season_number: 0, name: 'Specials', episode_count: 7 }, { season_number: 1, name: 'Season 1', episode_count: 2 }],
       last_episode_to_air: { season_number: 1, episode_number: 2, name: 'Finale', air_date: '2020-01-01' },
     })}>Complete series</button>
-    <button type="button" onClick={() => controls.recordProgress('tv-99/s1e1', {
-      item: sampleSeries,
+    <button type="button" onClick={() => controls.recordProgress(`${series.key}/s1e1`, {
+      item: series,
       episode: { season: 1, number: 1 },
       time: 20,
       duration: 2400,
       updated: Date.now(),
       ranges: [[0, 20]],
     })}>Brief click</button>
-    <button type="button" onClick={() => controls.recordProgress('tv-99/s1e1', {
-      item: sampleSeries,
+    <button type="button" onClick={() => controls.recordProgress(`${series.key}/s1e1`, {
+      item: series,
       episode: { season: 1, number: 1 },
       time: 300,
       duration: 2400,
@@ -250,7 +257,89 @@ describe('useLibrary and ConfirmProvider', () => {
     fireEvent.click(screen.getByText('Disable auto-add'));
     await waitFor(() => expect(JSON.parse(localStorage.getItem('afterframe.preferences') || '{}').autoAddWatching).toBe(false));
     fireEvent.click(screen.getByText('Watch ep 1'));
+    await waitFor(() => expect(Object.keys(JSON.parse(localStorage.getItem('afterframe.watched') || '{}'))).toContain('tv-99/cinesrc-s1e1'));
+    expect(screen.getByTestId('series-status').textContent).toBe('none');
+  });
+
+  it('automatically marks a series completed when all regular episodes are watched and reopens when unmarking one', async () => {
+    localStorage.setItem('afterframe.saved', JSON.stringify({
+      [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: 'planned' },
+    }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ account: null, library: null }),
+    );
+    render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('guest'));
+
+    // Watching episode 1 transitions planned -> watching
+    fireEvent.click(screen.getByRole('button', { name: 'Watch ep 1' }));
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('watching'));
+
+    // Watching a special or duplicate legacy key for episode 1 must NOT trigger completion
+    fireEvent.click(screen.getByRole('button', { name: 'Watch special 1' }));
+    await waitFor(() => expect(Object.keys(JSON.parse(localStorage.getItem('afterframe.watched') || '{}'))).toContain('tv-99/cinesrc-s0e1'));
+    expect(screen.getByTestId('series-status').textContent).toBe('watching');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Watch legacy ep 1' }));
     await waitFor(() => expect(Object.keys(JSON.parse(localStorage.getItem('afterframe.watched') || '{}'))).toContain('tv-99/s1e1'));
+    expect(screen.getByTestId('series-status').textContent).toBe('watching');
+
+    // Watching the final regular episode transitions watching -> completed with completedAt
+    fireEvent.click(screen.getByRole('button', { name: 'Watch ep 2' }));
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('completed'));
+    expect(screen.getByTestId('series-completed-at').textContent).not.toBe('none');
+
+    // Unwatching a special keeps the series completed
+    fireEvent.click(screen.getByRole('button', { name: 'Watch special 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark unwatched' }));
+    await waitFor(() => expect(Object.keys(JSON.parse(localStorage.getItem('afterframe.watched') || '{}'))).not.toContain('tv-99/cinesrc-s0e1'));
+    expect(screen.getByTestId('series-status').textContent).toBe('completed');
+
+    // Unwatching a regular episode moves completed -> watching and clears completedAt
+    fireEvent.click(screen.getByRole('button', { name: 'Watch ep 2' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark unwatched' }));
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('watching'));
+    expect(screen.getByTestId('series-completed-at').textContent).toBe('none');
+
+    // Undo restores both the watched episode and completed status
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('completed'));
+    expect(Object.keys(JSON.parse(localStorage.getItem('afterframe.watched') || '{}'))).toContain('tv-99/cinesrc-s1e2');
+  });
+
+  it('auto-completes via Mark season watched and preserves hold/dropped or autoAddWatching=false', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ account: null, library: null }),
+    );
+    const { unmount } = render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('guest'));
+
+    // Unsaved series with autoAddWatching enabled auto-adds directly as completed when all episodes are marked
+    fireEvent.click(screen.getByRole('button', { name: 'Mark season watched' }));
+    await waitFor(() => expect(screen.getByTestId('series-status').textContent).toBe('completed'));
+    unmount();
+
+    // Respects hold and dropped statuses
+    for (const status of ['hold', 'dropped'] as const) {
+      localStorage.clear();
+      localStorage.setItem('afterframe.saved', JSON.stringify({
+        [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: status },
+      }));
+      const view = render(<ConfirmProvider><Harness /></ConfirmProvider>);
+      await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('guest'));
+      fireEvent.click(screen.getByRole('button', { name: 'Mark season watched' }));
+      await waitFor(() => expect(Object.keys(JSON.parse(localStorage.getItem('afterframe.watched') || '{}'))).toContain('tv-99/cinesrc-s1e2'));
+      expect(screen.getByTestId('series-status').textContent).toBe(status);
+      view.unmount();
+    }
+
+    // Respects autoAddWatching: false when unsaved
+    localStorage.clear();
+    localStorage.setItem('afterframe.preferences', JSON.stringify({ autoAddWatching: false }));
+    render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('guest'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark season watched' }));
+    await waitFor(() => expect(Object.keys(JSON.parse(localStorage.getItem('afterframe.watched') || '{}'))).toContain('tv-99/cinesrc-s1e2'));
     expect(screen.getByTestId('series-status').textContent).toBe('none');
   });
 });

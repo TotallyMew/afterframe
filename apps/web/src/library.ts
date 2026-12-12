@@ -413,10 +413,45 @@ export function progressPercent(entry: Progress) {
   return entry.duration > 0 ? Math.min(100, Math.floor(seconds / entry.duration * 100)) : 0;
 }
 
+function normalizeEpisodeKey(key: string): string {
+  return key.replace('/cinesrc-', '/');
+}
+
+function countUniqueRegularWatchedEpisodes(
+  itemKey: string,
+  watched: Record<string, unknown>,
+  addedKeys?: readonly string[],
+  removedKeys?: readonly string[],
+): number {
+  const prefix = `${itemKey}/`;
+  const removed = removedKeys?.length ? new Set(removedKeys) : null;
+  const seen = new Set<string>();
+  for (const key of Object.keys(watched)) {
+    if (!key.startsWith(prefix) || isSpecialEpisodeKey(key) || removed?.has(key)) continue;
+    seen.add(normalizeEpisodeKey(key));
+  }
+  if (addedKeys) {
+    for (const key of addedKeys) {
+      if (!key.startsWith(prefix) || isSpecialEpisodeKey(key)) continue;
+      seen.add(normalizeEpisodeKey(key));
+    }
+  }
+  return seen.size;
+}
+
+function resolveTotalEpisodes(item: Title, currentSaved?: SavedTitle): number | undefined {
+  if (Number.isSafeInteger(item.totalEpisodes) && (item.totalEpisodes ?? 0) > 0) {
+    return item.totalEpisodes;
+  }
+  if (currentSaved && currentSaved.type !== 'comic' && Number.isSafeInteger(currentSaved.totalEpisodes) && (currentSaved.totalEpisodes ?? 0) > 0) {
+    return currentSaved.totalEpisodes;
+  }
+  return undefined;
+}
+
 export function watchedEpisodeCount(item: Title, library: Library): { watched: number; total?: number } {
   if (item.type !== 'tv') return { watched: 0 };
-  const prefix = `${item.key}/`;
-  const watched = Object.keys(library.watched).filter(key => key.startsWith(prefix) && !isSpecialEpisodeKey(key)).length;
+  const watched = countUniqueRegularWatchedEpisodes(item.key, library.watched);
   return { watched, total: item.totalEpisodes };
 }
 
@@ -860,6 +895,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   const [replaying, setReplaying] = useState(false);
   const replayingRef = useRef(false);
   const running = useRef(new Set<string>());
+  const tvStatusSyncQueue = useRef(new Map<string, Promise<void>>());
   const queuedReading = useRef(new Map<string, { accountId: number | null; entry: Reading }>());
   const playbackQueue = useRef(Promise.resolve());
   const revision = useRef(0);
@@ -1050,7 +1086,11 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     let attempted: DeferredEdit | undefined;
     try {
       const update = await operation(owner, edit => { attempted = edit; return deferredPost(edit); });
-      if (identity.current === (owner?.id ?? null)) setSession(current => ({ ...current, library: update(current.library) }));
+      if (identity.current === (owner?.id ?? null)) {
+        const nextLibrary = update(sessionRef.current.library);
+        sessionRef.current = { ...sessionRef.current, library: nextLibrary };
+        setSession(current => ({ ...current, library: update(current.library) }));
+      }
       if (owner) broadcastAccountSync(owner.id);
       return true;
     } catch (error_) {
@@ -1571,14 +1611,92 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     }
   }
 
-  async function syncTvSavedOnEpisodeWatched(item: Title) {
-    const currentSaved = sessionRef.current.library.saved[item.key];
-    const autoAdd = sessionRef.current.library.preferences.autoAddWatching !== false;
-    if (!currentSaved && autoAdd) {
-      await edit('saved', item.key, { ...item, added: Date.now(), watchStatus: 'watching' as const }, `Added “${item.title}” · Watching`);
-    } else if (currentSaved && currentSaved.type !== 'comic' && (!currentSaved.watchStatus || currentSaved.watchStatus === 'planned')) {
-      await edit('saved', item.key, { ...currentSaved, watchStatus: 'watching' }, `${item.title} · Watching`);
-    }
+  function syncTvSavedOnEpisodeChange(
+    item: Title,
+    options: { addedKeys?: string[]; removedKeys?: string[]; firstUndo?: UndoableEdit },
+  ): Promise<void> {
+    const prev = tvStatusSyncQueue.current.get(item.key) ?? Promise.resolve();
+    const task = prev.catch(() => {}).then(async () => {
+      const currentLibrary = sessionRef.current.library;
+      const currentSaved = currentLibrary.saved[item.key];
+      const autoAdd = currentLibrary.preferences.autoAddWatching !== false;
+      const addedKeys = options.addedKeys ?? [];
+      const removedKeys = options.removedKeys ?? [];
+      const addedRegular = addedKeys.some(key => !isSpecialEpisodeKey(key));
+      const removedRegular = removedKeys.some(key => !isSpecialEpisodeKey(key));
+      const totalEpisodes = resolveTotalEpisodes(item, currentSaved);
+      const watchedCount = countUniqueRegularWatchedEpisodes(item.key, currentLibrary.watched, addedKeys, removedKeys);
+
+      if (addedKeys.length > 0) {
+        const allWatched = addedRegular && totalEpisodes !== undefined && watchedCount >= totalEpisodes;
+        const now = Date.now();
+        if (!currentSaved) {
+          if (!autoAdd) return;
+          const nextSaved: SavedTitle = {
+            ...item,
+            ...(totalEpisodes ? { totalEpisodes } : {}),
+            added: now,
+            watchStatus: allWatched ? 'completed' : 'watching',
+            ...(allWatched ? { completedAt: now } : {}),
+          };
+          const secondOk = await edit(
+            'saved',
+            item.key,
+            nextSaved,
+            allWatched ? `Completed “${item.title}”` : `Added “${item.title}” · Watching`,
+          );
+          attachCompanionUndo(secondOk, options.firstUndo);
+          return;
+        }
+        if (currentSaved.type !== 'comic') {
+          const status = currentSaved.watchStatus;
+          if (allWatched && (!status || status === 'planned' || status === 'watching')) {
+            const secondOk = await edit(
+              'saved',
+              item.key,
+              { ...currentSaved, totalEpisodes, watchStatus: 'completed', completedAt: now },
+              `Completed “${item.title}”`,
+            );
+            attachCompanionUndo(secondOk, options.firstUndo);
+          } else if (!allWatched && (!status || status === 'planned')) {
+            const secondOk = await edit(
+              'saved',
+              item.key,
+              { ...currentSaved, ...(totalEpisodes ? { totalEpisodes } : {}), watchStatus: 'watching' },
+              `${item.title} · Watching`,
+            );
+            attachCompanionUndo(secondOk, options.firstUndo);
+          }
+        }
+        return;
+      }
+
+      if (removedRegular && currentSaved && currentSaved.type !== 'comic' && currentSaved.watchStatus === 'completed') {
+        if (totalEpisodes === undefined || watchedCount < totalEpisodes) {
+          const nextStatus: WatchStatus = watchedCount > 0 ? 'watching' : 'planned';
+          const nextSaved: SavedTitle = {
+            ...currentSaved,
+            ...(totalEpisodes ? { totalEpisodes } : {}),
+            watchStatus: nextStatus,
+          };
+          delete nextSaved.completedAt;
+          const secondOk = await edit(
+            'saved',
+            item.key,
+            nextSaved,
+            nextStatus === 'watching' ? `${item.title} · Watching` : `Moved “${item.title}” to Plan to Watch`,
+          );
+          attachCompanionUndo(secondOk, options.firstUndo);
+        }
+      }
+    });
+    const tracked = task.finally(() => {
+      if (tvStatusSyncQueue.current.get(item.key) === tracked) {
+        tvStatusSyncQueue.current.delete(item.key);
+      }
+    });
+    tvStatusSyncQueue.current.set(item.key, tracked);
+    return tracked;
   }
 
   async function toggleWatched(item: Title, key = item.key, options?: { force?: boolean; skipConfirm?: boolean }) {
@@ -1592,8 +1710,11 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     if (!firstOk) return;
     if (item.type === 'movie' && key === item.key) {
       await syncMovieSavedOnWatched(item, nextMarked, lastUndoableRef.current);
-    } else if (item.type === 'tv' && key !== item.key && nextMarked) {
-      await syncTvSavedOnEpisodeWatched(item);
+    } else if (item.type === 'tv' && key !== item.key) {
+      await syncTvSavedOnEpisodeChange(item, {
+        ...(nextMarked ? { addedKeys: [key] } : { removedKeys: [key] }),
+        firstUndo: lastUndoableRef.current,
+      });
     }
   }
 
@@ -1778,7 +1899,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     if (!episodes.length) return false;
     const unique = [...new Set(episodes)];
     const opKey = `${item.key}/season-batch`;
-    return change(opKey, async account => {
+    const ok = await change(opKey, async account => {
       const updated = Date.now();
       const apply = (library: Library): Library => {
         const watched = { ...library.watched };
@@ -1797,6 +1918,12 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       await post('/api/account/mark-episodes', { accountId: account.id, item, episodes: unique });
       return apply;
     });
+    if (ok && item.type === 'tv' && unique.some(ep => !isSpecialEpisodeKey(ep))) {
+      await syncTvSavedOnEpisodeChange(item, {
+        addedKeys: unique.map(ep => `${item.key}/${ep}`),
+      });
+    }
+    return ok;
   }
 
   async function importLibrary(incoming: Partial<Library>, options?: { clearGuest?: boolean; expectedAccountId?: number | null; source?: 'mal' }) {
