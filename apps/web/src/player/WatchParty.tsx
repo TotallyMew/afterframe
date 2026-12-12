@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { navigate, post, request, RequestError, webHref } from '../catalog';
 import { Icon } from '../components';
 import { ModalToastHost, useToast } from '../Toast';
@@ -956,7 +956,10 @@ export function useWatchParty({
   };
 }
 
-export function WatchPartyTrigger({ party }: Readonly<{ party: WatchPartyController }>) {
+export function WatchPartyTrigger({ party, externalTrigger }: Readonly<{
+  party: WatchPartyController;
+  externalTrigger?: RefObject<HTMLButtonElement | null>;
+}>) {
   const closeRef = useRef<HTMLButtonElement>(null);
 
   return (
@@ -969,7 +972,7 @@ export function WatchPartyTrigger({ party }: Readonly<{ party: WatchPartyControl
         </div>
       )}
 
-      {party.room ? (
+      {party.room ? !externalTrigger && (
         <button
           type="button"
           className="af-button af-secondary af-control-compact af-topbar-btn is-active"
@@ -986,13 +989,13 @@ export function WatchPartyTrigger({ party }: Readonly<{ party: WatchPartyControl
         </button>
       ) : (
         <Dialog.Root open={party.setupOpen} onOpenChange={party.setSetupOpen}>
-          <Dialog.Trigger className="af-button af-secondary af-control-compact af-topbar-btn">
+          {!externalTrigger && <Dialog.Trigger className="af-button af-secondary af-control-compact af-topbar-btn">
             <Icon name="user" size="sm" />
             <span>Watch Party</span>
-          </Dialog.Trigger>
+          </Dialog.Trigger>}
           <Dialog.Portal>
             <Dialog.Backdrop className="af-scrim" />
-            <Dialog.Popup className="af-modal af-modal-structured af-party-modal" initialFocus={closeRef}>
+            <Dialog.Popup className="af-modal af-modal-structured af-party-modal" initialFocus={closeRef} finalFocus={externalTrigger}>
               <header className="af-settings-header">
                 <div>
                   <Dialog.Title>Watch Party</Dialog.Title>

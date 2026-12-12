@@ -25,7 +25,7 @@ import {
   type KeyboardShortcutContext,
 } from './stageShortcuts';
 import { readCaptionStyle, readCaptionTiming, writeCaptionStyle, writeCaptionTiming, type CaptionStyle } from './SubtitleMenu';
-import { SubtitleOverlay } from './SubtitleOverlay';
+import { MobileTrackCaptions, SubtitleOverlay } from './SubtitleOverlay';
 import {
   aniflowOrigin, animePlayers, bingeOrigin, cineSrcOrigin,
   eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider, segmentNames,
@@ -431,6 +431,7 @@ export function VideoStage({
   }, []);
 
   const positionNativeCaptions = useCallback(() => {
+    if (useMobileSheets) return;
     const video = videoRef.current;
     const box = videoBoxRef.current;
     const bar = controlsBarRef.current;
@@ -449,7 +450,7 @@ export function VideoStage({
         cue.line = raised ? Math.max(5, Math.min(94, captionBottom)) : 94;
       }
     }
-  }, []);
+  }, [useMobileSheets]);
 
   const revealControls = useCallback(() => {
     setControlsActive(true);
@@ -834,7 +835,7 @@ export function VideoStage({
     if (!video) return;
     const track = video.textTracks?.[0];
     const syncTextTrack = () => {
-      if (track) setNativeCaptionsOn(track.mode === 'showing');
+      if (track) setNativeCaptionsOn(track.mode !== 'disabled');
     };
     const resize = track ? new ResizeObserver(positionNativeCaptions) : null;
     if (resize) resize.observe(video);
@@ -1574,7 +1575,7 @@ export function VideoStage({
         revealControls();
         if (event.target === event.currentTarget && event.key === 'Enter') {
           event.preventDefault();
-          controlsBarRef.current?.querySelector<HTMLButtonElement>('.af-player-play-btn')?.focus();
+          event.currentTarget.querySelector<HTMLButtonElement>(useMobileSheets ? '.af-mobile-touch-play' : '.af-player-play-btn')?.focus();
         }
       }}
       onPointerMove={event => {
@@ -1897,7 +1898,9 @@ export function VideoStage({
         partyHostName={watchParty?.hostName}
         mediaEmbed={media.embed}
         adjacent={adjacent}
-        captions={activeCues && (isCineSrc || isEmnex) && <SubtitleOverlay cues={activeCues.cues} position={position} playbackRate={speed} style={captionStyle} videoRef={isEmnex ? videoRef : undefined} />}
+        captions={useMobileSheets && nativeCaptionsOn && captionsSrc
+          ? <MobileTrackCaptions videoRef={videoRef} style={captionStyle} />
+          : activeCues && (isCineSrc || isEmnex) && <SubtitleOverlay cues={activeCues.cues} position={position} playbackRate={speed} style={captionStyle} videoRef={isEmnex ? videoRef : undefined} />}
         countdown={countdown}
         nextStillUrl={nextStillUrl}
         blurNextStill={blurNextStill}
@@ -1905,7 +1908,6 @@ export function VideoStage({
         undoSkip={undoSkip}
         onPlay={handleOverlayPlay}
         onTogglePlay={() => sendCommand(ended || position.paused ? 'play' : 'pause')}
-        onNavigateEpisode={onNavigateEpisode}
         onJumpPlayback={jumpPlayback}
         onPlayNextNow={() => { checkForCompletion(positionRef.current, endedRef.current); onNavigateEpisode(adjacent.next!); }}
         onCancelCountdown={() => { setCountdownCancelled(true); setCountdown(null); }}

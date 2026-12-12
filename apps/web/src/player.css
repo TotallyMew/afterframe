@@ -70,7 +70,8 @@
   border-color: var(--af-hairline-strong);
   color: var(--af-selection);
 }
-.af-player-topbar-back .af-icon { width: 16px; height: 16px; }
+.af-player-topbar-back .af-icon { flex: none; width: 16px; height: 16px; }
+.af-player-topbar-back span { overflow: hidden; text-overflow: ellipsis; }
 .af-player-topbar-sep { color: var(--af-divider); flex: none; }
 .af-player-topbar-code {
   flex: none;
@@ -334,7 +335,7 @@
   100% { opacity: 0; transform: translate(-50%, -54%) scale(1); }
 }
 
-/* Mobile Centered Touch Transport (visible only <= 560px container, strictly above bottom bar) */
+/* Centered touch transport */
 .af-mobile-transport {
   display: none;
   position: absolute;
@@ -469,7 +470,7 @@
   background: transparent;
   text-shadow: 0 2px 4px var(--af-oled), 0 0 4px var(--af-oled), 1px 1px 0 var(--af-oled), -1px -1px 0 var(--af-oled), 1px -1px 0 var(--af-oled), -1px 1px 0 var(--af-oled);
 }
-.af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption:not(.af-player-caption-top):not(.af-player-caption-positioned) {
+.af-video-box:not([data-mobile-controls]):is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption:not(.af-player-caption-top):not(.af-player-caption-positioned) {
   bottom: max(112px, 16%);
 }
 .af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption-top {
@@ -1271,7 +1272,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   color: var(--af-selection);
 }
 
-/* Mobile Player Ergonomics (<= 560px container: Centered Touch Transport + Single Slim Bottom Row) */
+/* Narrow player containers, including desktop side panels */
 @container (max-width: 720px) {
   .af-player-header { padding-block: 8px 16px; gap: 8px; }
   .af-player-back { min-height: 44px; padding-inline: 6px 10px; font-size: var(--af-type-caption); }
@@ -1301,11 +1302,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
     pointer-events: none;
   }
 
-  .af-player-controls {
-    --seek-size: 44px;
-    margin: 0 max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
-    padding: 4px 8px 4px;
-  }
+  .af-player-controls { --seek-size: 44px; margin: 0 8px 8px; padding: 4px 8px; }
   .af-player-transport {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 6px;
@@ -1316,7 +1313,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   .af-player-btn { width: 44px; height: 44px; }
   .af-player-btn .af-icon { width: 19px; height: 19px; }
 
-  .af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption:not(.af-player-caption-top):not(.af-player-caption-positioned) {
+  .af-video-box:not([data-mobile-controls]):is(.controls-active, .is-paused, :has(.af-player-menu[open])) .af-player-caption:not(.af-player-caption-top):not(.af-player-caption-positioned) {
     bottom: 88px;
   }
   .af-player-skip { min-height: 44px; padding-inline: 12px; font-size: var(--af-type-caption); }
@@ -1339,26 +1336,23 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   }
 }
 
+.af-player-options {
+  display: grid;
+  gap: var(--af-space-1);
+  padding: var(--af-space-2);
+  max-height: var(--available-height);
+  overflow: auto;
+}
+.af-player-options .af-button { min-height: 44px; justify-content: start; border: 0; background: transparent; }
+.af-player-options .af-button:hover { background: var(--af-raised); }
+.af-player-options .af-topbar-btn .af-icon { order: -1; }
+
 @media (max-width: 720px) {
   .af-watch-stage {
     margin-inline: calc(-1 * var(--gutter));
     border-radius: 0;
     border-inline: 0;
   }
-  .af-player-topbar {
-    flex-wrap: wrap;
-    gap: var(--af-space-2);
-  }
-  .af-player-topbar-back,
-  .af-topbar-btn {
-    min-block-size: var(--af-touch-control);
-    min-inline-size: var(--af-touch-control);
-  }
-  .af-player-topbar-ep,
-  .af-topbar-kbd,
-  .af-topbar-theatre { display: none; }
-  .af-topbar-btn-label { display: none; }
-  .af-watch-stage:not(:fullscreen):not(.is-window-fullscreen) .af-player-back { display: none; }
 }
 
 @media (hover: none) and (pointer: coarse) {
@@ -1373,18 +1367,46 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   }
   .af-player-page {
     --watch-width: min(100%, calc((100dvh - 54px) * 16 / 9));
-    padding-block: var(--af-space-2) var(--af-space-5);
+    padding-block: 4px var(--af-space-5);
   }
-  .af-player-topbar {
-    margin-bottom: var(--af-space-2);
-    min-height: 2.25rem;
-  }
-  .af-topbar-kbd,
-  .af-topbar-theatre { display: none; }
-  .af-watch-stage:not(:fullscreen):not(.is-window-fullscreen) .af-player-back { display: none; }
 }
 
-/* Portaled Mobile Bottom Sheets for Player Controls & Episodes */
+/* Match MOBILE_PLAYER_QUERY. Keep the title flexible and all actions on one line. */
+@media (max-width: 720px), (max-width: 1024px) and (max-height: 500px) {
+  .af-player-topbar {
+    max-width: none;
+    gap: 6px;
+    margin-bottom: 4px;
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+  .af-player-topbar-left { gap: 6px; }
+  .af-player-topbar-back {
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .af-player-topbar-sep, .af-topbar-kbd, .af-topbar-theatre { display: none; }
+  .af-player-topbar-actions { gap: 4px; }
+  .af-player-topbar-actions :is(.af-icon-button, .af-topbar-btn) {
+    position: relative;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .af-watch-stage:not(:fullscreen):not(.is-window-fullscreen) .af-player-header { display: none; }
+}
+@media (max-width: 720px) {
+  .af-player-page { padding-top: 4px; }
+  .af-player-topbar-ep { display: none; }
+}
+@media (max-width: 420px) {
+  .af-player-topbar-actions .af-topbar-btn { width: 44px; padding: 0; }
+  .af-player-topbar-actions .af-topbar-btn span { display: none; }
+}
+
+/* Portaled mobile bottom sheets for player controls and episodes */
 @media (max-width: 1024px) and (max-height: 500px) {
   .af-player-pause-copy, .af-pause-center-play, .af-desktop-transport,
   .af-desktop-utility, .af-player-inline-volume, .af-player-playback { display: none; }
@@ -1436,7 +1458,109 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   max-height: none;
   overflow: visible;
 }
-.af-video-box[data-mobile-controls] { width: 100%; min-height: 240px; }
+/* The transport, dialogue and controls share the available height. Absolute
+   media stays edge to edge, even when a cue wraps or the safe area changes. */
+.af-video-box[data-mobile-controls] {
+  width: 100%;
+  min-height: 240px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(114px, 1fr) auto auto;
+  --hud-left: max(10px, env(safe-area-inset-left));
+  --hud-right: max(10px, env(safe-area-inset-right));
+  --hud-top: 6px;
+  --hud-bottom: 4px;
+}
+.af-watch-stage:is(:fullscreen, .is-window-fullscreen) .af-video-box[data-mobile-controls] {
+  --hud-top: max(6px, env(safe-area-inset-top));
+  --hud-bottom: max(4px, env(safe-area-inset-bottom));
+}
+/* Let long dialogue grow the inline stage instead of pushing controls over it. */
+.af-watch-stage:not(:fullscreen, .is-window-fullscreen) .af-video-box[data-mobile-controls] {
+  aspect-ratio: auto;
+}
+.af-watch-stage:not(:fullscreen, .is-window-fullscreen) .af-video-box[data-mobile-controls]::before {
+  content: '';
+  grid-area: 1 / 1 / -1 / -1;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  pointer-events: none;
+}
+.af-video-box[data-mobile-controls] .af-player-pause { background: none; }
+.af-video-box[data-mobile-controls] .af-player-lower { display: contents; }
+.af-video-box[data-mobile-controls] .af-player-lower::before { display: none; }
+.af-video-box[data-mobile-controls] .af-mobile-transport {
+  position: relative;
+  grid-area: 1 / 1;
+  inset: auto;
+  transform: none;
+  gap: clamp(16px, 6cqw, 40px);
+  margin-top: 36px;
+}
+.af-video-box[data-mobile-controls] .af-player-controls {
+  position: relative;
+  z-index: 3;
+  grid-area: 3 / 1;
+  justify-self: stretch;
+  margin: 0;
+  padding: 0 var(--hud-right) var(--hud-bottom) var(--hud-left);
+  border: none;
+  border-radius: 0;
+  background: linear-gradient(transparent, rgb(0 0 0 / 65%) 40%, rgb(0 0 0 / 90%));
+  backdrop-filter: none;
+}
+.af-video-box[data-mobile-controls]:not(.controls-active, .is-paused) .af-player-controls {
+  position: absolute;
+  inset: auto 0 0;
+}
+.af-video-box[data-mobile-controls] .af-player-btn { width: 44px; color: var(--af-on-action); }
+.af-video-box[data-mobile-controls] .af-player-btn[aria-pressed="true"] { color: var(--af-selection); }
+.af-video-box[data-mobile-controls] .af-player-time { font-size: 12px; line-height: 1.35; }
+.af-video-box[data-mobile-controls] .af-player-duration { color: var(--af-ink); }
+.af-video-box[data-mobile-controls] .af-player-track { box-shadow: 0 1px 3px #0009; }
+.af-video-box[data-mobile-controls] .af-player-timeline { --track-size: 4px; }
+.af-video-box[data-mobile-controls] .af-player-marker-label { display: none; }
+.af-video-box[data-mobile-controls] .af-party-lock-pill { grid-column: 1 / -1; justify-self: center; max-width: 100%; }
+.af-video-box[data-mobile-controls] .af-party-lock-pill > span { overflow: hidden; text-overflow: ellipsis; }
+.af-video-box[data-mobile-controls] .af-player-caption:not(.af-player-caption-top, .af-player-caption-positioned) {
+  position: relative;
+  inset: auto;
+  grid-area: 2 / 1;
+  width: 94%;
+  overflow-wrap: anywhere;
+  margin-bottom: 12px;
+  line-height: 1.25;
+}
+.af-video-box[data-mobile-controls]:is(.controls-active, .is-paused) .af-player-caption:not(.af-player-caption-top, .af-player-caption-positioned) {
+  margin-bottom: -4px;
+}
+.af-video-box[data-mobile-controls] :is(.af-player-skip, .af-player-undo-skip) {
+  position: absolute;
+  z-index: 4;
+  top: var(--hud-top);
+  right: var(--hud-right);
+  margin: 0;
+  min-height: 44px;
+}
+.af-video-box[data-mobile-controls] .af-player-undo-skip { padding: 0 0 0 12px; gap: 2px; }
+.af-video-box[data-mobile-controls] .af-player-undo-skip .af-text-link { min-height: 44px; padding-inline: 12px; }
+.af-video-box[data-mobile-controls]:has(.af-player-skip, .af-player-undo-skip) .af-mobile-transport {
+  margin-top: calc(var(--hud-top) + 52px);
+}
+.af-video-box[data-mobile-controls]:has(.af-player-skip, .af-player-undo-skip) .af-player-context { display: none; }
+.af-video-box[data-mobile-controls] .af-player-header {
+  padding: var(--hud-top) var(--hud-right) 12px var(--hud-left);
+}
+.af-video-box[data-mobile-controls] .af-next-countdown { position: absolute; z-index: 4; margin: 0; }
+.af-video-box[data-mobile-controls]:has(.af-next-countdown) :is(.af-mobile-transport, .af-player-skip, .af-player-undo-skip, .af-player-controls) { visibility: hidden; }
+@media (orientation: portrait) {
+  .af-watch-stage:is(:fullscreen, .is-window-fullscreen) .af-video-box[data-mobile-controls] .af-mobile-transport {
+    position: absolute;
+    grid-area: auto;
+    inset: 50% auto auto 50%;
+    transform: translate(-50%, -50%);
+    margin: 0;
+  }
+}
 .af-video-box[data-mobile-controls] .af-player-volume { min-height: 44px; touch-action: pan-y; }
 .af-watch-stage:is(:fullscreen, .is-window-fullscreen) .af-player-popup {
   max-height: calc(100dvh - 160px);

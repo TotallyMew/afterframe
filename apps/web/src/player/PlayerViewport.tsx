@@ -22,7 +22,21 @@ export function usePlayerFullscreen(stageRef: RefObject<HTMLDivElement | null>) 
   }, [stageRef]);
 
   useEffect(() => {
-    if (!windowFullscreen) return;
+    const stage = stageRef.current;
+    if (!windowFullscreen || !stage) return;
+    const restoreFocus = document.activeElement;
+    // Keep the existing video mounted. Only its ancestor path and the sheets
+    // portaled inside the stage should remain interactive in fallback fullscreen.
+    const background: HTMLElement[] = [];
+    for (let node: HTMLElement = stage; node.parentElement && node !== document.body; node = node.parentElement) {
+      for (const sibling of node.parentElement.children) {
+        if (sibling !== node && sibling instanceof HTMLElement && !sibling.hasAttribute('inert')) {
+          sibling.setAttribute('inert', '');
+          background.push(sibling);
+        }
+      }
+    }
+    if (!stage.contains(restoreFocus)) stage.querySelector<HTMLElement>('.af-video-box')?.focus({ preventScroll: true });
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const escape = (event: KeyboardEvent) => {
@@ -31,7 +45,12 @@ export function usePlayerFullscreen(stageRef: RefObject<HTMLDivElement | null>) 
       }
     };
     document.addEventListener('keydown', escape);
-    return () => { document.body.style.overflow = previous; document.removeEventListener('keydown', escape); };
+    return () => {
+      document.body.style.overflow = previous;
+      document.removeEventListener('keydown', escape);
+      for (const sibling of background) sibling.removeAttribute('inert');
+      if (restoreFocus instanceof HTMLElement && restoreFocus.isConnected) restoreFocus.focus({ preventScroll: true });
+    };
   }, [windowFullscreen, stageRef]);
 
   const toggleFullscreen = useCallback(() => {

@@ -200,19 +200,15 @@ function PlayerPauseOverlay({
 }
 
 function MobileTransportControls({
-  adjacent,
   position,
   ended,
   partyLocked,
-  onNavigateEpisode,
   onJumpPlayback,
   onTogglePlay,
 }: Readonly<{
-  adjacent: { previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string }; ready: boolean };
   position: PlaybackPosition;
   ended: boolean;
   partyLocked?: boolean;
-  onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
   onJumpPlayback: (delta: number) => void;
   onTogglePlay: () => void;
 }>) {
@@ -220,13 +216,11 @@ function MobileTransportControls({
   const noDuration = position.duration <= 0;
   const playMeta = mobilePlayMeta(ended, position.paused);
   return <section className="af-mobile-transport" aria-label="Touch playback controls">
-    {adjacent.previous && <button type="button" className="af-mobile-touch-btn" aria-label="Previous episode" onClick={() => onNavigateEpisode(adjacent.previous!)}><PlayerGlyph name="prev" /></button>}
     <button type="button" className="af-mobile-touch-btn" aria-label="Back 10 seconds" disabled={noDuration} onClick={() => onJumpPlayback(-10)}><PlayerGlyph name="back10" /></button>
     <button type="button" className="af-mobile-touch-btn af-mobile-touch-play" aria-label={playMeta.label} onClick={onTogglePlay}>
       {playMeta.icon}
     </button>
     <button type="button" className="af-mobile-touch-btn" aria-label="Forward 10 seconds" disabled={noDuration} onClick={() => onJumpPlayback(10)}><PlayerGlyph name="fwd10" /></button>
-    {adjacent.next && <button type="button" className="af-mobile-touch-btn" aria-label="Next episode" onClick={() => onNavigateEpisode(adjacent.next!)}><PlayerGlyph name="next" /></button>}
   </section>;
 }
 
@@ -386,7 +380,6 @@ export function StagePlayerOverlay({
   undoSkip,
   onPlay,
   onTogglePlay,
-  onNavigateEpisode,
   onJumpPlayback,
   onPlayNextNow,
   onCancelCountdown,
@@ -415,7 +408,6 @@ export function StagePlayerOverlay({
   undoSkip: { from: number; kind: SkipSegment['kind'] } | null;
   onPlay: () => void;
   onTogglePlay: () => void;
-  onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
   onJumpPlayback: (delta: number) => void;
   onPlayNextNow: () => void;
   onCancelCountdown: () => void;
@@ -452,11 +444,9 @@ export function StagePlayerOverlay({
     />
 
     <MobileTransportControls
-      adjacent={adjacent}
       position={position}
       ended={ended}
       partyLocked={partyLocked}
-      onNavigateEpisode={onNavigateEpisode}
       onJumpPlayback={onJumpPlayback}
       onTogglePlay={onTogglePlay}
     />
@@ -471,7 +461,7 @@ export function StagePlayerOverlay({
       </div>
     </div>
 
-    {mediaEmbed && captions}
+    {captions}
 
     <div className="af-player-lower">
       {!partyLocked && countdown !== null && adjacent.next && <NextEpisodeCountdownCard

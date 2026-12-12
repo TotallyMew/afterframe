@@ -3,6 +3,44 @@ import type { SubtitleCue } from '@afterframe/shared/subtitles';
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { CaptionStyle } from './SubtitleMenu';
 
+// Keep WebVTT timing in the browser, but lay out phone captions in the same
+// space as provider captions so neither sits behind the custom controls.
+export function MobileTrackCaptions({ videoRef, style }: Readonly<{
+  videoRef: RefObject<HTMLVideoElement | null>;
+  style: CaptionStyle;
+}>) {
+  const [text, setText] = useState('');
+  useEffect(() => {
+    const video = videoRef.current;
+    const track = video?.textTracks[0];
+    if (!video || !track) return;
+    const sync = () => {
+      if (track.mode === 'disabled') return;
+      const native = document.pictureInPictureElement === video;
+      const mode = native ? 'showing' : 'hidden';
+      if (track.mode !== mode) track.mode = mode;
+      // Some engines report both adjacent cues when seeking to the boundary.
+      const cues = Array.from(track.activeCues ?? []).filter(cue => cue.endTime > video.currentTime) as VTTCue[];
+      setText(native ? '' : cues.map(cue => cue.getCueAsHTML?.().textContent ?? cue.text).join('\n'));
+    };
+    sync();
+    track.addEventListener('cuechange', sync);
+    video.textTracks.addEventListener('change', sync);
+    video.addEventListener('enterpictureinpicture', sync);
+    video.addEventListener('leavepictureinpicture', sync);
+    return () => {
+      track.removeEventListener('cuechange', sync);
+      video.textTracks.removeEventListener('change', sync);
+      video.removeEventListener('enterpictureinpicture', sync);
+      video.removeEventListener('leavepictureinpicture', sync);
+      if (track.mode === 'hidden') track.mode = 'showing';
+    };
+  }, [videoRef]);
+  return text ? <div className="af-player-caption" data-size={style.size} data-bg={style.bg} aria-hidden="true">
+    <div className="af-player-caption-cue"><span>{text}</span></div>
+  </div> : null;
+}
+
 export function subtitleClockTime(position: PlaybackPosition, elapsedMs: number, playbackRate: number): number {
   // Stop predicting when progress stops arriving (buffering or a suspended iframe).
   const elapsed = position.paused || position.seeking ? 0 : Math.max(0, Math.min(500, elapsedMs)) / 1000;

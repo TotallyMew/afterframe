@@ -826,7 +826,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
         </PlayerSettingsMenu>
 
         <PlayerViewActions
-          hasEpisodesDrawer={hasEpisodesDrawer}
+          hasEpisodesDrawer={hasEpisodesDrawer && (!useMobileSheets || isFullscreen)}
           episodesOpen={episodesOpen}
           pipSupported={pipSupported}
           isFullscreen={isFullscreen}

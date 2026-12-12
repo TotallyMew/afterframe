@@ -1,5 +1,6 @@
 import { ModalToastHost } from './Toast';
 import { Dialog } from '@base-ui/react/dialog';
+import { Popover } from '@base-ui/react/popover';
 import { isAnimeTitle } from '@afterframe/shared/discover';
 import { regularSeriesCounts } from '@afterframe/shared/library';
 import { archiveCatalog, type ArchiveEpisode, type ArchiveTitle } from '@afterframe/shared/catalog';
@@ -20,7 +21,7 @@ import { MOBILE_PLAYER_QUERY, PlayerPortal, PlayerPortalContext, usePlayerFullsc
 import { archiveMap, archiveToTitle } from './player/route';
 import { cineSrcOrigin, type ActiveMedia, type AnimeProvider, type PlayerRoute } from './player/types';
 import { VideoStage } from './player/VideoStage';
-import { WatchPartyPanel, WatchPartyTrigger, useWatchParty } from './player/WatchParty';
+import { WatchPartyPanel, WatchPartyTrigger, useWatchParty, type WatchPartyController } from './player/WatchParty';
 import { AfSelect, useMediaQuery } from './UiControls';
 import { SeasonTabs } from './SeasonTabs';
 import { useFillerGuide, withFillerEpisodes } from './filler';
@@ -205,7 +206,8 @@ function PlayerTopbar({
   episodesOpen,
   adjacent,
   theatreMode,
-  watchPartySlot,
+  watchParty,
+  mobile,
   partyControlsLocked,
   onToggleEpisodes,
   onNavigateEpisode,
@@ -218,15 +220,36 @@ function PlayerTopbar({
   episodesOpen: boolean;
   adjacent: { previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string }; ready: boolean };
   theatreMode: boolean;
-  watchPartySlot?: ReactNode;
+  watchParty: WatchPartyController;
+  mobile: boolean;
   partyControlsLocked?: boolean;
   onToggleEpisodes: () => void;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
   onToggleTheatre: () => void;
 }>) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const selectEpisode = (episode: NonNullable<AdjacentResult['next']>) => {
+    setMoreOpen(false);
+    onNavigateEpisode(episode);
+  };
+  const episodeActions = <>
+    {adjacent.previous && (
+      <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Previous episode" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => selectEpisode(adjacent.previous!)}>
+        <PlayerGlyph name="prev" />
+        <span>{mobile ? 'Previous episode' : 'Prev'}</span>
+      </button>
+    )}
+    {adjacent.next && (
+      <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Next episode" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => selectEpisode(adjacent.next!)}>
+        <span>{mobile ? 'Next episode' : 'Next'}</span>
+        <PlayerGlyph name="next" />
+      </button>
+    )}
+  </>;
   return <div className="af-player-topbar">
     <div className="af-player-topbar-left">
-      <a className="af-player-topbar-back" href={detailsHref}>
+      <a className="af-player-topbar-back" href={detailsHref} title={hydratedItem.title}>
         <Icon name="left" />
         <span>{hydratedItem.title}</span>
       </a>
@@ -238,25 +261,34 @@ function PlayerTopbar({
     </div>
     <div className="af-player-topbar-actions">
       {hasSeriesEpisodes && (
-        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-pressed={episodesOpen} onClick={onToggleEpisodes}>
+        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label={mobile ? 'Episodes' : undefined} aria-pressed={episodesOpen} onClick={onToggleEpisodes}>
           <PlayerGlyph name="episodes" />
           <span>Episodes</span>
           <kbd className="af-kbd af-topbar-kbd">E</kbd>
         </button>
       )}
-      {adjacent.previous && (
-        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Previous episode" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => onNavigateEpisode(adjacent.previous!)}>
-          <PlayerGlyph name="prev" />
-          <span className="af-topbar-btn-label">Prev</span>
-        </button>
-      )}
-      {adjacent.next && (
-        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Next episode" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => onNavigateEpisode(adjacent.next!)}>
-          <span className="af-topbar-btn-label">Next</span>
-          <PlayerGlyph name="next" />
-        </button>
-      )}
-      {watchPartySlot}
+      {mobile ? <Popover.Root open={moreOpen} onOpenChange={setMoreOpen}>
+        <Popover.Trigger ref={moreRef} className="af-icon-button" aria-label="More player options">
+          <Icon name="more" />
+          {watchParty.unreadCount > 0 && !watchParty.panelOpen && <span className="af-unread-dot" />}
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Positioner align="end" sideOffset={6} collisionPadding={8} className="af-popover-positioner">
+            <Popover.Popup className="af-popover-popup af-player-options" aria-label="Player options">
+              {episodeActions}
+              <button type="button" className="af-button af-secondary" onClick={() => {
+                setMoreOpen(false);
+                if (watchParty.room) watchParty.setPanelOpen(!watchParty.panelOpen);
+                else watchParty.setSetupOpen(true);
+              }}>
+                <Icon name="user" size="sm" />
+                {watchParty.room ? (watchParty.panelOpen ? 'Hide Watch Party' : 'Show Watch Party') : 'Watch Party'}
+              </button>
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      </Popover.Root> : episodeActions}
+      <WatchPartyTrigger party={watchParty} externalTrigger={mobile ? moreRef : undefined} />
       <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn af-topbar-theatre" aria-pressed={theatreMode} onClick={onToggleTheatre}>
         <PlayerGlyph name="theatre" />
         <span>{theatreMode ? 'Default' : 'Theatre'}</span>
@@ -1242,7 +1274,8 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       episodesOpen={episodesOpen}
       adjacent={adjacent}
       theatreMode={theatreMode}
-      watchPartySlot={<WatchPartyTrigger party={watchParty} />}
+      watchParty={watchParty}
+      mobile={isMobileViewport}
       partyControlsLocked={partyControlsLocked}
       onToggleEpisodes={toggleEpisodesDrawer}
       onNavigateEpisode={navigateEpisode}
