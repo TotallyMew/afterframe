@@ -76,7 +76,7 @@ const languages = ['English', 'French', 'German', 'Italian', 'Japanese', 'Korean
 function Toggle({ name, label, description, controls, disabled = false }: Readonly<{ name: BooleanPreference; label: string; description?: string; controls: LibraryControls; disabled?: boolean }>) {
   const value = controls.library.preferences[name] ?? preferenceDefaults[name];
   const key = `preference/${name}`;
-  return <SwitchField label={label} description={description} checked={value} disabled={disabled || !controls.ready || controls.isPending(key)}
+  return <SwitchField label={label} description={description} checked={value} disabled={disabled || !controls.ready} busy={controls.isPending(key)}
     onChange={checked => void controls.setPreference(name, checked, label)}>
     <MutationStatus itemKey={key} controls={controls} />
   </SwitchField>;
@@ -109,7 +109,7 @@ function PlaybackSettings({ controls }: Readonly<{ controls: LibraryControls }>)
     <Toggle controls={controls} name="intro" label="Automatically skip intros" />
     <Toggle controls={controls} name="recap" label="Automatically skip recaps" />
     <Toggle controls={controls} name="credits" label="Automatically skip credits" description="When matched timings are available and there is no next episode." />
-    <Toggle controls={controls} name="autoplay" label="Automatically play next episode" />
+    <Toggle controls={controls} name="autoplay" label="Automatically play next episode" description="Starts a countdown when matched end credits begin. If their timing is unavailable, waits until the episode ends." />
     <Toggle controls={controls} name="skipFiller" label="Automatically skip filler episodes" description="Skip confirmed anime filler when advancing to the next episode. Unclassified episodes stay in the queue." />
     <Toggle controls={controls} name="resume" label="Resume where I left off" />
     <Toggle controls={controls} name="autoAddWatching" label="Auto-add to Library as Watching" description="Automatically add series and movies to your Library as Watching after an episode or meaningful playback progress." />
@@ -224,8 +224,8 @@ function GeneralSettings({
         <Toggle controls={controls} name="singleKeyShortcuts" label="Single-key keyboard shortcuts" description="Allow single-letter shortcuts (/, ?, S, F, M). Modifier shortcuts like Ctrl/Cmd+K and Escape always work." />
         <div className="af-settings-row">
           <div className="af-settings-field">
-            <span>TV &amp; Couch Mode<small>10-foot living-room navigation, gamepad support, Phone Remote pairing, and idle screensaver.</small></span>
-            <a className="af-button af-secondary af-control-compact" href={webHref('couch')}>Open Couch Mode</a>
+            <span>TV &amp; Remote<small>Screen sizing and directional navigation adapt automatically. Connect a phone remote or set an idle screensaver.</small></span>
+            <a className="af-button af-secondary af-control-compact" href={webHref('tv-remote')}>Remote &amp; screensaver</a>
           </div>
         </div>
       </>}

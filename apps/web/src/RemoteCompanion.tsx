@@ -125,7 +125,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
             writeStoredRemoteToken(connectedCode, '');
             setRemoteToken('');
             setPairInfo(null);
-            setError('TV session ended (server restarted or expired). Pair again from Couch Mode.');
+            setError('TV session ended (server restarted or expired). Pair again from TV & Remote.');
           }
         });
       };
@@ -345,7 +345,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
           <div className="af-remote-connect-copy">
             <h2>Enter TV pairing code</h2>
             <p className="af-meta">
-              Open <a className="af-text-link" href={webHref('couch')}>TV &amp; Couch Mode</a> on your TV screen and generate a 6-character pairing code.
+              Open <a className="af-text-link" href={webHref('tv-remote')}>TV &amp; Remote</a> on your TV screen and generate a 6-character pairing code.
             </p>
           </div>
           <label className="af-pick-field">

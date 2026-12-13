@@ -50,6 +50,12 @@ Standard content, notices, and navigation align to `af-wrap` and the shared flui
 gutter/page-width calculation. Theatre mode is full width, with constrained inner
 text and controls. Reader imagery and mobile video may be full bleed.
 
+Root typography scales fluidly above 1440px so rem-based controls, spacing, and
+content widths grow with the viewport. Wide screens without hover or a mouse get
+larger type and controls automatically. Header navigation collapses according to
+its available container width at the rendered type size. Directional navigation
+works without a mode switch; TV & Remote contains pairing and screensaver tools.
+
 Browse filtering changes at `COMPACT_BROWSE_QUERY` (45rem), across Movies, TV,
 Anime, Manga, and schedules. Mobile filters live in a sheet; desktop advanced
 filters live in a popover. Keep validation and focus inside the active surface.

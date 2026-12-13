@@ -24,7 +24,7 @@ import {
   handleCoreShortcutKey, handleSingleKeyShortcut, isShortcutBlocked,
   type KeyboardShortcutContext,
 } from './stageShortcuts';
-import { readCaptionStyle, readCaptionTiming, writeCaptionStyle, writeCaptionTiming, type CaptionStyle } from './SubtitleMenu';
+import { readCaptionStyle, readCaptionTiming, readSubtitleChoice, writeSubtitleChoice, writeCaptionStyle, writeCaptionTiming, type CaptionStyle } from './SubtitleMenu';
 import { MobileTrackCaptions, SubtitleOverlay } from './SubtitleOverlay';
 import {
   aniflowOrigin, animePlayers, bingeOrigin, cineSrcOrigin,
@@ -941,6 +941,7 @@ export function VideoStage({
       const source = providerRef.current === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
       const timing = readCaptionTiming(JSON.stringify([media.progressKey, providerRef.current, source, track.url]));
       setCaptionStyle(prev => ({ ...prev, ...timing }));
+      if (remember) writeSubtitleChoice(JSON.stringify([media.progressKey, providerRef.current, source]), track.url);
       if (remember && (controlsRef.current.library.preferences.subtitles ?? preferenceDefaults.subtitles)) {
         void controlsRef.current.setPreference('subtitleLanguage', track.language, 'Preferred subtitles');
       }
@@ -955,11 +956,14 @@ export function VideoStage({
 
   const autoSelectSubtitlesFromTracks = useCallback(async (tracks: SubtitleTrack[], lang: string) => {
     const candidates = orderAutoSubtitleCandidates(tracks, lang, preferDubCaptions);
-    const loaded = await trySubtitleCandidates(candidates, 0, chooseSubtitleTrack);
+    const source = providerRef.current === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
+    const remembered = readSubtitleChoice(JSON.stringify([media.progressKey, providerRef.current, source]));
+    const ordered = [...candidates.filter(track => track.url === remembered), ...candidates.filter(track => track.url !== remembered)];
+    const loaded = await trySubtitleCandidates(ordered, 0, (track) => chooseSubtitleTrack(track, false));
     if (!loaded && tracks.length && !candidates.length) {
       setSubStatus(`${lang} subtitles are unavailable for this video.`);
     }
-  }, [chooseSubtitleTrack, preferDubCaptions]);
+  }, [chooseSubtitleTrack, preferDubCaptions, media.progressKey, emnexStream?.provider]);
 
   const loadEmbedSubtitles = useCallback(async (autoSelectLang?: string) => {
     if (subTracksRef.current !== null) {
@@ -1802,7 +1806,7 @@ export function VideoStage({
           ?? (inPartyMode ? 0 : (pref('resume') ? initialProgressRef.current?.time ?? 0 : 0))
         }
         skipIntro={pref('intro')}
-        skipOutro={pref('credits')}
+        skipOutro={false}
         title={titleText}
         onStatus={status => {
           if (status.canRetry) {
@@ -1909,6 +1913,7 @@ export function VideoStage({
         onPlay={handleOverlayPlay}
         onTogglePlay={() => sendCommand(ended || position.paused ? 'play' : 'pause')}
         onJumpPlayback={jumpPlayback}
+        onNavigateEpisode={onNavigateEpisode}
         onPlayNextNow={() => { checkForCompletion(positionRef.current, endedRef.current); onNavigateEpisode(adjacent.next!); }}
         onCancelCountdown={() => { setCountdownCancelled(true); setCountdown(null); }}
         onSkipSegment={skipSegment}

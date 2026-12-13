@@ -355,7 +355,7 @@ const moreDestinations = [
   { href: 'downloads', title: 'Downloads', subtitle: 'Read saved manga chapters offline', icon: 'download' as IconName },
   { href: 'new', title: 'New & Upcoming', subtitle: 'Recent and upcoming premieres', icon: 'clock' as IconName },
   { href: 'insights', title: 'Library insights', subtitle: 'Charts and Year in Review', icon: 'list' as IconName },
-  { href: 'couch', title: 'TV & Couch Mode', subtitle: 'Living-room controls and screensaver', icon: 'film' as IconName },
+  { href: 'tv-remote', title: 'TV & Remote', subtitle: 'Phone remote and screensaver', icon: 'film' as IconName },
   { href: 'remote', title: 'Phone Remote', subtitle: 'Pair your phone as a TV remote', icon: 'play' as IconName },
 ] as const;
 
@@ -511,7 +511,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
     { kind: 'command', key: 'cmd-insights', title: 'Library insights', subtitle: 'Rating charts, activity, and Year in Review', icon: 'list', run: () => { navigate('insights'); close(); } },
     { kind: 'command', key: 'cmd-downloads', title: 'Downloads', subtitle: 'Read saved manga chapters offline', icon: 'download', run: () => { navigate('downloads'); close(); } },
     { kind: 'command', key: 'cmd-releases', title: 'New & Upcoming', subtitle: 'Recent and upcoming movie, TV, and anime premieres', icon: 'clock', run: () => { navigate('new'); close(); } },
-    { kind: 'command', key: 'cmd-couch', title: 'TV & Couch Mode', subtitle: '10-foot living-room navigation, gamepad, and screensaver', icon: 'film', run: () => { navigate('couch'); close(); } },
+    { kind: 'command', key: 'cmd-tv-remote', title: 'TV & Remote', subtitle: 'Phone remote pairing and screensaver', icon: 'film', run: () => { navigate('tv-remote'); close(); } },
     { kind: 'command', key: 'cmd-remote', title: 'Phone Remote', subtitle: 'Pair your phone to control Afterframe on a TV', icon: 'play', run: () => { navigate('remote'); close(); } },
     { kind: 'command', key: 'cmd-whats-new', title: 'What’s new', subtitle: 'Recent features and release notes', icon: 'grid', run: () => { navigate('whats-new'); close(); } },
     { kind: 'command', key: 'cmd-comics', title: 'Manga', subtitle: 'Browse and read manga, manhwa, and manhua', icon: 'book', run: () => { navigate('comics'); close(); } },
@@ -656,6 +656,15 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
 
   function onKey(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    const filters = input.current?.closest('form')?.querySelector<HTMLElement>('.af-search-filters button[aria-pressed="true"]');
+    if ((event.key === 'ArrowUp' && selected <= 0) || ['Escape', 'BrowserBack', 'GoBack'].includes(event.key)) {
+      event.preventDefault(); event.stopPropagation(); filters?.focus(); return;
+    }
+    if (event.key === 'ArrowDown' && (!results.length || selected === results.length - 1)) {
+      event.preventDefault();
+      (input.current?.closest('form')?.querySelector<HTMLElement>('.af-all-results button') ?? filters)?.focus();
+      return;
+    }
     if (event.key === 'Enter') {
       event.preventDefault();
       const entry = results[selected];

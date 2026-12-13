@@ -10,12 +10,26 @@ export function MobileTrackCaptions({ videoRef, style }: Readonly<{
   style: CaptionStyle;
 }>) {
   const [text, setText] = useState('');
+  const originalTimes = useRef(new WeakMap<TextTrackCue, { start: number; end: number }>());
   useEffect(() => {
     const video = videoRef.current;
     const track = video?.textTracks[0];
     if (!video || !track) return;
+    const originals = originalTimes.current;
+    const retime = () => {
+      for (const cue of Array.from(track.cues ?? [])) {
+        let original = originals.get(cue);
+        if (!original) { original = { start: cue.startTime, end: cue.endTime }; originals.set(cue, original); }
+        const rate = style.timingRate ?? 1;
+        const start = Math.max(0, (original.start + style.offset) / rate);
+        const end = Math.max(start + 0.001, (original.end + style.offset) / rate);
+        if (cue.startTime !== start) cue.startTime = start;
+        if (cue.endTime !== end) cue.endTime = end;
+      }
+    };
     const sync = () => {
       if (track.mode === 'disabled') return;
+      retime();
       const native = document.pictureInPictureElement === video;
       const mode = native ? 'showing' : 'hidden';
       if (track.mode !== mode) track.mode = mode;
@@ -28,14 +42,22 @@ export function MobileTrackCaptions({ videoRef, style }: Readonly<{
     video.textTracks.addEventListener('change', sync);
     video.addEventListener('enterpictureinpicture', sync);
     video.addEventListener('leavepictureinpicture', sync);
+    video.addEventListener('timeupdate', sync);
+    video.addEventListener('seeked', sync);
     return () => {
       track.removeEventListener('cuechange', sync);
       video.textTracks.removeEventListener('change', sync);
       video.removeEventListener('enterpictureinpicture', sync);
       video.removeEventListener('leavepictureinpicture', sync);
+      video.removeEventListener('timeupdate', sync);
+      video.removeEventListener('seeked', sync);
+      for (const cue of Array.from(track.cues ?? [])) {
+        const original = originals.get(cue);
+        if (original) { cue.startTime = original.start; cue.endTime = original.end; }
+      }
       if (track.mode === 'hidden') track.mode = 'showing';
     };
-  }, [videoRef]);
+  }, [videoRef, style.offset, style.timingRate]);
   return text ? <div className="af-player-caption" data-size={style.size} data-bg={style.bg} aria-hidden="true">
     <div className="af-player-caption-cue"><span>{text}</span></div>
   </div> : null;

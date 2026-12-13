@@ -42,7 +42,7 @@ img, svg, video { display: block; max-width: 100%; }
   --page: var(--af-page-width);
   background: var(--af-canvas);
   color: var(--af-ink);
-  font: normal normal normal 100%/1.5 var(--af-sans);
+  font: normal normal normal clamp(100%, calc(50% + .555556vw), 200%)/1.5 var(--af-sans);
   scroll-padding-top: calc(var(--header) + var(--af-space-3));
 }
 
@@ -58,16 +58,16 @@ h2 { font-size: var(--af-type-section); line-height: 1.12; font-weight: 700; }
 .af-wrap { width: min(calc(100% - 2 * var(--gutter)), calc(var(--page) - 2 * var(--gutter))); margin-inline: auto; }
 .af-skip { position: fixed; left: 16px; top: 9px; z-index: 15; padding: 10px 14px; background: var(--af-panel); transform: translateY(-150%); }
 .af-skip:focus { transform: translateY(0); }
-.af-header { display: flex; align-items: center; gap: clamp(10px, 1.4vw, 22px); position: sticky; top: 0; z-index: var(--af-z-header); min-height: var(--header); padding-inline: max(var(--gutter), calc((100% - var(--page)) / 2 + var(--gutter))); background: color-mix(in srgb, var(--af-canvas) 94%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--af-divider); }
-.af-brand { display: inline-flex; align-items: center; gap: 8px; flex: none; font: 700 clamp(22px, 2.1vw, 28px)/1 var(--af-display); letter-spacing: -.04em; }
-.af-brand img { width: 25px; height: 25px; }
+.af-header { container-type: inline-size; display: flex; align-items: center; gap: clamp(.625rem, 1.4vw, 1.375rem); position: sticky; top: 0; z-index: var(--af-z-header); min-height: var(--header); padding-inline: max(var(--gutter), calc((100% - var(--page)) / 2 + var(--gutter))); background: color-mix(in srgb, var(--af-canvas) 94%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--af-divider); }
+.af-brand { display: inline-flex; align-items: center; gap: .5rem; flex: none; font: 700 clamp(1.375rem, 2.1vw, 1.75rem)/1 var(--af-display); letter-spacing: -.04em; }
+.af-brand img { width: 1.5625rem; height: 1.5625rem; }
 .af-nav, .af-tools { display: flex; align-items: center; }
 .af-nav { position: relative; flex: none; gap: 2px; min-width: 0; }
 .af-nav a, .af-account, .af-tools .af-icon-button { font-size: var(--af-type-supplemental); font-weight: 650; white-space: nowrap; }
 .af-nav a { position: relative; z-index: 1; display: grid; place-items: center; min-height: 2.25rem; padding-inline: clamp(6px, .55vw, 10px); color: var(--af-secondary-ink); border: 1px solid transparent; border-radius: var(--af-radius); transition: color var(--af-duration-fast) var(--af-ease-out); }
 .af-nav a[aria-current], .af-nav a:hover { color: var(--af-ink); }
 .af-nav a[aria-current] { border-color: var(--af-control-edge); background: var(--af-panel); }
-.af-tools { margin-left: auto; gap: clamp(6px, .8vw, 10px); }
+.af-tools { flex-shrink: 0; margin-left: auto; gap: clamp(.375rem, .8vw, .625rem); }
 .af-tools .af-menu-trigger { display: none; }
 .af-tools .af-icon-button, .af-account { color: var(--af-secondary-ink); }
 .af-tools .af-search-trigger { padding-inline: 11px; border: 1px solid var(--af-divider); background: var(--af-panel); }
@@ -1373,7 +1373,7 @@ h3:focus:not(:focus-visible) {
   background: var(--af-panel);
   color: var(--af-ink);
 }
-.af-tools .af-icon { width: 18px; height: 18px; }
+.af-tools .af-icon { width: 1.125rem; height: 1.125rem; }
 .af-tools .af-search-trigger:hover {
   border-color: var(--af-control-edge);
   color: var(--af-ink);
@@ -3990,7 +3990,7 @@ a.af-heatmap-cell:active { transform: scale(.96); }
 }
 .af-offline-bar-copy { display: grid; gap: 2px; }
 
-/* Phase 5: Watch Party, 10-Foot TV / Couch Mode, Phone Remote & Cinema Ambient Screensaver */
+/* Watch Party, Phone Remote & Cinema Ambient Screensaver */
 .af-party-modal { width: min(32rem, calc(100vw - var(--af-space-5))); }
 .af-party-setup { display: grid; gap: var(--af-space-3); }
 .af-party-divider { border: 0; border-top: 1px solid var(--af-hairline); margin: var(--af-space-2) 0; }
@@ -4212,15 +4212,32 @@ a.af-heatmap-cell:active { transform: scale(.96); }
 .af-pair-copy a { overflow-wrap: anywhere; }
 .af-pair-code { font-family: var(--af-mono); font-size: 1.75rem; letter-spacing: .16em; color: var(--af-ink); }
 
-.af-tv-focused,
-:root[data-couch="true"] :focus-visible {
+.af-tv-focused {
   outline: 3px solid var(--af-selection) !important;
   outline-offset: 4px !important;
   box-shadow: 0 0 0 7px color-mix(in srgb, var(--af-selection) 24%, transparent);
   position: relative;
   z-index: 3;
 }
-:root[data-couch="true"] { font-size: 112%; }
+
+/* Viewing distance and input capabilities are independent of device resolution.
+   Rem-based dimensions scale the existing interface without an opt-in mode. */
+@media (min-width: 960px) and (min-height: 540px) and (hover: none) and (pointer: coarse),
+       (min-width: 960px) and (min-height: 540px) and (hover: none) and (pointer: none) {
+  :root {
+    font-size: clamp(125%, 1.25vw, 250%);
+    --af-type-caption: .875rem;
+    --af-type-supplemental: .9375rem;
+    --af-type-secondary: 1rem;
+  }
+  .af-tools .af-icon-button, .af-nav a { min-height: var(--af-touch-control); }
+}
+
+/* Container units follow the rendered type scale; viewport media-query rems do not. */
+@container (max-width: 70rem) {
+  .af-nav { display: none; }
+  .af-tools .af-menu-trigger { display: inline-flex; }
+}
 
 .af-tv-hud {
   position: fixed;

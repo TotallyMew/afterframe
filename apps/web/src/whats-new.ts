@@ -35,10 +35,10 @@ export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
       {
         id: 'couch-remote-screensaver',
         tag: 'New',
-        title: 'TV & Couch Mode, Phone Remote & Ambient Screensaver',
-        summary: 'Enable living-room D-pad and gamepad navigation, pair your phone with a 6-character pairing code for mobile search and remote control, and showcase your library on an idle screensaver.',
-        href: 'couch',
-        actionLabel: 'Open TV & Couch Mode',
+        title: 'TV & Remote, Phone Remote & Ambient Screensaver',
+        summary: 'Screen sizing and directional navigation adapt automatically. Pair your phone with a 6-character pairing code for mobile search and remote control, and showcase your library on an idle screensaver.',
+        href: 'tv-remote',
+        actionLabel: 'Open TV & Remote',
       },
       {
         id: 'up-next-manga-notifs',

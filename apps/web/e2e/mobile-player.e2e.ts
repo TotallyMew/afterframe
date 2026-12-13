@@ -62,9 +62,13 @@ async function box(locator: Locator) {
 
 test('phone player keeps navigation, undo, subtitles and seek targets separate', async ({ page }) => {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const transport = page.getByRole('region', { name: 'Touch playback controls' });
+  await expect(transport.getByRole('button', { name: 'Previous episode', exact: true })).toBeVisible();
+  await expect(transport.getByRole('button', { name: 'Next episode', exact: true })).toBeVisible();
   await button('More player options').tap();
-  await expect(button('Previous episode')).toBeVisible();
-  await expect(button('Next episode')).toBeVisible();
+  const options = page.getByRole('dialog', { name: 'Player options' });
+  await expect(options.getByRole('button', { name: 'Previous episode', exact: true })).toBeVisible();
+  await expect(options.getByRole('button', { name: 'Next episode', exact: true })).toBeVisible();
   await button('Watch Party').tap();
   await button('Close Watch Party').tap();
   await button('Subtitles').tap();

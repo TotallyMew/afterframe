@@ -120,6 +120,9 @@ export function fetchPinnedHttps(url, init = {}, record, requestImpl = httpsRequ
       const body = noBody ? null : /** @type {any} */ (Readable.toWeb(res));
       resolve(new Response(body, { status, headers: responseHeaders }));
     });
+    // An already-expired signal destroys the request before end(). Its async
+    // error must have a listener too, otherwise a slow DNS lookup can crash the API.
+    req.once('error', reject);
     const onAbort = () => {
       const reason = init.signal?.reason || new DOMException('Aborted', 'AbortError');
       req.destroy(reason instanceof Error ? reason : new Error('Aborted'));
@@ -132,7 +135,6 @@ export function fetchPinnedHttps(url, init = {}, record, requestImpl = httpsRequ
       init.signal.addEventListener('abort', onAbort, { once: true });
       req.once('close', () => init.signal?.removeEventListener('abort', onAbort));
     }
-    req.once('error', reject);
     if (init.body && typeof init.body === 'string') req.end(init.body);
     else if (init.body instanceof Uint8Array || Buffer.isBuffer(init.body)) req.end(init.body);
     else req.end();

@@ -1,12 +1,35 @@
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { findActiveCaptionText, SubtitleOverlay, subtitleClockTime } from '../player/SubtitleOverlay';
-import { defaultCaptionStyle, readCaptionStyle, readCaptionTiming, writeCaptionStyle, writeCaptionTiming } from '../player/SubtitleMenu';
+import { findActiveCaptionText, MobileTrackCaptions, SubtitleOverlay, subtitleClockTime } from '../player/SubtitleOverlay';
+import { defaultCaptionStyle, readCaptionStyle, readCaptionTiming, readSubtitleChoice, writeSubtitleChoice, writeCaptionStyle, writeCaptionTiming } from '../player/SubtitleMenu';
 import { loadSubtitle } from '@afterframe/shared/subtitles';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); localStorage.clear(); });
 
 describe('Subtitle synchronization', () => {
+  it('remembers explicit subtitle versions only for the same episode and source', () => {
+    const scope = JSON.stringify(['from/s1e4', 'cinesrc', 'server-a']);
+    writeSubtitleChoice(scope, 'matching-release');
+    expect(readSubtitleChoice(scope)).toBe('matching-release');
+    expect(readSubtitleChoice(JSON.stringify(['from/s1e5', 'cinesrc', 'server-a']))).toBeNull();
+    expect(readSubtitleChoice(JSON.stringify(['from/s1e4', 'cinesrc', 'server-b']))).toBeNull();
+  });
+
+  it('applies timing corrections to native phone captions without compounding them and restores original times', () => {
+    const cue = { startTime: 100, endTime: 104, text: 'Dialogue' };
+    const track = Object.assign(new EventTarget(), { mode: 'hidden', cues: [cue], activeCues: [cue] });
+    const tracks = Object.assign(new EventTarget(), { 0: track });
+    const video = Object.assign(new EventTarget(), { textTracks: tracks, currentTime: 101 });
+    const videoRef = { current: video as unknown as HTMLVideoElement };
+    const { rerender, unmount } = render(<MobileTrackCaptions videoRef={videoRef} style={{ ...defaultCaptionStyle, offset: 8 }} />);
+    expect(cue.startTime).toBe(108);
+    act(() => video.dispatchEvent(new Event('timeupdate')));
+    expect(cue.startTime).toBe(108);
+    rerender(<MobileTrackCaptions videoRef={videoRef} style={{ ...defaultCaptionStyle, offset: -2, timingRate: 1.01 }} />);
+    expect(cue.startTime).toBeCloseTo(98 / 1.01);
+    expect(cue.endTime).toBeCloseTo(102 / 1.01);
+    unmount(); expect(cue.startTime).toBe(100); expect(cue.endTime).toBe(104);
+  });
   it('advances captions between provider messages, then stops predicting during a stall', () => {
     vi.useFakeTimers();
     const position = { currentTime: 60, duration: 7200, paused: false };

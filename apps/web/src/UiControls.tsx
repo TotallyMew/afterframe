@@ -22,12 +22,13 @@ export function ViewToggle<T extends string>({ value, options, onChange, label =
   </fieldset>;
 }
 
-export function SwitchField({ label, description, checked, disabled, onChange, children }: Readonly<{
-  label: string; description?: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void; children?: ReactNode;
+export function SwitchField({ label, description, checked, disabled, busy, onChange, children }: Readonly<{
+  label: string; description?: string; checked: boolean; disabled?: boolean; busy?: boolean; onChange: (checked: boolean) => void; children?: ReactNode;
 }>) {
   return <div className="af-settings-row">
     <label><span>{label}{description && <small>{description}</small>}</span>
-      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />
+      <input type="checkbox" role="switch" checked={checked} disabled={disabled} aria-disabled={busy || undefined} aria-busy={busy || undefined}
+        onClick={event => { if (busy) event.preventDefault(); }} onChange={event => { if (!busy) onChange(event.target.checked); }} />
     </label>
     {children}
   </div>;

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AmbientScreensaver, describeFocusedElement, findSpatialTarget, pickScreensaverSlides, readCouchMode, writeCouchMode } from '../CouchMode';
+import { AmbientScreensaver, describeFocusedElement, findSpatialTarget, pickScreensaverSlides, TvToolsPage } from '../TvControls';
 import type { Library, LibraryControls } from '../library';
 import { effectivePlaybackTime, WatchPartyButton } from '../player/WatchParty';
 import { PlayerControls } from '../player/PlayerControls';
@@ -14,7 +14,6 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
-  delete document.documentElement.dataset.couch;
   vi.restoreAllMocks();
 });
 
@@ -123,7 +122,7 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
     }, 20_000)).toBe(100);
   });
 
-  it('locks Left/Right spatial navigation to the same row in Couch Mode (#39)', () => {
+  it('locks Left/Right spatial navigation to the same row (#39)', () => {
     const a = document.createElement('button');
     const b = document.createElement('button');
     const c = document.createElement('button');
@@ -146,9 +145,13 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
     );
     expect(noDiagonalJump).toBeNull();
 
-    writeCouchMode(true);
-    expect(readCouchMode()).toBe(true);
-    expect(document.documentElement.dataset.couch).toBe('true');
+  });
+
+  it('offers remote pairing and screensaver settings without a display-mode toggle', () => {
+    render(<ToastProvider><TvToolsPage controls={makeControls()} /></ToastProvider>);
+    expect(screen.getByRole('heading', { name: 'TV & Remote' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Generate pairing code' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Couch Mode/ })).toBeNull();
   });
 
   it('renders Phone Remote screen picker, D-pad, live selected TV item, and tabs when paired (#58)', async () => {

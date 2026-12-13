@@ -34,7 +34,7 @@ Afterframe is a self-hosted web app that brings discovery, a personal library, v
 | **Stay caught up** | See next episodes and unread chapters together in **Up Next**. Browse weekly anime and TV schedules with local times, countdowns, and library filters, and receive in-app episode and chapter notifications. |
 | **Watch with continuity** | Resume playback, track watched coverage, auto-play the next episode, skip verified intros, recaps, credits, and anime filler, and adjust subtitle timing. Automatic provider fallback helps recover interrupted playback. |
 | **Read your way** | Choose long-strip, single-page, or double-page reading, RTL/LTR direction, image fit, dimming, grayscale, and an OLED canvas. Cache chapters in your browser for offline reading, including automatic caching of upcoming chapters. |
-| **Bring it to the living room** | Use **TV & Couch Mode** with D-pad or gamepad navigation, pair a phone as a remote, or create **Watch Party** rooms with synchronized playback, chat, and reactions. |
+| **Bring it to the living room** | The interface scales with your screen and supports D-pad or gamepad navigation automatically. Pair a phone through **TV & Remote**, or create **Watch Party** rooms with synchronized playback, chat, and reactions. |
 
 Library statistics, reading insights, Year in Review, a binge estimator, and **Pick for Me** help you decide what comes next. Import MyAnimeList anime exports (`.xml` / `.xml.gz`) with a match preview, or export and merge Afterframe library backups as JSON.
 

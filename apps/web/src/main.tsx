@@ -5,7 +5,7 @@ import { AccountButton, AccountProvider, useAccountDialog } from './Account';
 import { rememberRoute, webHref, type MediaType } from './catalog';
 import { isChunkLoadError, markHardReloadNeeded, reloadForChunkError, withChunkRecovery } from './chunk-recovery';
 import { ConfirmProvider, useConfirm } from './ConfirmDialog';
-import { CouchModeHost, CouchModePage } from './CouchMode';
+import { TvControlsHost, TvToolsPage } from './TvControls';
 import { Header, Loading, MobileNav } from './components';
 import { Footer } from './Footer';
 import { useLibrary } from './library';
@@ -246,7 +246,7 @@ function resolveRoutePageContent(
   if (matches.reader) return { page: <ComicReader key={path} id={matches.reader[1]} chapterId={matches.reader[2]} query={query} controls={controls} />, fallbackShape: 'hero' };
   if (path === 'recommendations') return { page: <RecommendationsPage controls={controls} />, fallbackShape: 'posters' };
   if (path === 'whats-new') return { page: <WhatsNewPage />, fallbackShape: 'rows' };
-  if (path === 'couch') return { page: <CouchModePage controls={controls} />, fallbackShape: 'rows' };
+  if (path === 'tv-remote' || path === 'couch') return { page: <TvToolsPage controls={controls} />, fallbackShape: 'rows' };
   const remoteMatch = /^remote(?:\/([A-Za-z0-9]{6}))?$/.exec(path);
   if (remoteMatch) return { page: <RemoteCompanionPage initialCode={remoteMatch[1] || ''} controls={controls} />, fallbackShape: 'rows' };
   const partyMatch = /^party(?:\/([A-Za-z0-9]{6}))?$/.exec(path);
@@ -392,7 +392,7 @@ function AppShell() {
       }}
     />}
     {!isReader && !isPlayer && !/^remote\/[A-Za-z0-9]{6}$/.test(path) && <MobileNav route={route} />}
-    <CouchModeHost library={controls.library} isPlayer={isPlayer} />
+    <TvControlsHost library={controls.library} isPlayer={isPlayer} isReader={isReader} />
     {shortcutsOpen && <Suspense fallback={null}>
       <ShortcutsDialog
         open={shortcutsOpen}

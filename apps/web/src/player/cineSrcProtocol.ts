@@ -50,11 +50,11 @@ export function buildCineSrcEmbedUrl(opts: {
   url.searchParams.set('controls', String(providerControls));
   url.searchParams.set(providerControls ? 'back' : 'subtitles', providerControls ? 'close' : 'off');
   if (epSeason !== undefined && epNumber !== undefined) {
-    const autoNext = providerControls && (initPrefs.autoplay ?? preferenceDefaults.autoplay);
     const autoSkip = providerControls && (initPrefs.intro ?? preferenceDefaults.intro) && (initPrefs.recap ?? preferenceDefaults.recap);
     url.searchParams.set('s', String(epSeason));
     url.searchParams.set('e', String(epNumber));
-    url.searchParams.set('autonext', String(autoNext));
+    // The host owns credits-aware advancement; provider timers must not cut off dialogue.
+    url.searchParams.set('autonext', 'false');
     url.searchParams.set('autoskip', String(autoSkip));
   }
   const serverId = cineSrcServers.get(item.key);
@@ -334,7 +334,7 @@ const cineResponseHandlers: Record<string, (result: unknown, ctx: CineMessageCon
     if (jump !== undefined && Number.isFinite(cur) && ctx.positionRef.current.duration > 0) {
       ctx.relativeJumpRef.current = undefined;
       if (jump) ctx.sendCommand('seek', Math.max(0, Math.min(ctx.positionRef.current.duration, cur + jump)));
-    } else if ((ctx.pausedRef.current || performance.now() - ctx.lastUpdateRef.current > 2200) && ctx.cineDurationRef.current) {
+    } else if ((ctx.pausedRef.current || performance.now() - ctx.lastUpdateRef.current >= 200) && ctx.cineDurationRef.current) {
       ctx.readCinePosition(cur, ctx.cineDurationRef.current, performance.now() - ctx.seekStartedRef.current < 1800);
     }
   },
@@ -693,12 +693,17 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     };
 
     window.addEventListener('message', onMessage);
+    let lastStatePoll = -Infinity;
     const poll = window.setInterval(() => {
-      if (endedRef.current || performance.now() - lastUpdateRef.current < 2200) return;
-      sendCommand('getDuration');
-      sendCommand('getPaused');
+      const now = performance.now();
+      if (endedRef.current || now - lastUpdateRef.current < 200) return;
+      if (now - lastStatePoll >= 2000) {
+        sendCommand('getDuration');
+        sendCommand('getPaused');
+        lastStatePoll = now;
+      }
       sendCommand('getCurrentTime');
-    }, 2500);
+    }, 200);
 
     return () => {
       clearTimers();

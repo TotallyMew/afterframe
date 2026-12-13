@@ -234,7 +234,7 @@
   display: grid;
   align-items: center;
   padding: 0 6%;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--af-oled) 88%, transparent) 0%, color-mix(in srgb, var(--af-oled) 54%, transparent) 48%, color-mix(in srgb, var(--af-oled) 14%, transparent) 100%);
+  background: none;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -354,6 +354,7 @@
   display: grid;
   place-items: center;
   width: 44px;
+  flex: 0 0 44px;
   height: 44px;
   border: 1px solid color-mix(in srgb, var(--af-ink) 20%, transparent);
   border-radius: 50%;
@@ -364,6 +365,7 @@
 .af-mobile-touch-btn:active { transform: scale(.96); }
 .af-mobile-touch-play {
   width: 52px;
+  flex-basis: 52px;
   height: 52px;
   border-color: color-mix(in srgb, var(--af-selection) 55%, transparent);
   background: var(--af-action);
@@ -409,12 +411,12 @@
   --seek-size: 28px;
   --player-progress: var(--af-selection);
   display: grid;
-  margin: 0 max(var(--player-gutter), env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(var(--player-gutter), env(safe-area-inset-left));
-  padding: 16px 12px 8px;
-  border: 1px solid var(--af-hairline-strong);
-  border-radius: var(--af-radius-control);
-  background: color-mix(in srgb, var(--af-panel) 90%, var(--af-oled));
-  backdrop-filter: blur(10px);
+  margin: 0;
+  padding: 1rem max(var(--player-gutter), env(safe-area-inset-right)) max(.75rem, env(safe-area-inset-bottom)) max(var(--player-gutter), env(safe-area-inset-left));
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
 }
 
 .af-video-box:is(.controls-active, .is-paused, :has(.af-player-menu[open])) :is(.af-player-header, .af-player-controls) {
@@ -630,11 +632,11 @@
 }
 
 /* Transport Bar & Inline Volume */
-.af-player-transport { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; }
+.af-player-transport { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: .5rem; min-width: 0; }
 .af-player-playback, .af-player-jump, .af-player-utilities { display: flex; align-items: center; gap: 2px; }
 .af-player-playback { gap: 4px; min-width: 0; }
 .af-player-jump { padding-inline-start: 6px; border-inline-start: 1px solid var(--af-hairline); }
-.af-player-jump .af-player-btn { width: 38px; }
+.af-player-jump .af-player-btn { width: 2.5rem; }
 .af-player-utilities { position: relative; flex: none; gap: 2px; }
 
 .af-player-btn {
@@ -642,8 +644,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: 2.5rem;
+  height: 2.5rem;
   border-radius: var(--af-radius-control);
   color: var(--af-ink);
   transition: background-color var(--af-duration-fast) var(--af-ease-out), border-color var(--af-duration-fast) var(--af-ease-out), color var(--af-duration-fast) var(--af-ease-out), transform var(--af-duration-fast) var(--af-ease-out);
@@ -656,7 +658,7 @@
   background: var(--af-selection-fill);
   color: var(--af-on-action);
 }
-.af-player-play-btn { width: 44px; height: 40px; border-radius: var(--af-radius-control); background: var(--af-action); color: var(--af-on-action); }
+.af-player-play-btn { width: 2.75rem; height: 2.5rem; border-radius: var(--af-radius-control); background: var(--af-action); color: var(--af-on-action); }
 .af-player-play-btn:hover { background: var(--af-action-hover); }
 
 .af-player-inline-volume {
@@ -740,9 +742,12 @@
   right: 0;
   bottom: calc(100% + var(--seek-size) + 10px);
   display: grid;
-  gap: 12px;
-  width: min(320px, calc(100cqw - 2 * var(--player-gutter) - 24px));
-  padding: 14px;
+  gap: .75rem;
+  width: min(22rem, calc(100cqw - 2 * var(--player-gutter) - 24px));
+  padding: .875rem;
+  max-height: var(--player-popup-available-height, calc(100dvh - 7rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--af-hairline-strong);
   border-radius: var(--af-radius-art);
   background: var(--af-panel);
@@ -756,12 +761,12 @@
 .af-player-audio-panel { width: min(230px, calc(100cqw - 2 * var(--player-gutter) - 24px)); }
 .af-subtitle-popup {
   grid-template-rows: auto auto minmax(0, 1fr);
-  max-height: min(35rem, calc(100dvh - 7rem), calc(56.25cqw - 7rem));
+  max-height: min(var(--player-popup-available-height, 35rem), 35rem, calc(100dvh - 7rem), calc(56.25cqw - 7rem));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 .af-player-audio-panel .af-player-popup-action { justify-self: start; }
-.af-player-popup-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--af-ink); font: 500 15px/1.2 var(--af-display); }
+.af-player-popup-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; color: var(--af-ink); font: 500 .9375rem/1.2 var(--af-display); }
 .af-player-volume-level { color: var(--af-selection); font-family: var(--af-mono); font-size: var(--af-type-caption); font-variant-numeric: tabular-nums; }
 .af-player-volume {
   --volume-fill: 100%;
@@ -865,6 +870,10 @@
 .af-subtitle-choice { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: var(--af-space-2); min-height: 36px; padding: var(--af-space-2); border: 0; border-radius: var(--af-radius); text-align: left; font-size: var(--af-type-caption); line-height: 1.4; }
 .af-subtitle-choice-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .af-subtitle-choice-label { overflow-wrap: anywhere; }
+.af-subtitle-release { grid-column: 1; grid-row: 2; overflow-wrap: anywhere; color: var(--af-secondary-ink); font-size: .85em; }
+.af-subtitle-choice > .af-icon { grid-column: 2; grid-row: 1 / 3; }
+.af-sub-style-panel .af-sub-offset-row { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.af-sub-offset-row button:nth-child(3) { grid-column: 1 / -1; }
 .af-subtitle-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; flex: none; }
 .af-subtitle-badge {
   display: inline-flex;
@@ -1495,6 +1504,11 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   transform: none;
   gap: clamp(16px, 6cqw, 40px);
   margin-top: 36px;
+}
+.af-mobile-transport.has-episode-navigation,
+.af-video-box[data-mobile-controls] .af-mobile-transport.has-episode-navigation {
+  justify-content: center;
+  gap: clamp(8px, 3cqw, 20px);
 }
 .af-video-box[data-mobile-controls] .af-player-controls {
   position: relative;

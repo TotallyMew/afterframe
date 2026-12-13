@@ -119,6 +119,8 @@ describe('Weekly airing schedule', () => {
   });
 
   it('sorts unsorted episodes, identifies next up, filters the library, and marks only verified aired episodes', async () => {
+    // Keep the earlier episode in the same week, including when run after midnight on Sunday.
+    vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 9, 12).getTime());
     const mark = vi.fn(async () => true);
     const controls = { ready: true, isPending: () => false, problems: {}, library: { saved: { 'tv-1': {} }, watched: {}, progress: {} }, toggleSaved: vi.fn(), markEpisodesWatched: mark } as unknown as LibraryControls;
     const entries = [

@@ -41,6 +41,20 @@ export function writeCaptionStyle(style: CaptionStyle) {
 
 const captionTimingKey = 'afterframe.captionTiming';
 
+export function readSubtitleChoice(scope: string): string | null {
+  try { const url = JSON.parse(localStorage.getItem('afterframe.subtitleChoices') || '{}')[scope]; return typeof url === 'string' ? url : null; }
+  catch { return null; }
+}
+
+export function writeSubtitleChoice(scope: string, url: string): void {
+  try {
+    const raw = JSON.parse(localStorage.getItem('afterframe.subtitleChoices') || '{}');
+    const entries = Object.entries(raw).filter(([key]) => key !== scope);
+    entries.push([scope, url]);
+    localStorage.setItem('afterframe.subtitleChoices', JSON.stringify(Object.fromEntries(entries.slice(-100))));
+  } catch { /* Storage unavailable */ }
+}
+
 export function readCaptionTiming(key: string): Pick<CaptionStyle, 'offset' | 'timingRate'> {
   try {
     const raw = JSON.parse(localStorage.getItem(captionTimingKey) || '{}')[key];
@@ -121,11 +135,14 @@ function SubtitleStylePanel({
         <span className="af-meta">Timing offset</span>
         <output className="af-tabular af-sub-sync-val">{formattedOffset}</output>
       </div>
-      <div className="af-player-choice-group af-sub-sync-row">
-        <button type="button" onClick={() => stepOffset(-0.5)}>−0.5s</button>
+      <div className="af-player-choice-group af-sub-sync-row af-sub-offset-row">
+        <button type="button" onClick={() => stepOffset(-5)}>5s earlier</button>
+        <button type="button" onClick={() => stepOffset(-0.5)}>0.5s earlier</button>
         <button type="button" disabled={captionStyle.offset === 0} onClick={() => onChangeCaptionStyle({ ...captionStyle, offset: 0 })}>Reset</button>
-        <button type="button" onClick={() => stepOffset(0.5)}>+0.5s</button>
+        <button type="button" onClick={() => stepOffset(0.5)}>0.5s later</button>
+        <button type="button" onClick={() => stepOffset(5)}>5s later</button>
       </div>
+      <p className="af-meta">Use earlier if subtitles arrive late, or later if they appear before the dialogue.</p>
     </div>
     <div>
       <div className="af-sub-sync-head">
@@ -157,9 +174,12 @@ function SubtitleTrackOption({
   const dub = Boolean(track.dubScript);
   const sdh = Boolean(track.hearingImpaired) && !cc;
   const jpSub = Boolean(track.subScript) && !track.forced && !dub && !cc && !sdh;
+  const releaseId = `af-sub-release-${index}`;
   const hasBadges = Boolean(track.forced || cc || sdh || dub || jpSub);
   return (
     <button type="button" className="af-subtitle-choice" aria-pressed={selected}
+      aria-label={[`${track.language} · Track ${index + 1}`, dub && 'Dub', track.forced && 'Forced', cc && 'CC', sdh && 'SDH', jpSub && 'JP Sub'].filter(Boolean).join(' ')}
+      aria-describedby={track.release ? releaseId : undefined}
       title={track.release || undefined}
       onClick={() => onChooseTrack(track)}>
       <span className="af-subtitle-choice-main">
@@ -174,6 +194,7 @@ function SubtitleTrackOption({
           </span>
         )}
       </span>
+      {track.release && <span id={releaseId} className="af-subtitle-release">{track.release}</span>}
       {selected && <Icon name="check" />}
     </button>
   );

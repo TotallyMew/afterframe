@@ -4,28 +4,14 @@ import { PageHeading } from './Catalogue';
 import { Artwork, Icon } from './components';
 import { effectiveWatchStatus, savedRating, type Library, type LibraryControls, type SavedTitle } from './library';
 import { useToast } from './Toast';
+import { recordTvInput, usesTvInput } from './tv-input';
 
-const COUCH_KEY = 'afterframe.couchMode';
 const SCREENSAVER_MINS_KEY = 'afterframe.screensaverMinutes';
 const TV_PAIR_SESSION_KEY = 'afterframe.tvPair';
 
 export interface ActiveTvPair {
   code: string;
   tvToken: string;
-}
-
-export function readCouchMode(): boolean {
-  try { return localStorage.getItem(COUCH_KEY) === 'true'; } catch { return false; }
-}
-
-export function writeCouchMode(enabled: boolean): void {
-  try { localStorage.setItem(COUCH_KEY, enabled ? 'true' : 'false'); } catch { /* ignore */ }
-  if (typeof document !== 'undefined') {
-    document.documentElement.dataset.couch = enabled ? 'true' : 'false';
-  }
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('afterframe-couch-change', { detail: enabled }));
-  }
 }
 
 export function readScreensaverMinutes(): number {
@@ -107,13 +93,15 @@ export function clearTvFocusHighlight(): void {
 }
 
 export function applyTvFocus(element: HTMLElement | null): TvFocusInfo {
-  clearTvFocusHighlight();
   if (!element) return { label: '', kind: '' };
-  element.classList.add(TV_FOCUS_CLASS);
   element.focus({ preventScroll: true });
+  if (document.activeElement !== element) return { label: '', kind: '' };
+  clearTvFocusHighlight();
+  element.classList.add(TV_FOCUS_CLASS);
   const reduced = document.documentElement.classList.contains('reduce-motion')
     || (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  element.scrollIntoView?.({ block: 'center', inline: 'center', behavior: reduced ? 'instant' : 'smooth' });
+  const inOverlay = element.closest('[role="dialog"], [role="listbox"], details[open]');
+  element.scrollIntoView?.({ block: inOverlay ? 'nearest' : 'center', inline: 'nearest', behavior: reduced || inOverlay ? 'instant' : 'smooth' });
   const info = describeFocusedElement(element);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent<TvFocusInfo>('afterframe-tv-focus-change', { detail: info }));
@@ -127,23 +115,22 @@ const EXCLUDED_TV_SELECTORS = [
   '.af-card-dismiss',
   '.af-eye',
   '.af-shelf-arrows button',
-  '.af-overview-toggle',
   '.af-feature-indicators *',
   '.af-results-bar a',
-  '.af-section-head a',
-  '.af-section-head button',
-  '.af-meta a',
   '.af-episode-watch-btn',
 ].join(', ');
 
-function collectSpatialCandidates(): HTMLElement[] {
-  const modal = document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
-  const main = document.getElementById('main');
-  const root: Document | HTMLElement = modal ?? main ?? document;
-  const selector = 'a[href], button:not(:disabled), [tabindex]:not([tabindex="-1"])';
+export function collectSpatialCandidates(): HTMLElement[] {
+  const overlays = [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [role="listbox"]:not(#af-search-results), .af-popover-popup[data-open], details.af-player-menu[open]')];
+  const modal = overlays.reverse().find(el => !el.closest('[aria-hidden="true"], [inert]') && el.getClientRects().length > 0);
+  const root: Document | HTMLElement = modal ?? document;
+  const selector = 'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), textarea:not(:disabled), select:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
   const filtered = [...root.querySelectorAll<HTMLElement>(selector)].filter(el => {
-    if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
-    if (!modal && el.closest('header.af-header, footer.af-footer, .af-mobile-nav')) return false;
+    if (el.getClientRects().length === 0) return false;
+    if (el.matches('.af-rail, .af-up-next-rail')) return false;
+    for (let ancestor = el.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      if (ancestor.matches('details:not([open])') && !ancestor.querySelector(':scope > summary')?.contains(el)) return false;
+    }
     if (el.matches(EXCLUDED_TV_SELECTORS)) return false;
     if (el.closest('[aria-hidden="true"], [inert]')) return false;
     const style = getComputedStyle(el);
@@ -157,6 +144,8 @@ function collectSpatialCandidates(): HTMLElement[] {
   return filtered.filter(el => {
     const container = el.closest('.af-media-card, .af-up-next-card, .af-lib-card, .af-collection-part, .af-relation-card, .af-episode');
     if (!container) return true;
+    const play = filtered.find(candidate => container.contains(candidate) && candidate.matches('a[href*="/play"], a.af-up-next-play, .af-primary'));
+    if (play && el !== play) return false;
     if (seenContainers.has(container)) return false;
     seenContainers.add(container);
     return true;
@@ -202,9 +191,16 @@ export function collectTvScreenItems(): TvScreenItem[] {
 
 function pickInitialFocusTarget(candidates: readonly HTMLElement[]): HTMLElement | null {
   if (!candidates.length) return null;
+  const playerAction = candidates.find(el => el.matches('.af-player-play-btn, .af-mobile-touch-play'));
+  if (playerAction) return playerAction;
   // Prioritize primary hero CTA or first visible content card/episode
-  const primaryHero = candidates.find(el => el.closest('.af-hero-actions, .af-detail-actions') && el.classList.contains('af-primary'));
+  const inViewport = (el: HTMLElement) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth; };
+  const primaryHero = candidates.find(el => inViewport(el) && el.closest('.af-hero, .af-detail-actions') && el.classList.contains('af-primary'));
   if (primaryHero) return primaryHero;
+  const content = candidates.find(el => inViewport(el) && el.closest('main .af-media-card, main .af-up-next-card, main .af-lib-card, main .af-episode'));
+  if (content) return content;
+  const mainAction = candidates.find(el => inViewport(el) && el.closest('main') && el.classList.contains('af-primary'));
+  if (mainAction) return mainAction;
   const visible = candidates.find(el => {
     const rect = el.getBoundingClientRect();
     return rect.bottom > 0 && rect.top < window.innerHeight;
@@ -258,9 +254,9 @@ export function moveSpatialFocus(direction: SpatialDirection): boolean {
   const all = collectSpatialCandidates();
   if (!all.length) return false;
   const highlighted = document.querySelector<HTMLElement>(`.${TV_FOCUS_CLASS}`);
-  const active = (highlighted && all.includes(highlighted))
-    ? highlighted
-    : (document.activeElement instanceof HTMLElement && all.includes(document.activeElement) ? document.activeElement : null);
+  const active = document.activeElement instanceof HTMLElement && all.includes(document.activeElement)
+    ? document.activeElement
+    : (document.activeElement === document.body && highlighted && all.includes(highlighted) ? highlighted : null);
 
   if (!active) {
     const initial = pickInitialFocusTarget(all);
@@ -269,9 +265,35 @@ export function moveSpatialFocus(direction: SpatialDirection): boolean {
     return true;
   }
 
+  if (direction === 'down' && active.closest('header.af-header')) {
+    const initial = pickInitialFocusTarget(all.filter(el => el.closest('main')));
+    if (initial) {
+      applyTvFocus(initial);
+      return true;
+    }
+  }
+
+  // Cross content shelves as regions; auxiliary headings and carousel arrows
+  // must not steal Down from the hero or the cards in the preceding shelf.
+  if (direction === 'up' || direction === 'down') {
+    const regionSelector = '.af-hero, .af-section';
+    const region = active.closest(regionSelector);
+    if (region) {
+      const regions = [...document.querySelectorAll<HTMLElement>(regionSelector)].filter(el => (el.matches('.af-hero') || el.querySelector('.af-rail, .af-up-next-rail')) && !el.closest('[aria-hidden="true"], [inert]') && all.some(candidate => el.contains(candidate)));
+      const index = regions.indexOf(region as HTMLElement);
+      const next = regions[index + (direction === 'down' ? 1 : -1)];
+      if (next) {
+        const content = all.filter(el => next.contains(el) && el.closest('.af-media-card, .af-up-next-card, .af-lib-card, .af-hero-actions, .af-hero .af-actions'));
+        const x = active.getBoundingClientRect().left;
+        const target = content.sort((a, b) => Math.abs(a.getBoundingClientRect().left - x) - Math.abs(b.getBoundingClientRect().left - x))[0];
+        if (target) { applyTvFocus(target); return true; }
+      }
+    }
+  }
+
   // Inside horizontal rails/action rows, Left/Right steps cleanly through siblings in DOM order
   if (direction === 'left' || direction === 'right') {
-    const rail = active.closest('.af-rail, .af-up-next-rail, .af-hero-actions, .af-detail-actions, .af-filters, .af-route-tabs');
+    const rail = active.closest('.af-rail, .af-up-next-rail, .af-hero-actions, .af-hero .af-actions, .af-detail-actions, .af-filters, .af-route-tabs');
     if (rail) {
       const inRail = all.filter(el => rail.contains(el));
       const idx = inRail.indexOf(active);
@@ -387,8 +409,7 @@ export function AmbientScreensaver({
   );
 }
 
-export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library; isPlayer: boolean }>) {
-  const [enabled, setEnabled] = useState(readCouchMode);
+export function TvControlsHost({ library, isPlayer, isReader = false }: Readonly<{ library: Library; isPlayer: boolean; isReader?: boolean }>) {
   const [activePair, setActivePair] = useState<ActiveTvPair | null>(readActiveTvPair);
   const [screensaverOpen, setScreensaverOpen] = useState(false);
   const [tvHud, setTvHud] = useState<{ label: string; kind: string } | null>(null);
@@ -414,25 +435,21 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
   };
 
   useEffect(() => {
-    document.documentElement.dataset.couch = enabled ? 'true' : 'false';
-    const onChange = (event: Event) => setEnabled(Boolean((event as CustomEvent<boolean>).detail));
     const onPairChange = (event: Event) => setActivePair((event as CustomEvent<ActiveTvPair | null>).detail ?? null);
     const onPreview = () => setScreensaverOpen(true);
-    const onPointerDown = () => clearTvFocusHighlight();
-    window.addEventListener('afterframe-couch-change', onChange);
+    const onPointerDown = () => { clearTvFocusHighlight(); delete document.documentElement.dataset.tvInput; };
     window.addEventListener('afterframe-tv-pair-change', onPairChange);
     window.addEventListener('afterframe-preview-screensaver', onPreview);
     window.addEventListener('pointerdown', onPointerDown, { passive: true });
     return () => {
-      window.removeEventListener('afterframe-couch-change', onChange);
       window.removeEventListener('afterframe-tv-pair-change', onPairChange);
       window.removeEventListener('afterframe-preview-screensaver', onPreview);
       window.removeEventListener('pointerdown', onPointerDown);
       window.clearTimeout(hudTimerRef.current);
     };
-  }, [enabled]);
+  }, []);
 
-  // Persistent Phone-as-Remote SSE listener (works across ALL routes, not just /couch!)
+  // Keep the paired phone connected across routes.
   useEffect(() => {
     if (!activePair?.code || typeof EventSource === 'undefined') return;
     const source = new EventSource(`/api/pair/${activePair.code}/events`);
@@ -441,7 +458,7 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
         if (err instanceof RequestError && err.status === 404) {
           source.close();
           writeActiveTvPair(null);
-          flashHud('TV pairing expired — re-pair in Couch Mode', 'Remote');
+          flashHud('TV pairing expired — reconnect in TV & Remote', 'Remote');
         }
       });
     };
@@ -543,7 +560,7 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
         focusedLabel: detail.label,
         focusedKind: detail.kind,
       };
-      if (enabled || activePair) flashHud(detail.label, detail.kind || 'Selected');
+      flashHud(detail.label, detail.kind || 'Selected');
       syncToPhone();
     };
 
@@ -571,7 +588,7 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
             title: currentPageTitle(),
           };
         }
-        if ((enabled || activePair) && !isPlayer) {
+        if (activePair && !isPlayer) {
           const initial = pickInitialFocusTarget(collectSpatialCandidates());
           if (initial) {
             applyTvFocus(initial);
@@ -615,31 +632,74 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
       window.removeEventListener('afterframe-tv-focus-change', onFocusChange);
       window.removeEventListener('afterframe-navigate', onNavigate);
     };
-  }, [activePair, enabled, isPlayer]);
+  }, [activePair, isPlayer]);
 
-  // Spatial D-pad, Arrow-key, and Gamepad navigation when Couch Mode is active
+  // Directional input works immediately, without a separate display preference.
   useEffect(() => {
-    if (!enabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable=true]')) return;
-      if (isPlayer) return;
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      recordTvInput(event);
+      // Reading owns page-turning and long-strip scrolling keys.
+      if (isReader && !target?.closest('[role="dialog"], [role="alertdialog"], .af-popover-popup[data-open]')) return;
+      const field = target?.closest('input, textarea, select, [contenteditable=true]');
+      const textField = field && !(field instanceof HTMLInputElement && ['checkbox', 'radio', 'range', 'button', 'submit'].includes(field.type));
+      if (textField && !['ArrowUp', 'ArrowDown', 'Escape', 'BrowserBack', 'GoBack'].includes(event.key)) return;
+      if (textField && ['Escape', 'BrowserBack', 'GoBack'].includes(event.key)) {
+        event.preventDefault();
+        const candidates = collectSpatialCandidates().filter(el => el !== field);
+        const rect = field.getBoundingClientRect();
+        const measured = candidates.map(element => ({ element, rect: element.getBoundingClientRect() }));
+        const next = findSpatialTarget(rect, measured, 'down') ?? findSpatialTarget(rect, measured, 'up') ?? candidates[0];
+        if (next) applyTvFocus(next);
+        return;
+      }
+      if (field instanceof HTMLInputElement && field.type === 'range' && ['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      if (field instanceof HTMLInputElement && ['checkbox', 'radio'].includes(field.type) && event.key === 'Enter') {
+        event.preventDefault(); field.click(); return;
+      }
+      // Mouse/keyboard players retain their established seek/volume shortcuts.
+      if (isPlayer && !usesTvInput()) return;
       const map: Record<string, SpatialDirection> = {
         ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
       };
       const dir = map[event.key];
       if (dir) {
-        if (moveSpatialFocus(dir)) event.preventDefault();
-      } else if (event.key === 'Backspace' && !document.querySelector('[role="dialog"]')) {
+        moveSpatialFocus(dir);
         event.preventDefault();
-        window.history.back();
+      } else if (event.key === 'Enter' && isPlayer && !target?.closest('a, button, summary')) {
+        event.preventDefault();
+        window.dispatchEvent(new CustomEvent('afterframe-remote-playback', { detail: 'toggle-play' }));
+      } else if (['Backspace', 'BrowserBack', 'GoBack', 'Escape'].includes(event.key)) {
+        const menu = target?.closest<HTMLDetailsElement>('details[open]');
+        const dialog = target?.closest<HTMLElement>('[role="listbox"], [role="dialog"], [role="alertdialog"], .af-popover-popup[data-open]');
+        if (dialog && event.key === 'Escape') return;
+        event.preventDefault();
+        if (menu) { menu.open = false; applyTvFocus(menu.querySelector('summary')); }
+        else if (dialog) {
+          const close = dialog.querySelector<HTMLElement>('button[aria-label^="Close"], button[aria-label^="Cancel"]');
+          if (close) close.click();
+          else target?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        } else if (document.fullscreenElement) void document.exitFullscreen?.();
+        else window.history.back();
       }
     };
     window.addEventListener('keydown', onKeyDown);
+    // Dialogs contain arrow events at their boundary. Handle plain dialog buttons
+    // before that boundary, while leaving composite widgets' own keys intact.
+    const onDialogKeyDown = (event: KeyboardEvent) => {
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (!/^(Arrow|Enter|Escape|Backspace|BrowserBack|GoBack)/.test(event.key) || !target?.closest('[role="listbox"], [role="dialog"], [role="alertdialog"], .af-popover-popup[data-open]')) return;
+      if ((event.key.startsWith('Arrow') || event.key === 'Enter') && target.closest('[role="combobox"], [role="listbox"], [role="menu"], [role="tablist"]')) return;
+      onKeyDown(event);
+      if (event.defaultPrevented) event.stopPropagation();
+    };
+    window.addEventListener('keydown', onDialogKeyDown, true);
 
     let rafId = 0;
     let lastGamepadMove = 0;
     const pollGamepads = (now: number) => {
-      if (!isPlayer && typeof navigator.getGamepads === 'function') {
+      if (typeof navigator.getGamepads === 'function') {
         const pads = navigator.getGamepads();
         const pad = pads.find(Boolean);
         if (pad && now - lastGamepadMove > 220) {
@@ -655,7 +715,7 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
           else if (left) { moveSpatialFocus('left'); lastGamepadMove = now; }
           else if (right) { moveSpatialFocus('right'); lastGamepadMove = now; }
           else if (ok) { (document.activeElement as HTMLElement | null)?.click(); lastGamepadMove = now; }
-          else if (back) { window.history.back(); lastGamepadMove = now; }
+          else if (back) { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'BrowserBack', bubbles: true })); lastGamepadMove = now; }
         }
       }
       rafId = requestAnimationFrame(pollGamepads);
@@ -668,14 +728,15 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
 
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onDialogKeyDown, true);
       window.removeEventListener('gamepadconnected', startGamepadLoop);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [enabled, isPlayer]);
+  }, [isPlayer, isReader]);
 
   // Screensaver idle timer (#59)
   useEffect(() => {
-    if (!enabled || isPlayer) {
+    if (isPlayer) {
       window.clearTimeout(idleTimerRef.current);
       return;
     }
@@ -692,7 +753,7 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
       window.clearTimeout(idleTimerRef.current);
       for (const ev of events) window.removeEventListener(ev, resetIdle);
     };
-  }, [enabled, isPlayer]);
+  }, [isPlayer]);
 
   const slides = useMemo(() => pickScreensaverSlides(library), [library]);
 
@@ -709,16 +770,15 @@ export function CouchModeHost({ library, isPlayer }: Readonly<{ library: Library
   );
 }
 
-export function CouchModePage({ controls }: Readonly<{ controls: LibraryControls }>) {
+export function TvToolsPage({ controls }: Readonly<{ controls: LibraryControls }>) {
   const { notify } = useToast();
-  const [enabled, setEnabled] = useState(readCouchMode);
   const [screensaverMins, setScreensaverMins] = useState(readScreensaverMinutes);
   const [activePair, setActivePair] = useState<ActiveTvPair | null>(readActiveTvPair);
   const [pairStatus, setPairStatus] = useState<'idle' | 'ready' | 'paired'>(() => (readActiveTvPair() ? 'ready' : 'idle'));
   const [lastCommand, setLastCommand] = useState('');
 
   useEffect(() => {
-    document.title = 'TV & Couch Mode · Afterframe';
+    document.title = 'TV & Remote · Afterframe';
     const onActivity = (event: Event) => {
       const cmd = (event as CustomEvent<{ type: string; action?: string }>).detail;
       if (!cmd) return;
@@ -752,8 +812,8 @@ export function CouchModePage({ controls }: Readonly<{ controls: LibraryControls
 
   return (
     <div className="af-wrap af-directory af-couch-page">
-      <PageHeading title="TV & Couch Mode">
-        10-foot living-room navigation, phone remote pairing, and Cinema Ambient screensaver.
+      <PageHeading title="TV & Remote">
+        The interface adapts to your screen automatically. Connect a phone remote or choose an idle screensaver.
       </PageHeading>
 
       <aside className="af-couch-mobile-hint" aria-label="Phone companion shortcut">
@@ -765,26 +825,6 @@ export function CouchModePage({ controls }: Readonly<{ controls: LibraryControls
       </aside>
 
       <div className="af-couch-grid">
-        <section className="af-couch-card">
-          <h2>10-Foot Living Room Mode</h2>
-          <p className="af-meta">
-            Enables directional D-pad, Arrow-key, and Gamepad spatial navigation, Backspace back-navigation, and enlarged living-room focus rings across the entire app.
-          </p>
-          <div className="af-actions">
-            <button
-              type="button"
-              className={`af-button ${enabled ? 'af-secondary is-active' : 'af-primary'}`}
-              onClick={() => {
-                const next = !enabled;
-                setEnabled(next);
-                writeCouchMode(next);
-              }}
-            >
-              {enabled ? 'Couch Mode: ON' : 'Enable Couch Mode'}
-            </button>
-          </div>
-        </section>
-
         <section className="af-couch-card">
           <h2>Phone-as-Remote Pairing</h2>
           <p className="af-meta">
@@ -832,7 +872,7 @@ export function CouchModePage({ controls }: Readonly<{ controls: LibraryControls
         <section className="af-couch-card">
           <h2>TV Cinema Ambient Screensaver</h2>
           <p className="af-meta">
-            Automatically showcases backdrops from your Plan to Watch and top-rated favorites when Couch Mode sits idle.
+            Automatically showcases backdrops from your Plan to Watch and top-rated favorites while the screen sits idle.
           </p>
           <fieldset className="af-pacing-pills" aria-label="Screensaver idle timeout">
             {[

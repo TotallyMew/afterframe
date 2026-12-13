@@ -31,6 +31,16 @@ function mountMenu({ mobile = false, native = false, remember = true, tracks = [
 }
 
 describe('Subtitle off list option', () => {
+  it('offers fine and coarse earlier/later adjustments with the correct sign', () => {
+    mountMenu();
+    fireEvent.click(screen.getByRole('tab', { name: 'Style & sync' }));
+    fireEvent.click(screen.getByRole('button', { name: '5s earlier' }));
+    fireEvent.click(screen.getByRole('button', { name: '0.5s earlier' }));
+    expect(screen.getByText('-5.5s')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '5s later' }));
+    fireEvent.click(screen.getByRole('button', { name: '0.5s later' }));
+    expect(screen.getByText('0.0s')).toBeTruthy();
+  });
   it.each([false, true])('adjusts and resets progressive subtitle drift (mobile=%s)', mobile => {
     mountMenu({ mobile });
     fireEvent.click(screen.getByRole('tab', { name: 'Style & sync' }));
@@ -92,7 +102,8 @@ describe('Subtitle off list option', () => {
     ] });
     const normal = screen.getByRole('button', { name: 'English · Track 1' });
     expect(normal.getAttribute('title')).toBe('Severance.S01E01.2160p.WEB-DL.DDP5.1.H265-Group');
-    expect(screen.queryByText(/Severance\.S01E01/)).toBeNull();
+    expect(screen.getByText('Severance.S01E01.2160p.WEB-DL.DDP5.1.H265-Group')).toBeTruthy();
+    expect(normal.getAttribute('aria-describedby')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'English · Track 2 Forced' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'English · Track 3 CC' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'English · Track 4 SDH' })).toBeTruthy();

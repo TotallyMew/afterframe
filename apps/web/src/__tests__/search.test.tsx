@@ -73,7 +73,7 @@ describe('Search palette', () => {
     expect(window.location.pathname).toBe('/party');
   });
 
-  it('selects arriving results, keeps rating labels together, and wraps keyboard navigation', async () => {
+  it('selects arriving results and lets directional navigation reach filters and all results', async () => {
     mockSearch();
     const input = await openSearch();
     fireEvent.change(input, { target: { value: 'kaisen' } });
@@ -86,10 +86,16 @@ describe('Search palette', () => {
     expect(within(first).getByText('MAL').closest('.af-score')).toBeTruthy();
 
     fireEvent.keyDown(input, { key: 'ArrowUp' });
-    const last = screen.getAllByRole('option').at(-1)!;
-    expect(last.getAttribute('aria-selected')).toBe('true');
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'All' }));
     expect(first.getAttribute('aria-selected')).toBe('true');
+    const options = screen.getAllByRole('option');
+    input.focus();
+    for (let index = 1; index < options.length; index++) fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(options.at(-1)?.getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'See all results' }));
+    input.focus();
+    for (let index = 1; index < options.length; index++) fireEvent.keyDown(input, { key: 'ArrowUp' });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(window.location.pathname).toBe(`/movie/${anime.id}`);
   });

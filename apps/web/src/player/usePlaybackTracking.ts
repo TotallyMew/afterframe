@@ -16,7 +16,7 @@ export function introAutoSkipReady(segment: SkipSegment | undefined, currentTime
   return currentTime >= segment.start + buffer;
 }
 
-function endSegmentReachesEnd(segment: SkipSegment | undefined, allSegments: SkipSegment[], duration: number): boolean {
+export function endSegmentReachesEnd(segment: SkipSegment | undefined, allSegments: SkipSegment[], duration: number): boolean {
   if (!segment || !Number.isFinite(duration) || duration <= 0) return false;
   if (segment.kind !== 'credits' && segment.kind !== 'preview') return false;
   if (segment.end >= duration - 12) return true;
@@ -24,6 +24,10 @@ function endSegmentReachesEnd(segment: SkipSegment | undefined, allSegments: Ski
     return allSegments.some(other => other.kind === 'preview' && other.start <= segment.end + 5 && other.end >= duration - 12);
   }
   return false;
+}
+
+export function autoplayCredits(segment: SkipSegment | undefined, segments: SkipSegment[], duration: number): boolean {
+  return segment?.kind === 'credits' && segment.autoSkip !== false && endSegmentReachesEnd(segment, segments, duration);
 }
 
 export interface PlaybackTrackingOptions {
@@ -82,6 +86,7 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   useEffect(() => {
     endingSeekPendingRef.current = null;
     setEndingZoneStart(null);
+    setCountdownCancelled(false);
   }, [media.progressKey, provider]);
 
   const persistPlayback = useCallback((pos: PlaybackPosition, force = false, markCompleted = false) => {
@@ -239,10 +244,10 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   const activeSegment = externalControls ? undefined : activeSkipSegment(segments, position);
   const allowAutoplay = pref('autoplay');
 
-  const skipSegment = useCallback((segment: SkipSegment) => {
+  const skipSegment = useCallback((segment: SkipSegment, automatic = false) => {
     const dur = positionRef.current.duration;
     const reachesEnd = endSegmentReachesEnd(segment, segmentsRef.current, dur);
-    if (reachesEnd && adjacentRef.current.next) {
+    if (reachesEnd && adjacentRef.current.next && !automatic) {
       checkForCompletion(positionRef.current, endedRef.current);
       onNavigateEpisodeRef.current(adjacentRef.current.next);
       return;
@@ -276,43 +281,47 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     if (disableAutoAdvance || !activeSegment || !autoSkipReady || position.paused || position.seeking || autoSkippedRef.current.has(activeSegment)) return;
     if (activeSegment.autoSkip === false) return;
     const isEndKind = activeSegment.kind === 'credits' || activeSegment.kind === 'preview';
+    if (isEndKind && countdownCancelled && adjacent.next) return;
     const reachesEnd = endSegmentReachesEnd(activeSegment, segments, position.duration);
     const countdownWillHandle = allowAutoplay && !countdownCancelled
       && (Boolean(adjacent.next) || (Boolean(media.episode) && !adjacent.ready));
     const endWithNext = isEndKind && reachesEnd && countdownWillHandle;
     const prefKind = activeSegment.kind === 'preview' ? 'credits' : activeSegment.kind;
     if (!endWithNext && pref(prefKind)) {
-      skipSegment(activeSegment);
+      skipSegment(activeSegment, true);
       if (isEndKind && reachesEnd) checkForCompletion(positionRef.current);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disableAutoAdvance, activeSegment, autoSkipReady, segments, position.paused, position.seeking, position.duration, adjacent.next, adjacent.ready, media.episode, allowAutoplay, countdownCancelled, pref, skipSegment, checkForCompletion]);
 
-  const inTerminalSegment = endSegmentReachesEnd(activeSegment, segments, position.duration);
+  const creditsSegment = activeSkipSegment(segments, position);
+  const inTerminalSegment = autoplayCredits(creditsSegment, segments, position.duration);
 
   useEffect(() => {
     if (endingSeekPendingRef.current !== null && position.currentTime >= endingSeekPendingRef.current - 0.5) {
       endingSeekPendingRef.current = null;
     }
-    if (inTerminalSegment && activeSegment) {
+    if (position.duration <= 0) {
       endingSeekPendingRef.current = null;
-      setEndingZoneStart(prev => (prev === null || activeSegment.start < prev ? activeSegment.start : prev));
+      setEndingZoneStart(null);
+    } else if (inTerminalSegment && creditsSegment) {
+      endingSeekPendingRef.current = null;
+      setEndingZoneStart(prev => (prev === null || creditsSegment.start < prev ? creditsSegment.start : prev));
     } else if (endingSeekPendingRef.current === null && endingZoneStart !== null && position.currentTime < endingZoneStart - 2) {
       setEndingZoneStart(null);
     }
-  }, [inTerminalSegment, activeSegment, position.currentTime, endingZoneStart]);
+  }, [inTerminalSegment, creditsSegment, position.currentTime, position.duration, endingZoneStart]);
 
-  const inLatchedEnding = endingZoneStart !== null && position.duration > 0 && position.currentTime >= endingZoneStart - 0.5;
-  const externalNearEnd = externalControls
-    && (provider === 'aniflow' || provider === 'binge')
-    && position.duration > 60
-    && position.currentTime >= position.duration - 2;
-  const inEndingForNext = ((inTerminalSegment && !position.seeking) || inLatchedEnding || externalNearEnd)
+  const inLatchedEnding = endingZoneStart !== null && position.duration > 0 && position.currentTime >= endingZoneStart
+    && segments.some(segment => segment.kind === 'credits' && segment.autoSkip !== false
+      && segment.start <= endingZoneStart && segment.end >= endingZoneStart);
+  const inEndingForNext = (inTerminalSegment || inLatchedEnding)
+    && !position.seeking
     && !position.paused
     && !unidentifiedEpisodeRef.current;
 
   useEffect(() => {
-    if (disableAutoAdvance || !adjacent.next || (externalControls && provider !== 'aniflow' && provider !== 'binge') || !allowAutoplay || countdownCancelled || (!ended && !inEndingForNext)) {
+    if (disableAutoAdvance || !adjacent.next || !allowAutoplay || countdownCancelled || (!ended && !inEndingForNext)) {
       setCountdown(null);
       return;
     }

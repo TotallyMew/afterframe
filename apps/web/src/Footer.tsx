@@ -34,7 +34,7 @@ export function Footer({
         <a className="af-text-link" href={webHref('watchlist')}>Library</a>
         <a className="af-text-link" href={webHref('insights')}>Insights</a>
         <a className="af-text-link" href={webHref('party')}>Watch Party</a>
-        <a className="af-text-link" href={webHref('couch')}>TV &amp; Couch Mode</a>
+        <a className="af-text-link" href={webHref('tv-remote')}>TV &amp; Remote</a>
         <a className="af-text-link" href={webHref('remote')}>Phone Remote</a>
         {onOpenWhatsNew ? (
           <button type="button" className="af-text-link" onClick={event => onOpenWhatsNew(event.currentTarget)}>

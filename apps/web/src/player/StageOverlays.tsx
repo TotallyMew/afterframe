@@ -38,6 +38,19 @@ export function useOutsideMenuClose(
   useEffect(() => {
     const menus = () => [audioMenuRef.current, subtitleMenuRef.current, settingsMenuRef.current]
       .filter((m): m is HTMLDetailsElement => Boolean(m));
+    let boundsFrame = 0;
+    const fitMenus = () => {
+      cancelAnimationFrame(boundsFrame);
+      boundsFrame = requestAnimationFrame(() => {
+        const headerBottom = document.querySelector('.af-header')?.getBoundingClientRect().bottom ?? 0;
+        for (const menu of menus()) {
+          const popup = menu.querySelector<HTMLElement>('.af-player-popup');
+          if (!menu.open || !popup) continue;
+          const bottom = popup.getBoundingClientRect().bottom;
+          popup.style.setProperty('--player-popup-available-height', `${Math.max(120, Math.floor(Math.min(bottom, window.innerHeight) - Math.max(0, headerBottom) - 12))}px`);
+        }
+      });
+    };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       for (const menu of menus()) {
@@ -56,9 +69,16 @@ export function useOutsideMenuClose(
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('toggle', fitMenus, true);
+    document.addEventListener('scroll', fitMenus, true);
+    window.addEventListener('resize', fitMenus);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('toggle', fitMenus, true);
+      document.removeEventListener('scroll', fitMenus, true);
+      window.removeEventListener('resize', fitMenus);
+      cancelAnimationFrame(boundsFrame);
     };
   }, [audioMenuRef, subtitleMenuRef, settingsMenuRef]);
 }
@@ -199,28 +219,34 @@ function PlayerPauseOverlay({
   </div>;
 }
 
-function MobileTransportControls({
+export function MobileTransportControls({
   position,
   ended,
   partyLocked,
+  adjacent,
+  onNavigateEpisode,
   onJumpPlayback,
   onTogglePlay,
 }: Readonly<{
   position: PlaybackPosition;
   ended: boolean;
   partyLocked?: boolean;
+  adjacent: { previous?: EpisodePosition & { key?: string }; next?: EpisodePosition & { key?: string } };
+  onNavigateEpisode: (episode: EpisodePosition & { key?: string }) => void;
   onJumpPlayback: (delta: number) => void;
   onTogglePlay: () => void;
 }>) {
   if (partyLocked) return null;
   const noDuration = position.duration <= 0;
   const playMeta = mobilePlayMeta(ended, position.paused);
-  return <section className="af-mobile-transport" aria-label="Touch playback controls">
+  return <section className={`af-mobile-transport${adjacent.previous || adjacent.next ? ' has-episode-navigation' : ''}`} aria-label="Touch playback controls">
+    {adjacent.previous && <button type="button" className="af-mobile-touch-btn" aria-label="Previous episode" title="Previous episode" onClick={() => onNavigateEpisode(adjacent.previous!)}><PlayerGlyph name="prev" /></button>}
     <button type="button" className="af-mobile-touch-btn" aria-label="Back 10 seconds" disabled={noDuration} onClick={() => onJumpPlayback(-10)}><PlayerGlyph name="back10" /></button>
     <button type="button" className="af-mobile-touch-btn af-mobile-touch-play" aria-label={playMeta.label} onClick={onTogglePlay}>
       {playMeta.icon}
     </button>
     <button type="button" className="af-mobile-touch-btn" aria-label="Forward 10 seconds" disabled={noDuration} onClick={() => onJumpPlayback(10)}><PlayerGlyph name="fwd10" /></button>
+    {adjacent.next && <button type="button" className="af-mobile-touch-btn" aria-label="Next episode" title="Next episode" onClick={() => onNavigateEpisode(adjacent.next!)}><PlayerGlyph name="next" /></button>}
   </section>;
 }
 
@@ -381,6 +407,7 @@ export function StagePlayerOverlay({
   onPlay,
   onTogglePlay,
   onJumpPlayback,
+  onNavigateEpisode,
   onPlayNextNow,
   onCancelCountdown,
   onSkipSegment,
@@ -409,6 +436,7 @@ export function StagePlayerOverlay({
   onPlay: () => void;
   onTogglePlay: () => void;
   onJumpPlayback: (delta: number) => void;
+  onNavigateEpisode: (episode: EpisodePosition & { key?: string }) => void;
   onPlayNextNow: () => void;
   onCancelCountdown: () => void;
   onSkipSegment: (segment: SkipSegment) => void;
@@ -447,6 +475,8 @@ export function StagePlayerOverlay({
       position={position}
       ended={ended}
       partyLocked={partyLocked}
+      adjacent={adjacent}
+      onNavigateEpisode={onNavigateEpisode}
       onJumpPlayback={onJumpPlayback}
       onTogglePlay={onTogglePlay}
     />

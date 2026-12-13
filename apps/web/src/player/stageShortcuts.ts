@@ -3,6 +3,7 @@ import type { SubtitleCue } from '@afterframe/shared/subtitles';
 import type { RefObject } from 'react';
 import type { EpisodePosition } from '../catalog';
 import type { VideoWithAudioTracks } from './types';
+import { recordTvInput, usesTvInput } from '../tv-input';
 
 export interface KeyboardShortcutContext {
   singleKeyEnabled: boolean;
@@ -37,8 +38,10 @@ export interface KeyboardShortcutContext {
 }
 
 export function isShortcutBlocked(event: KeyboardEvent): boolean {
+  recordTvInput(event);
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return true;
-  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return true;
+  if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return true;
+  if (usesTvInput() && /^(Arrow|Enter|Backspace|BrowserBack|GoBack)/.test(event.key)) return true;
   return event.target instanceof HTMLElement
     && Boolean(event.target.closest('button, a, input, textarea, select, summary, iframe, [contenteditable]'));
 }
