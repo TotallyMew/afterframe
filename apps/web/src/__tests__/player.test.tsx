@@ -354,6 +354,7 @@ describe('PlayerPage regressions', () => {
     });
     const initialSrc = new URL(initialIframe.src);
     expect(initialSrc.searchParams.get('controls')).toBe('false');
+    expect(initialSrc.searchParams.get('autoskip')).toBe('false');
     expect(initialSrc.searchParams.get('quality')).toBeNull();
     expect(container.querySelector('.af-player-controls')).not.toBeNull();
     expect(screen.queryByRole('button', { name: '480p' })).toBeNull();
@@ -386,6 +387,7 @@ describe('PlayerPage regressions', () => {
     });
     const providerSrc = new URL(providerIframe.src);
     expect(providerSrc.searchParams.get('back')).toBe('close');
+    expect(providerSrc.searchParams.get('autoskip')).toBe('false');
     expect(providerSrc.searchParams.get('t')).toBe('185');
     expect(providerSrc.searchParams.get('quality')).toBeNull();
     expect(container.querySelector('.af-player-controls')).toBeNull();

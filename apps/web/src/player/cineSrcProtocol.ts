@@ -50,12 +50,11 @@ export function buildCineSrcEmbedUrl(opts: {
   url.searchParams.set('controls', String(providerControls));
   url.searchParams.set(providerControls ? 'back' : 'subtitles', providerControls ? 'close' : 'off');
   if (epSeason !== undefined && epNumber !== undefined) {
-    const autoSkip = providerControls && (initPrefs.intro ?? preferenceDefaults.intro) && (initPrefs.recap ?? preferenceDefaults.recap);
     url.searchParams.set('s', String(epSeason));
     url.searchParams.set('e', String(epNumber));
-    // The host owns credits-aware advancement; provider timers must not cut off dialogue.
+    // The host owns credits-aware advancement and duration-verified auto-skip; provider timers must not cut off dialogue.
     url.searchParams.set('autonext', 'false');
-    url.searchParams.set('autoskip', String(autoSkip));
+    url.searchParams.set('autoskip', 'false');
   }
   const serverId = cineSrcServers.get(item.key);
   if (serverId) {

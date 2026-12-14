@@ -320,4 +320,82 @@ test('multi-source skip parser & merger combines SkipDB, IntroDB, TheIntroDB, an
   }, 1435);
   assert.equal(clampedOutro[0].kind, 'credits');
   assert.equal(clampedOutro[0].end, 1425);
+  assert.equal(clampedOutro[0].autoSkip, false);
+});
+
+test('conflicting TV cuts demote autoSkip to manual while keeping unconflicted consensus', () => {
+  // Multi-cut conflict (like FROM S1E2): TheIntroDB + SkipDB exact match vs IntroDB +6.4s bumper offset -> manual skip only
+  const fromS1E2DurationSec = 2956;
+  const fromS1E2 = mergeSkipCandidates([
+    ...parseTheIntroDbPayload({
+      type: 'tv',
+      group_duration_ms: 2956000,
+      intro: [{ start_ms: 150114, end_ms: 267201, confidence: 0.85, submission_count: 21 }],
+    }, 'tv', fromS1E2DurationSec * 1000),
+    ...parseSkipDbPayload({
+      segments: {
+        intro: { start_ms: 150000, end_ms: 269000, adjusted: false, offset_ms: 0, match: 'exact', confidence: 0.9 },
+      },
+    }, fromS1E2DurationSec),
+    ...parseIntroDbPayload({
+      intro: { start_ms: 156500, end_ms: 276500, confidence: 1, submission_count: 2 },
+    }, fromS1E2DurationSec),
+  ], fromS1E2DurationSec);
+  assert.equal(fromS1E2.length, 1);
+  assert.equal(fromS1E2[0].kind, 'intro');
+  assert.equal(fromS1E2[0].autoSkip, false);
+
+  // Two-source conflict (like FROM S1E1): exact-cut TheIntroDB vs IntroDB +6.8s -> manual skip only
+  const fromS1E1 = mergeSkipCandidates([
+    ...parseTheIntroDbPayload({
+      type: 'tv',
+      group_duration_ms: 3145000,
+      intro: [{ start_ms: 454196, end_ms: 572656, confidence: 0.85, submission_count: 20 }],
+    }, 'tv', 3145000),
+    ...parseIntroDbPayload({
+      intro: { start_ms: 461000, end_ms: 584000, confidence: 1, submission_count: 1 },
+    }, 3145),
+  ], 3145);
+  assert.equal(fromS1E1.length, 1);
+  assert.equal(fromS1E1[0].autoSkip, false);
+
+  // Standalone IntroDB never auto-skips even with high confidence and multiple submissions
+  const standaloneIntroDb = parseIntroDbPayload({
+    intro: { start_ms: 156500, end_ms: 276500, confidence: 1, submission_count: 5 },
+  }, 2956);
+  assert.equal(standaloneIntroDb[0].autoSkip, false);
+
+  // Single-submission TheIntroDB never auto-skips on its own
+  const singleVoteTheIntroDb = parseTheIntroDbPayload({
+    type: 'tv',
+    group_duration_ms: 2956000,
+    intro: [{ start_ms: 150000, end_ms: 267000, confidence: 0.95, submission_count: 1 }],
+  }, 'tv', 2956000);
+  assert.equal(singleVoteTheIntroDb[0].autoSkip, false);
+
+  // Shifted SkipDB timings never auto-skip intro/recap, while shifted outro remains eligible
+  const shiftedSkipDb = parseSkipDbPayload({
+    segments: {
+      intro: { start_ms: 150000, end_ms: 269000, adjusted: true, offset_ms: -5000, match: 'shifted', confidence: 0.85 },
+      recap: { start_ms: 0, end_ms: 111000, adjusted: true, offset_ms: -5000, match: 'shifted', confidence: 0.85 },
+      outro: { start_ms: 2890000, end_ms: 2956000, adjusted: true, offset_ms: -5000, match: 'shifted', confidence: 0.85 },
+    },
+  }, 2956);
+  assert.equal(shiftedSkipDb.find(s => s.kind === 'intro')?.autoSkip, false);
+  assert.equal(shiftedSkipDb.find(s => s.kind === 'recap')?.autoSkip, false);
+  assert.equal(shiftedSkipDb.find(s => s.kind === 'credits')?.autoSkip, true);
+
+  // Unconflicted agreement between TheIntroDB and IntroDB within ±4s still enables autoSkip
+  const agreed = mergeSkipCandidates([
+    ...parseTheIntroDbPayload({
+      type: 'tv',
+      group_duration_ms: 2956000,
+      intro: [{ start_ms: 150000, end_ms: 267000, confidence: 0.85, submission_count: 5 }],
+    }, 'tv', 2956000),
+    ...parseIntroDbPayload({
+      intro: { start_ms: 151000, end_ms: 268000, confidence: 1, submission_count: 2 },
+    }, 2956),
+  ], 2956);
+  assert.equal(agreed.length, 1);
+  assert.equal(agreed[0].autoSkip, true);
 });

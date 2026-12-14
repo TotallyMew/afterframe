@@ -62,6 +62,21 @@ export function isReasonableSegment(kind, start, end, durationSec) {
   return false;
 }
 
+function hasConflictingSource(entry, group) {
+  if (entry.source === 'aniskip' || entry.source === 'verified') return false;
+  const otherSources = new Set(group.filter(other => other.source !== entry.source).map(other => other.source));
+  const checkEnd = entry.kind !== 'credits' && entry.kind !== 'preview';
+  for (const source of otherSources) {
+    const agrees = group.some(other =>
+      other.source === source
+      && Math.abs(other.start - entry.start) <= 4
+      && (!checkEnd || Math.abs(other.end - entry.end) <= 4),
+    );
+    if (!agrees) return true;
+  }
+  return false;
+}
+
 function scoreConsensusGroup(group) {
   return group
     .map(entry => {
@@ -70,10 +85,11 @@ function scoreConsensusGroup(group) {
         && Math.abs(other.start - entry.start) <= 4
         && Math.abs(other.end - entry.end) <= 4,
       );
+      const conflicted = hasConflictingSource(entry, group);
       return {
         ...entry,
         score: entry.score + (corroborated ? 15 : 0),
-        autoSkip: entry.autoSkip || corroborated,
+        autoSkip: conflicted ? false : (entry.autoSkip || corroborated),
       };
     })
     .sort((a, b) => b.score - a.score || Number(b.autoSkip) - Number(a.autoSkip));
@@ -218,16 +234,22 @@ async function loadAniSkipSegments(type, id, season, episode, durationSec) {
   return parseAniSkipPayload(payload, durationSec);
 }
 
+function bucketDurationSec(durationSec) {
+  return Math.max(60, Math.floor(durationSec / 5) * 5 + 2);
+}
+
 function toMilliseconds(msValue, secValue) {
   const fallback = Number.isFinite(secValue) ? secValue * 1000 : Number.NaN;
   return Number(msValue ?? fallback);
 }
 
-function scoreSkipDbMatch(match, adjusted, confidence) {
+function scoreSkipDbMatch(kind, match, adjusted, confidence) {
   if (match === 'exact') return { score: 94 + Math.min(5, confidence * 5), autoSkip: confidence >= 0.8 };
-  if (match === 'shifted' || adjusted === true) return { score: 84 + Math.min(5, confidence * 5), autoSkip: confidence >= 0.8 };
+  if (match === 'shifted' || adjusted === true) {
+    return { score: 84 + Math.min(5, confidence * 5), autoSkip: (kind === 'credits' || kind === 'preview') && confidence >= 0.8 };
+  }
   if (match === 'out-of-range') return { score: 52, autoSkip: false };
-  return { score: 72 + Math.min(6, confidence * 6), autoSkip: confidence >= 0.85 };
+  return { score: 72 + Math.min(6, confidence * 6), autoSkip: false };
 }
 
 function parseSkipDbEntry(entry, kind, durationSec) {
@@ -243,7 +265,7 @@ function parseSkipDbEntry(entry, kind, durationSec) {
   if (!isReasonableSegment(kind, start, end, durationSec)) return null;
   const rawConfidence = entry.confidence === undefined || entry.confidence === null ? 0.7 : Number(entry.confidence);
   if (!Number.isFinite(rawConfidence) || rawConfidence < 0.65) return null;
-  const { score, autoSkip } = scoreSkipDbMatch(match, entry.adjusted, rawConfidence);
+  const { score, autoSkip } = scoreSkipDbMatch(kind, match, entry.adjusted, rawConfidence);
   return { kind, start, end, autoSkip, source: /** @type {SegmentSource} */ ('skipdb'), score };
 }
 
@@ -278,9 +300,9 @@ export function parseSkipDbPayload(data, durationSec) {
  */
 async function loadSkipDbSegments(type, imdbId, season, episode, durationSec) {
   if (!imdbId) return [];
-  const roundedSec = Math.max(60, Math.round(durationSec / 15) * 15);
+  const roundedSec = bucketDurationSec(durationSec);
   const scope = type === 'tv' ? `${season}:${episode}` : 'movie';
-  const cacheKey = `skipdb:v1:${imdbId}:${scope}:${roundedSec}`;
+  const cacheKey = `skipdb:v2:${imdbId}:${scope}:${roundedSec}`;
   const data = await cacheMetadata(cacheKey, 6 * 3600000, async () => {
     const url = new URL('https://api.skipdb.tv/api/segments');
     url.searchParams.set('imdb_id', imdbId);
@@ -314,7 +336,7 @@ function parseTheIntroDbEntry(entry, kind, durationMs, durationSec, deltaMs, exa
   const votes = Number(entry.submission_count ?? 0);
   const confidence = Number(entry.confidence);
   const base = theIntroDbBaseScore(exactCut, deltaMs);
-  const autoSkip = exactCut && ((votes >= 2 && confidence >= 0.78) || confidence >= 0.9);
+  const autoSkip = exactCut && votes >= 2 && confidence >= 0.78;
   return { kind, start, end, autoSkip, source: /** @type {SegmentSource} */ ('theintrodb'), score: base + Math.min(8, votes * 2) + Math.min(6, confidence * 6) };
 }
 
@@ -371,9 +393,9 @@ export function parseTheIntroDbPayload(data, type, durationMs) {
  * @returns {Promise<SegmentCandidate[]>}
  */
 async function loadTheIntroDbSegments(type, id, season, episode, durationMs) {
-  const roundedSec = Math.max(60, Math.round(durationMs / 15000) * 15);
+  const roundedSec = bucketDurationSec(durationMs / 1000);
   const scope = type === 'tv' ? `${season}:${episode}` : 'movie';
-  const cacheKey = `theintrodb:v4:${type}:${id}:${scope}:${roundedSec}`;
+  const cacheKey = `theintrodb:v5:${type}:${id}:${scope}:${roundedSec}`;
   const data = await cacheMetadata(cacheKey, 6 * 3600000, async () => {
     const upstream = new URL('https://api.theintrodb.org/v4/media');
     upstream.search = new URLSearchParams({
@@ -408,9 +430,7 @@ function parseIntroDbEntry(entry, kind, durationSec, postCreditsStartMs) {
   if (!Number.isFinite(confidence) || confidence < 0.65 || !isReasonableSegment(kind, start, end, durationSec)) return null;
   const votes = Number(entry.submission_count ?? 1);
   const score = (votes >= 2 ? 78 : 64) + Math.min(6, confidence * 6);
-  const fitsCleanly = endMs <= durationSec * 1000 + 2500;
-  const autoSkip = votes >= 2 && confidence >= 0.9 && fitsCleanly;
-  return { kind, start, end, autoSkip, source: /** @type {SegmentSource} */ ('introdb'), score };
+  return { kind, start, end, autoSkip: false, source: /** @type {SegmentSource} */ ('introdb'), score };
 }
 
 /**
