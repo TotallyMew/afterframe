@@ -34,14 +34,13 @@ export function buildCineSrcEmbedUrl(opts: {
   epSeason?: number;
   epNumber?: number;
   providerControls: boolean;
-  quality: string;
   autoPlayEpisode?: boolean;
   disableResume?: boolean;
   restore: CineRestoreState | null;
   saved: LibraryControls['library']['progress'][string] | undefined;
   initPrefs: LibraryControls['library']['preferences'];
 }): string {
-  const { item, epSeason, epNumber, providerControls, quality, autoPlayEpisode, disableResume, restore, saved, initPrefs } = opts;
+  const { item, epSeason, epNumber, providerControls, autoPlayEpisode, disableResume, restore, saved, initPrefs } = opts;
   const allowVolume = initPrefs.volume ?? preferenceDefaults.volume;
   const resumeTime = disableResume ? (restore?.time ?? 0) : resolveCineResumeTime(restore, saved, initPrefs, item);
 
@@ -64,7 +63,6 @@ export function buildCineSrcEmbedUrl(opts: {
   }
   url.searchParams.set('continueprompt', 'false');
   if (resumeTime > 0) url.searchParams.set('t', String(Math.floor(resumeTime)));
-  if (quality) url.searchParams.set('quality', quality);
   if (restore?.muted ?? (allowVolume && Boolean(initPrefs.muted))) url.searchParams.set('muted', 'true');
   if (typeof restore?.paused === 'boolean') url.searchParams.set('autoplay', String(!restore.paused));
   else if (autoPlayEpisode) url.searchParams.set('autoplay', 'true');

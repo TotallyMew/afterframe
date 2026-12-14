@@ -12,7 +12,7 @@ import { PlayerGlyph } from './PlayerGlyph';
 import { PlayerPortal, PlayerScrollArea } from './PlayerViewport';
 import { formatClock } from './route';
 import { SubtitleMenu, type CaptionStyle } from './SubtitleMenu';
-import { qualityOptions, segmentNames, speedOptions, type ActiveMedia, type EmnexAvailableTypes, type EmnexServerOption, type VideoWithAudioTracks } from './types';
+import { segmentNames, speedOptions, type ActiveMedia, type EmnexAvailableTypes, type EmnexServerOption, type VideoWithAudioTracks } from './types';
 
 interface PlayerControlsProps {
   media: ActiveMedia;
@@ -37,7 +37,6 @@ interface PlayerControlsProps {
   volumePct: string;
   lastVolume: number;
   speed: number;
-  quality: string;
   isFullscreen: boolean;
   useMobileSheets?: boolean;
   theatreMode?: boolean;
@@ -75,7 +74,6 @@ interface PlayerControlsProps {
   onChooseSubTrack: (track: SubtitleTrack) => void;
   onChangeCaptionStyle: (next: CaptionStyle) => void;
   onSpeedChange: (val: number) => void;
-  onQualityChange: (val: string) => void;
   onEmnexAudioChange?: (audio: 'sub' | 'dub') => void;
   onEmnexServerChange?: (server: string) => void;
   onHlsLevelChange?: (level: number) => void;
@@ -220,12 +218,10 @@ function PlayerSettingsBody({
   hlsLevel,
   speed,
   partyLocked,
-  quality,
   controls,
   nativeAudioTracks,
   videoRef,
   onSpeedChange,
-  onQualityChange,
   onEmnexAudioChange,
   onEmnexServerChange,
   onHlsLevelChange,
@@ -242,12 +238,10 @@ function PlayerSettingsBody({
   hlsLevel?: number;
   speed: number;
   partyLocked?: boolean;
-  quality: string;
   controls: LibraryControls;
   nativeAudioTracks: { index: number; label: string; language: string; enabled: boolean }[];
   videoRef: RefObject<VideoWithAudioTracks | null>;
   onSpeedChange: (val: number) => void;
-  onQualityChange: (val: string) => void;
   onEmnexAudioChange?: (audio: 'sub' | 'dub') => void;
   onEmnexServerChange?: (server: string) => void;
   onHlsLevelChange?: (level: number) => void;
@@ -276,18 +270,13 @@ function PlayerSettingsBody({
       onEmnexServerChange={onEmnexServerChange}
       onHlsLevelChange={onHlsLevelChange}
     />}
-    {isCineSrc && <div>
-      <p className="af-meta">Preferred quality</p>
-      <div className="af-player-choice-group">
-        {qualityOptions.map(([val, lbl]) => <button key={val} type="button" aria-pressed={quality === val} onClick={() => onQualityChange(val)}>{lbl}</button>)}
-      </div>
-      <p className="af-player-hint">Fixed quality uses CineSrc&apos;s player controls.</p>
-      {onOpenProviderSources && (
-        <button type="button" className="af-player-popup-action af-player-provider-toggle" onClick={onOpenProviderSources}>
-          <span>CineSrc controls (quality &amp; servers)</span>
-          <Icon name="right" />
-        </button>
-      )}
+    {isCineSrc && onOpenProviderSources && <div>
+      <p className="af-meta">Quality &amp; servers</p>
+      <button type="button" className="af-player-popup-action af-player-provider-toggle" onClick={onOpenProviderSources}>
+        <span>CineSrc controls (quality &amp; servers)</span>
+        <Icon name="right" />
+      </button>
+      <p className="af-player-hint">Opens CineSrc&apos;s player so you can view and switch real stream qualities or servers.</p>
     </div>}
     <div>
       <p className="af-meta">Auto-skip</p>
@@ -680,14 +669,14 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
   const {
     media, useNativeVideo, isEmnex, emnexAudio, emnexAvailableTypes, emnexServer, emnexServers,
     hlsLevels, hlsLevel, controls, position, displayTime, playedPct, bufferedCss, segments, seekPreview,
-    ended, volume, muted, volumePct, lastVolume, speed, quality, isFullscreen, useMobileSheets,
+    ended, volume, muted, volumePct, lastVolume, speed, isFullscreen, useMobileSheets,
     theatreMode, hasEpisodesDrawer, episodesOpen, adjacent, nativeAudioTracks, activeCues,
     nativeCaptionsOn, subTracks, subLang, subStatus, rememberSubtitles, preferredSubtitleLang,
     captionStyle, controlsBarRef, markersRef, audioMenuRef, subtitleMenuRef, settingsMenuRef, videoRef,
     onRevealControls, onScrubStart, onSeekChange, onSeekHover, onSeekPreviewClear,
     onSendCommand, onJumpPlayback, onUpdateAudio, onCloseOtherMenus, onOpenSubtitles, onTurnOffSubtitles,
     onEnableNativeSubtitles, onSelectSubLang, onChooseSubTrack, onChangeCaptionStyle, onSpeedChange,
-    onQualityChange, onEmnexAudioChange, onEmnexServerChange, onHlsLevelChange, onOpenSettings,
+    onEmnexAudioChange, onEmnexServerChange, onHlsLevelChange, onOpenSettings,
     onOpenProviderSources, onTogglePip, onToggleTheatre, onToggleEpisodes, onToggleFullscreen, onNavigateEpisode,
     partyLocked, partyHostName, onPartyResync,
   } = props;
@@ -820,12 +809,10 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
             hlsLevel={hlsLevel}
             speed={speed}
             partyLocked={partyLocked}
-            quality={quality}
             controls={controls}
             nativeAudioTracks={nativeAudioTracks}
             videoRef={videoRef}
             onSpeedChange={onSpeedChange}
-            onQualityChange={onQualityChange}
             onEmnexAudioChange={onEmnexAudioChange}
             onEmnexServerChange={onEmnexServerChange}
             onHlsLevelChange={onHlsLevelChange}

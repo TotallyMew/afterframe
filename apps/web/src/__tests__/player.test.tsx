@@ -323,14 +323,12 @@ describe('PlayerPage regressions', () => {
     const src = new URL(iframe.src);
     expect(src.origin).toBe('https://cinesrc.st');
     expect(src.searchParams.get('t')).toBe('325');
-    expect(src.searchParams.get('controls')).toBe('true');
-    expect(src.searchParams.get('back')).toBe('close');
-    expect(src.searchParams.get('quality')).toBe('1080');
-    expect(container.querySelector('.af-player-controls')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Return to Afterframe controls' })).toBeTruthy();
+    expect(src.searchParams.get('controls')).toBe('false');
+    expect(src.searchParams.get('quality')).toBeNull();
+    expect(container.querySelector('.af-player-controls')).not.toBeNull();
   });
 
-  it('switches CineSrc to provider controls for fixed quality and returns to Afterframe controls on Auto', async () => {
+  it('omits guessed CineSrc quality buttons and toggles CineSrc controls while preserving timestamp', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
@@ -358,6 +356,9 @@ describe('PlayerPage regressions', () => {
     expect(initialSrc.searchParams.get('controls')).toBe('false');
     expect(initialSrc.searchParams.get('quality')).toBeNull();
     expect(container.querySelector('.af-player-controls')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: '480p' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '720p' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '1080p' })).toBeNull();
 
     const postMessage = vi.fn();
     Object.defineProperty(initialIframe, 'contentWindow', { value: { postMessage }, configurable: true });
@@ -375,17 +376,18 @@ describe('PlayerPage regressions', () => {
       }));
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '480p' }));
+    fireEvent.click(screen.getByRole('button', { name: 'CineSrc controls (quality & servers)' }));
 
-    const qualityIframe = await waitFor(() => {
+    const providerIframe = await waitFor(() => {
       const node = container.querySelector('iframe');
       expect(node).not.toBeNull();
       expect(new URL(node!.src).searchParams.get('controls')).toBe('true');
       return node!;
     });
-    const qualitySrc = new URL(qualityIframe.src);
-    expect(qualitySrc.searchParams.get('quality')).toBe('480');
-    expect(qualitySrc.searchParams.get('t')).toBe('185');
+    const providerSrc = new URL(providerIframe.src);
+    expect(providerSrc.searchParams.get('back')).toBe('close');
+    expect(providerSrc.searchParams.get('t')).toBe('185');
+    expect(providerSrc.searchParams.get('quality')).toBeNull();
     expect(container.querySelector('.af-player-controls')).toBeNull();
     expect(container.querySelector('.af-video-picture')).toBeNull();
 
@@ -399,51 +401,6 @@ describe('PlayerPage regressions', () => {
     });
     expect(new URL(restoredIframe.src).searchParams.get('quality')).toBeNull();
     expect(container.querySelector('.af-player-controls')).not.toBeNull();
-  });
-
-  it('opens CineSrc controls directly from Playback settings while preserving timestamp', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = String(input);
-      if (url === '/api/movie/550/playback' || url === '/api/movie/550') {
-        return new Response(JSON.stringify({
-          id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
-        }), { status: 200 });
-      }
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-
-    const controls = makeControls();
-    const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={controls} />);
-    const initialIframe = await waitFor(() => {
-      const node = container.querySelector('iframe');
-      expect(node).not.toBeNull();
-      return node!;
-    });
-    Object.defineProperty(initialIframe, 'contentWindow', { value: { postMessage: vi.fn() }, configurable: true });
-    await act(async () => {});
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent('message', {
-        origin: 'https://cinesrc.st',
-        source: initialIframe.contentWindow,
-        data: { type: 'cinesrc:loadedmetadata', duration: 8340 },
-      }));
-      window.dispatchEvent(new MessageEvent('message', {
-        origin: 'https://cinesrc.st',
-        source: initialIframe.contentWindow,
-        data: { type: 'cinesrc:timeupdate', currentTime: 412, duration: 8340 },
-      }));
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: 'CineSrc controls (quality & servers)' }));
-
-    const providerIframe = await waitFor(() => {
-      const node = container.querySelector('iframe');
-      expect(node).not.toBeNull();
-      expect(new URL(node!.src).searchParams.get('controls')).toBe('true');
-      return node!;
-    });
-    expect(new URL(providerIframe.src).searchParams.get('t')).toBe('412');
-    expect(container.querySelector('.af-player-controls')).toBeNull();
   });
 
   it('does not re-show Loading player or stick paused overlay when details, segments, and timeupdate arrive', async () => {

@@ -952,8 +952,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
   const [activeProvider, setActiveProvider] = useState<AnimeProvider | null>(null);
   const [preferredAnimeAudio, setPreferredAnimeAudio] = useState<'sub' | 'dub' | null>(null);
   const [autoPlayEpisode, setAutoPlayEpisode] = useState(false);
-  const [preferredQuality, setPreferredQuality] = useState<string | undefined>(undefined);
-  const [providerControls, setProviderControls] = useState<boolean | null>(null);
+  const [providerControls, setProviderControls] = useState(false);
   const [theatreMode, setTheatreMode] = useState(false);
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
@@ -1301,8 +1300,6 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
           initialAnimeAudio={preferredAnimeAudio}
           onAnimeAudioChange={setPreferredAnimeAudio}
           autoPlayEpisode={autoPlayEpisode}
-          preferredQuality={preferredQuality}
-          onPreferredQualityChange={setPreferredQuality}
           providerControls={providerControls}
           onProviderControlsChange={setProviderControls}
           onNavigateEpisode={navigateEpisode}

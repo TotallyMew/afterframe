@@ -247,7 +247,6 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
           volumePct="100%"
           lastVolume={1}
           speed={1}
-          quality=""
           isFullscreen={false}
           adjacent={{ previous: { season: 1, number: 1, title: 'Ep 1' }, next: { season: 1, number: 3, title: 'Ep 3' }, ready: true }}
           nativeAudioTracks={[]}
@@ -280,7 +279,6 @@ describe('Phase 5 features (#23, #39, #58, #59)', () => {
           onChooseSubTrack={() => {}}
           onChangeCaptionStyle={() => {}}
           onSpeedChange={() => {}}
-          onQualityChange={() => {}}
           onOpenProviderSources={() => {}}
           onToggleFullscreen={onToggleFullscreen}
           onNavigateEpisode={() => {}}

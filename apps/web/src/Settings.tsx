@@ -153,7 +153,7 @@ function PlaybackSettings({ controls }: Readonly<{ controls: LibraryControls }>)
       <MutationStatus controls={controls} itemKey="preference/audioLanguage" />
     </div>
     <div className="af-settings-row">
-      <SettingSelect label="Preferred quality" description="Applied automatically on direct HLS streams. On CineSrc, fixed quality enables CineSrc's player controls so quality switching works." value={preferences.quality || ''}
+      <SettingSelect label="Preferred quality" description="Applied automatically on direct HLS streams (anime). For CineSrc videos, use CineSrc controls in the player menu to view available resolutions." value={preferences.quality || ''}
         disabled={!controls.ready || controls.isPending('preference/quality')}
         options={[{ value: '', label: 'Auto' }, { value: '1080', label: '1080p' }, { value: '720', label: '720p' }, { value: '480', label: '480p' }]}
         onChange={value => void controls.setPreference('quality', value, 'Preferred quality')} />
