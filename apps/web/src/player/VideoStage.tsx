@@ -146,6 +146,8 @@ interface VideoStageProps {
   autoPlayEpisode?: boolean;
   preferredQuality: string | undefined;
   onPreferredQualityChange: (quality: string) => void;
+  providerControls: boolean | null;
+  onProviderControlsChange: (next: boolean | null) => void;
   onNavigateEpisode: (target: EpisodePosition & { key?: string }) => void;
   theatreMode?: boolean;
   onToggleTheatre?: () => void;
@@ -156,12 +158,12 @@ interface VideoStageProps {
   watchParty?: VideoStagePartyControl;
 }
 
-function deriveStageMode(media: ActiveMedia, provider: AnimeProvider) {
+function deriveStageMode(media: ActiveMedia, provider: AnimeProvider, providerControls: boolean) {
   const isEmnex = Boolean(media.embed && provider === 'emnex');
   const isCineSrc = Boolean(media.embed && provider === 'cinesrc');
   const isNativeVideo = !media.embed || isEmnex;
-  const externalControls = provider === 'binge' || provider === 'aniflow';
-  const showOverlay = isNativeVideo || isCineSrc;
+  const externalControls = provider === 'binge' || provider === 'aniflow' || (isCineSrc && providerControls);
+  const showOverlay = isNativeVideo || (isCineSrc && !providerControls);
   return { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay };
 }
 
@@ -177,7 +179,7 @@ const DOUBLE_CLICK_GUARD_MS = 500;
 export function VideoStage({
   isFullscreen, toggleFullscreen, media, displayItem, displayEpisode, backHref, adjacent, nextStillPath, controls,
   initialProvider, onProviderChange, initialAnimeAudio, onAnimeAudioChange, autoPlayEpisode,
-  preferredQuality, onPreferredQualityChange, onNavigateEpisode,
+  preferredQuality, onPreferredQualityChange, providerControls, onProviderControlsChange, onNavigateEpisode,
   theatreMode, onToggleTheatre, hasEpisodesDrawer, episodesOpen, onToggleEpisodes, episodesDrawer,
   watchParty,
 }: Readonly<VideoStageProps>) {
@@ -198,8 +200,9 @@ export function VideoStage({
 
   const [provider, setProvider] = useState<AnimeProvider>(initialSelectedProvider);
   const [allSourcesFailed, setAllSourcesFailed] = useState(false);
-  const { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay } = deriveStageMode(media, provider);
   const quality = preferredQuality ?? prefs.quality ?? '';
+  const useProviderControls = providerControls ?? Boolean(quality);
+  const { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay } = deriveStageMode(media, provider, useProviderControls);
 
   const videoBoxRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<VideoWithAudioTracks>(null);
@@ -324,6 +327,7 @@ export function VideoStage({
   const providerRef = useRef(provider);
   providerRef.current = provider;
   const providerControlsRef = useRef(false);
+  providerControlsRef.current = isCineSrc && useProviderControls;
   const failedProvidersRef = useRef(new Set<AnimeProvider>());
   const allSourcesFailedRef = useRef(false);
   const resetEmnexForSwitchRef = useRef<() => void>(() => {});
@@ -713,17 +717,17 @@ export function VideoStage({
       item: media.item,
       epSeason,
       epNumber,
-      providerControls: false,
-      quality,
+      providerControls: useProviderControls,
+      quality: useProviderControls ? quality : '',
       autoPlayEpisode,
       disableResume: inPartyMode,
       restore: restoreStateRef.current,
       saved: initialProgressRef.current,
       initPrefs: initialPrefsRef.current,
     });
-  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, quality, autoPlayEpisode, inPartyMode]);
+  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, useProviderControls, quality, autoPlayEpisode, inPartyMode]);
 
-  const reloadCineWithQuality = useCallback((nextQuality: string) => {
+  const reloadCineWithState = useCallback((nextProviderControls: boolean, nextQuality: string) => {
     const pos = positionRef.current;
     const pending = seekTargetRef.current !== null && performance.now() - seekStartedRef.current < 1800
       ? seekTargetRef.current : undefined;
@@ -735,8 +739,9 @@ export function VideoStage({
       muted: mutedRef.current,
       playbackRate: speedRef.current,
     };
+    if (nextProviderControls !== useProviderControls) onProviderControlsChange(nextProviderControls);
     if (nextQuality !== quality) onPreferredQualityChange(nextQuality);
-  }, [onPreferredQualityChange, quality]);
+  }, [onProviderControlsChange, onPreferredQualityChange, quality, useProviderControls]);
 
   const rememberAudioPref = useCallback((nextVol: number, nextMuted: boolean) => {
     const curPrefs = controlsRef.current.library.preferences;
@@ -1448,6 +1453,7 @@ export function VideoStage({
     provider,
     isEmnex,
     isCineSrc,
+    providerControls: useProviderControls,
     isNativeVideo,
     allSourcesFailed,
     displayItem,
@@ -1551,11 +1557,15 @@ export function VideoStage({
       onChooseSubTrack={track => void chooseSubtitleTrack(track, true)}
       onChangeCaptionStyle={handleCaptionStyleChange}
       onSpeedChange={val => { setSpeed(val); sendCommand('setPlaybackRate', val); showFeedback(`${val}×`); }}
-      onQualityChange={val => { if (val !== quality) reloadCineWithQuality(val); }}
+      onQualityChange={val => {
+        const nextProviderControls = Boolean(val);
+        if (val !== quality || nextProviderControls !== useProviderControls) reloadCineWithState(nextProviderControls, val);
+      }}
       onEmnexAudioChange={handleEmnexAudioChange}
       onEmnexServerChange={handleEmnexServerChange}
       onHlsLevelChange={handleHlsLevelChange}
       onOpenSettings={loadEmnexServers}
+      onOpenProviderSources={isCineSrc ? () => { if (settingsMenuRef.current) settingsMenuRef.current.open = false; reloadCineWithState(true, quality); } : undefined}
       onTogglePip={togglePip}
       onToggleTheatre={onToggleTheatre}
       onToggleEpisodes={onToggleEpisodes}
@@ -1780,7 +1790,7 @@ export function VideoStage({
       />
 
       {isCineSrc && !allSourcesFailed && embedSrc && <iframe
-        key={`${provider}:${quality}:${dubFallback}`}
+        key={`${provider}:${useProviderControls}:${quality}:${dubFallback}`}
         ref={frameRef}
         src={embedSrc}
         title={`${titleText} video player`}
@@ -1926,9 +1936,11 @@ export function VideoStage({
 
     {showEmbedNotice && <EmbedNoticeBar
       provider={provider}
+      providerControls={useProviderControls}
       embedStatus={embedStatus}
       streamMeta={emnexStreamMeta}
       fallbackNotice={isEmnex ? emnexFallbackNotice : undefined}
+      onReturnToAfterframeControls={isCineSrc && useProviderControls ? () => reloadCineWithState(false, '') : undefined}
     />}
   </>;
 }

@@ -292,6 +292,7 @@ function computeStageVisibility(opts: {
   mediaEmbed: boolean;
   isNativeVideo: boolean;
   isCineSrc: boolean;
+  providerControls: boolean;
   isEmnex: boolean;
   allSourcesFailed: boolean;
   embedStatus: { message: string; canRetry: boolean };
@@ -303,8 +304,8 @@ function computeStageVisibility(opts: {
   const isAniflow = opts.provider === 'aniflow';
   const showCineLoading = !opts.allSourcesFailed && hasMsg && !opts.embedStatus.canRetry && (opts.isCineSrc || ((opts.isEmnex || isAniflow) && !opts.pictureVisible));
   const showAllSourcesFailed = opts.allSourcesFailed && opts.mediaEmbed;
-  const showPictureLayer = !opts.allSourcesFailed && (opts.isNativeVideo || (opts.isCineSrc && opts.pictureVisible));
-  const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || isAniflow || Boolean(opts.emnexStream?.fallbackFrom));
+  const showPictureLayer = !opts.allSourcesFailed && (opts.isNativeVideo || (opts.isCineSrc && !opts.providerControls && opts.pictureVisible));
+  const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || isAniflow || (opts.isCineSrc && opts.providerControls) || Boolean(opts.emnexStream?.fallbackFrom));
   const emnexStreamMeta = opts.isEmnex && opts.emnexStream
     ? `${opts.emnexStream.provider} · ${opts.emnexStream.type.toUpperCase()}`
     : undefined;
@@ -524,6 +525,7 @@ export function deriveStageFlags(opts: {
   provider: AnimeProvider;
   isEmnex: boolean;
   isCineSrc: boolean;
+  providerControls: boolean;
   isNativeVideo: boolean;
   allSourcesFailed: boolean;
   displayItem: Title;
@@ -561,6 +563,7 @@ export function deriveStageFlags(opts: {
     mediaEmbed: opts.media.embed,
     isNativeVideo: opts.isNativeVideo,
     isCineSrc: opts.isCineSrc,
+    providerControls: opts.providerControls,
     isEmnex: opts.isEmnex,
     allSourcesFailed: opts.allSourcesFailed,
     embedStatus: opts.embedStatus,

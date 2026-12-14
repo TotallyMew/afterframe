@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlayerPage, parsePlayerRoute, playerTitleKey } from '../PlayerPage';
+import { pickPreferredHlsLevel } from '../player/emnexController';
 import { eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider } from '../player/types';
 import type { LibraryControls } from '../library';
 
@@ -322,7 +323,127 @@ describe('PlayerPage regressions', () => {
     const src = new URL(iframe.src);
     expect(src.origin).toBe('https://cinesrc.st');
     expect(src.searchParams.get('t')).toBe('325');
+    expect(src.searchParams.get('controls')).toBe('true');
+    expect(src.searchParams.get('back')).toBe('close');
     expect(src.searchParams.get('quality')).toBe('1080');
+    expect(container.querySelector('.af-player-controls')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Return to Afterframe controls' })).toBeTruthy();
+  });
+
+  it('switches CineSrc to provider controls for fixed quality and returns to Afterframe controls on Auto', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
+        return new Response(JSON.stringify({
+          id: 1396, name: 'Breaking Bad', original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 7 }],
+        }), { status: 200 });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return new Response(JSON.stringify({
+          episodes: [{ season_number: 1, episode_number: 1, name: 'Pilot', air_date: '2008-01-20' }],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const controls = makeControls();
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e1')!} controls={controls} />);
+    const initialIframe = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    const initialSrc = new URL(initialIframe.src);
+    expect(initialSrc.searchParams.get('controls')).toBe('false');
+    expect(initialSrc.searchParams.get('quality')).toBeNull();
+    expect(container.querySelector('.af-player-controls')).not.toBeNull();
+
+    const postMessage = vi.fn();
+    Object.defineProperty(initialIframe, 'contentWindow', { value: { postMessage }, configurable: true });
+    await act(async () => {});
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: initialIframe.contentWindow,
+        data: { type: 'cinesrc:loadedmetadata', duration: 3480 },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: initialIframe.contentWindow,
+        data: { type: 'cinesrc:timeupdate', currentTime: 185, duration: 3480 },
+      }));
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '480p' }));
+
+    const qualityIframe = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      expect(new URL(node!.src).searchParams.get('controls')).toBe('true');
+      return node!;
+    });
+    const qualitySrc = new URL(qualityIframe.src);
+    expect(qualitySrc.searchParams.get('quality')).toBe('480');
+    expect(qualitySrc.searchParams.get('t')).toBe('185');
+    expect(container.querySelector('.af-player-controls')).toBeNull();
+    expect(container.querySelector('.af-video-picture')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Return to Afterframe controls' }));
+
+    const restoredIframe = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      expect(new URL(node!.src).searchParams.get('controls')).toBe('false');
+      return node!;
+    });
+    expect(new URL(restoredIframe.src).searchParams.get('quality')).toBeNull();
+    expect(container.querySelector('.af-player-controls')).not.toBeNull();
+  });
+
+  it('opens CineSrc controls directly from Playback settings while preserving timestamp', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/movie/550/playback' || url === '/api/movie/550') {
+        return new Response(JSON.stringify({
+          id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const controls = makeControls();
+    const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={controls} />);
+    const initialIframe = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    Object.defineProperty(initialIframe, 'contentWindow', { value: { postMessage: vi.fn() }, configurable: true });
+    await act(async () => {});
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: initialIframe.contentWindow,
+        data: { type: 'cinesrc:loadedmetadata', duration: 8340 },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: initialIframe.contentWindow,
+        data: { type: 'cinesrc:timeupdate', currentTime: 412, duration: 8340 },
+      }));
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'CineSrc controls (quality & servers)' }));
+
+    const providerIframe = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      expect(new URL(node!.src).searchParams.get('controls')).toBe('true');
+      return node!;
+    });
+    expect(new URL(providerIframe.src).searchParams.get('t')).toBe('412');
+    expect(container.querySelector('.af-player-controls')).toBeNull();
   });
 
   it('does not re-show Loading player or stick paused overlay when details, segments, and timeupdate arrive', async () => {
@@ -1568,5 +1689,21 @@ describe('PlayerPage regressions', () => {
 
     await waitFor(() => expect(screen.getByRole('region', { name: 'Next episode' })).toBeTruthy());
     expect(screen.getByText(/Up next · S1 E2/i)).toBeTruthy();
+  });
+
+  it('selects preferred HLS quality level on EmnexAnime streams', () => {
+    const levels = [
+      { index: 2, height: 1080 },
+      { index: 1, height: 720 },
+      { index: 0, height: 360 },
+    ];
+    expect(pickPreferredHlsLevel(levels, '')).toBe(-1);
+    expect(pickPreferredHlsLevel(levels, undefined)).toBe(-1);
+    expect(pickPreferredHlsLevel(levels, '720')).toBe(1);
+    expect(pickPreferredHlsLevel(levels, '480')).toBe(0);
+    expect(pickPreferredHlsLevel([
+      { index: 1, height: 1080 },
+      { index: 0, height: 720 },
+    ], '480')).toBe(0);
   });
 });

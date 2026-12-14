@@ -229,6 +229,7 @@ function PlayerSettingsBody({
   onEmnexAudioChange,
   onEmnexServerChange,
   onHlsLevelChange,
+  onOpenProviderSources,
 }: Readonly<{
   media: ActiveMedia;
   isEmnex?: boolean;
@@ -280,6 +281,13 @@ function PlayerSettingsBody({
       <div className="af-player-choice-group">
         {qualityOptions.map(([val, lbl]) => <button key={val} type="button" aria-pressed={quality === val} onClick={() => onQualityChange(val)}>{lbl}</button>)}
       </div>
+      <p className="af-player-hint">Fixed quality uses CineSrc&apos;s player controls.</p>
+      {onOpenProviderSources && (
+        <button type="button" className="af-player-popup-action af-player-provider-toggle" onClick={onOpenProviderSources}>
+          <span>CineSrc controls (quality &amp; servers)</span>
+          <Icon name="right" />
+        </button>
+      )}
     </div>}
     <div>
       <p className="af-meta">Auto-skip</p>

@@ -112,6 +112,19 @@ export function pickInitialSubLang(tracks: SubtitleTrack[], wantedLang: string):
   return langs[0] || '';
 }
 
+export function pickPreferredHlsLevel(
+  levels: readonly { index: number; height: number }[],
+  preferredQuality?: string,
+): number {
+  const target = preferredQuality ? Number.parseInt(preferredQuality, 10) : NaN;
+  if (!Number.isFinite(target) || target <= 0 || !levels.length) return -1;
+  const exact = levels.find(lvl => lvl.height === target);
+  if (exact) return exact.index;
+  const lower = levels.find(lvl => lvl.height <= target);
+  if (lower) return lower.index;
+  return levels[levels.length - 1].index;
+}
+
 function mergeEmnexAndExternalTracks(externalTracks: SubtitleTrack[], emnexTracks: SubtitleTrack[]): SubtitleTrack[] {
   const byUrl = new Map<string, SubtitleTrack>();
   for (const track of [...externalTracks, ...emnexTracks]) {
@@ -602,7 +615,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
             if (cancelled) return;
             manifestParsed = true;
             const seenHeights = new Set<number>();
-            const levels = hls.levels
+            const sortedLevels = hls.levels
               .map((lvl, index) => ({ index, height: lvl.height || 0 }))
               .filter(lvl => lvl.height > 0)
               .sort((a, b) => b.height - a.height)
@@ -610,10 +623,12 @@ export function useEmnexController(opts: EmnexControllerOptions) {
                 if (seenHeights.has(lvl.height)) return false;
                 seenHeights.add(lvl.height);
                 return true;
-              })
-              .map(lvl => ({ index: lvl.index, label: `${lvl.height}p` }));
+              });
+            const levels = sortedLevels.map(lvl => ({ index: lvl.index, label: `${lvl.height}p` }));
+            const initialLevel = pickPreferredHlsLevel(sortedLevels, controlsRef.current.library.preferences.quality);
+            if (initialLevel !== -1) hls.currentLevel = initialLevel;
             setHlsLevels(levels);
-            setHlsLevel(-1);
+            setHlsLevel(initialLevel);
             startPlayback();
           });
           hls.on(Hls.Events.ERROR, (_event, data) => {

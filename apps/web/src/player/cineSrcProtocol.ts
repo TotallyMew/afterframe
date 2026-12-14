@@ -310,7 +310,9 @@ function handleCineSourceUsed(data: Record<string, unknown>, ctx: CineMessageCon
   ctx.seekTargetRef.current = null;
   ctx.relativeJumpRef.current = undefined;
   ctx.restoreVolumeRef.current = true;
-  ctx.setPosition({ currentTime: 0, duration: 0, paused: ctx.pausedRef.current });
+  const resetPos = { currentTime: 0, duration: 0, paused: ctx.pausedRef.current };
+  ctx.positionRef.current = resetPos;
+  ctx.setPosition(resetPos);
 }
 
 const cineResponseHandlers: Record<string, (result: unknown, ctx: CineMessageContext) => void> = {
@@ -502,6 +504,9 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     seekTargetRef.current = null;
     seekStartedRef.current = -Infinity;
     skippedToRef.current = undefined;
+    const resetPos = { currentTime: 0, duration: 0, paused: pausedRef.current };
+    positionRef.current = resetPos;
+    setPosition(resetPos);
     setPictureVisible(false);
     setEmbedStatus({ message: 'Loading player…', canRetry: false });
 
