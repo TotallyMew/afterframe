@@ -70,6 +70,35 @@ const japaneseSubPattern = /(?:\bjapanese\b|\bcr\b|\bcrunchyroll\b|\bsub(?:bed|s
 const openSubFileIdPattern = /\/file\/(\d+)(?:\/|$)/;
 const brightGraceMs = 2500;
 const supportedFormats = new Set(['srt', 'vtt']);
+const releaseGroupNoise = new Set([
+  'dl', 'rip', 'web', 'webrip', 'webdl', 'hdtv', 'bluray', 'brrip', 'bdrip',
+  'x264', 'x265', 'h264', 'h265', 'hevc', 'avc', 'aac', 'ddp', 'ac3',
+  'hi', 'sdh', 'cc', 'forced', 'proper', 'repack',
+  'en', 'eng', 'english', 'sub', 'subs', 'srt', 'vtt', 'hd',
+  '1080p', '720p', '2160p', '4k',
+]);
+
+function cleanReleaseGroupToken(value) {
+  if (typeof value !== 'string') return '';
+  const token = value.replace(/[)\]_].*$/, '').trim().toLowerCase();
+  if (!/^[a-z0-9]{2,20}$/.test(token) || /^\d+$/.test(token)) return '';
+  if (releaseGroupNoise.has(token) || /^track\d+$/.test(token)) return '';
+  return token;
+}
+
+export function extractSubtitleReleaseGroup(release = '', explicitGroup = '') {
+  const fromExplicit = cleanReleaseGroupToken(explicitGroup);
+  if (fromExplicit) return fromExplicit;
+  if (typeof release !== 'string' || !release.trim()) return '';
+  const cleaned = release
+    .trim()
+    .replace(/\.(?:srt|vtt)$/i, '')
+    .replace(/(?:[\s._-]+(?:no[\s._-]*hi|hi|sdh|cc|forced|eng|en))+$/i, '')
+    .replace(/_track\d+$/i, '')
+    .replace(/[)\]]+$/, '');
+  const match = /-([A-Za-z0-9]{2,20})$/.exec(cleaned);
+  return match ? cleanReleaseGroupToken(match[1]) : '';
+}
 
 function matchesForcedLanguagePart(text) {
   for (const match of text.matchAll(forcedLanguagePartPattern)) {
@@ -197,10 +226,12 @@ function parseOpenSubtitleEntry(entry, title, seen) {
   const closedCaption = isClosedCaptionSubtitle(metaText);
   const dubScript = isDubScriptSubtitle(metaText);
   const fileId = openSubFileIdPattern.exec(url.pathname)?.[1] || '';
+  const releaseGroup = extractSubtitleReleaseGroup(metaParts.join(' '), entry.releaseGroup);
   return [{
     url: url.href,
     language,
     release,
+    ...(releaseGroup ? { releaseGroup } : {}),
     ...optionalTrackFlags(forced, hearingImpaired, closedCaption, dubScript),
     _fileId: fileId,
   }];
@@ -247,10 +278,12 @@ function parseBrightEntry(entry, title) {
   const hearingImpaired = Boolean(entry.isHearingImpaired) || isHearingImpairedSubtitle(metaText);
   const closedCaption = isClosedCaptionSubtitle(metaText);
   const dubScript = isDubScriptSubtitle(metaText);
+  const releaseGroup = extractSubtitleReleaseGroup(entry.release || entry.fileName || '', entry.releaseGroup);
   return {
     url: url.href,
     language: playbackLanguage(language).slice(0, 50),
     release: cleanReleaseName(entry.release || entry.fileName || ''),
+    ...(releaseGroup ? { releaseGroup } : {}),
     ...optionalTrackFlags(forced, hearingImpaired, closedCaption, dubScript),
     _fileId: extractNumericId(entry.id),
   };
@@ -275,11 +308,12 @@ async function brightSubtitles(item, episode, signal) {
 }
 
 function stripInternal(track) {
-  const { url, language, release, forced, hearingImpaired, closedCaption, dubScript, subScript } = track;
+  const { url, language, release, releaseGroup, forced, hearingImpaired, closedCaption, dubScript, subScript } = track;
   return {
     url,
     language,
     release,
+    ...(releaseGroup ? { releaseGroup } : {}),
     ...optionalTrackFlags(forced, hearingImpaired, closedCaption, dubScript, subScript),
   };
 }
@@ -354,6 +388,7 @@ function mergeSubtitleTracks(openTracks, brightTracks) {
     return stripInternal({
       ...track,
       release: track.release || match.release,
+      releaseGroup: track.releaseGroup || match.releaseGroup,
       ...optionalTrackFlags(forced, hearingImpaired, closedCaption, dubScript),
     });
   });
@@ -529,4 +564,52 @@ export async function loadSubtitle(track, signal) {
     }
   }
   return cues.sort((a, b) => a.start - b.start || a.end - b.end);
+}
+
+const subtitleAdPattern = /opensubtitles|subscene|synced|corrected|www\.|https?:/i;
+
+function normalizeDialogueLine(text) {
+  if (typeof text !== 'string') return '';
+  const normalized = text
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/^[ \t]*[A-Z][A-Z\s]{1,18}:\s*/gm, '')
+    .replace(/^[ \t]*[-–—]\s*/gm, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+  if (normalized.length < 12 || subtitleAdPattern.test(normalized)) return '';
+  return normalized;
+}
+
+function indexUniqueDialogueLines(cues) {
+  const map = new Map();
+  for (const cue of cues) {
+    const key = normalizeDialogueLine(cue?.text);
+    if (!key) continue;
+    map.set(key, map.has(key) ? null : cue.start);
+  }
+  return map;
+}
+
+export function estimateSubtitleOffset(baseCues, otherCues) {
+  if (!Array.isArray(baseCues) || !Array.isArray(otherCues) || !baseCues.length || !otherCues.length) {
+    return null;
+  }
+  const baseLines = indexUniqueDialogueLines(baseCues);
+  const otherLines = indexUniqueDialogueLines(otherCues);
+  const deltas = [];
+  for (const [line, baseStart] of baseLines) {
+    if (baseStart === null) continue;
+    const otherStart = otherLines.get(line);
+    if (typeof otherStart !== 'number') continue;
+    const delta = otherStart - baseStart;
+    if (Math.abs(delta) <= 120) deltas.push(delta);
+  }
+  if (deltas.length < 3) return null;
+  deltas.sort((a, b) => a - b);
+  const median = deltas[Math.floor(deltas.length / 2)];
+  const inliers = deltas.filter(d => Math.abs(d - median) <= 1.5).length;
+  if (inliers < 3 || inliers / deltas.length < 0.6) return null;
+  return { offset: Math.round(median * 10) / 10, matches: inliers };
 }

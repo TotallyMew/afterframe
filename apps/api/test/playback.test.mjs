@@ -153,9 +153,10 @@ test('findSubtitles enriches OpenSubtitles tracks with explicit isForced/isHeari
   try {
     const tracks = await findSubtitles({ id: 273481, type: 'movie', imdb: 'tt3397884', title: 'Sicario' }, null, AbortSignal.timeout(5000));
     assert.equal(tracks.length, 3);
-    // Non-forced full track comes first
+    // Non-forced full track comes first and preserves extracted release group
     assert.equal(tracks[0].url, 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1001');
     assert.equal(tracks[0].forced, undefined);
+    assert.equal(tracks[0].releaseGroup, 'sparks');
     // OpenSubtitles track with plain filename inherits isForced: true from secondary match on file ID 1002
     assert.equal(tracks[1].url, 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1002');
     assert.equal(tracks[1].forced, true);

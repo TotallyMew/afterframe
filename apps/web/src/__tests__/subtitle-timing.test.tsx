@@ -1,8 +1,12 @@
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findActiveCaptionText, MobileTrackCaptions, SubtitleOverlay, subtitleClockTime } from '../player/SubtitleOverlay';
-import { defaultCaptionStyle, readCaptionStyle, readCaptionTiming, readSubtitleChoice, writeSubtitleChoice, writeCaptionStyle, writeCaptionTiming } from '../player/SubtitleMenu';
-import { loadSubtitle } from '@afterframe/shared/subtitles';
+import {
+  defaultCaptionStyle, readCaptionStyle, readCaptionTiming, readSeriesReleaseGroup,
+  readSubtitleChoice, writeCaptionStyle, writeCaptionTiming, writeSeriesReleaseGroup, writeSubtitleChoice,
+} from '../player/SubtitleMenu';
+import { handleSingleKeyShortcut, type KeyboardShortcutContext } from '../player/stageShortcuts';
+import { estimateSubtitleOffset, extractSubtitleReleaseGroup, loadSubtitle } from '@afterframe/shared/subtitles';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); localStorage.clear(); });
 
@@ -151,5 +155,88 @@ describe('Subtitle synchronization', () => {
     expect(container.querySelector('.af-player-caption-top')?.textContent).toBe('Book Title');
     const bottom = container.querySelector('.af-player-caption:not(.af-player-caption-top):not(.af-player-caption-positioned)');
     expect(bottom?.textContent).toBe('What are you reading?');
+  });
+
+  it('extracts normalized release groups from filenames while ignoring format and language noise', () => {
+    expect(extractSubtitleReleaseGroup('From.S01E02.720p.WEB.h264-GOSSIP')).toBe('gossip');
+    expect(extractSubtitleReleaseGroup('From.S01E02.WEBRip.x264-ION10')).toBe('ion10');
+    expect(extractSubtitleReleaseGroup('From.S01E02.PROPER.WEBRip.x264-ION10.Hi.srt')).toBe('ion10');
+    expect(extractSubtitleReleaseGroup('From S01E02 1080p AMZN WEB-DL x265 t3nzin', 't3nzin)_Track03')).toBe('t3nzin');
+    expect(extractSubtitleReleaseGroup('Show.S01E01.WEB-DL.en.srt')).toBe('');
+  });
+
+  it('estimates true dialogue timing offset across SDH tags, speaker prefixes, and ad cues', () => {
+    const base = [
+      { start: 10, end: 13, text: 'We have to leave before dark falls.' },
+      { start: 25, end: 28, text: 'Nobody goes into the woods at night.' },
+      { start: 40, end: 43, text: 'Did you hear something outside the door?' },
+      { start: 60, end: 64, text: 'Keep the talisman hanging by the entrance.' },
+    ];
+    const shifted = [
+      { start: 2, end: 5, text: 'Downloaded from OpenSubtitles.org' },
+      { start: 18.1, end: 21, text: '[dramatic music] BOYD: We have to leave before dark falls.' },
+      { start: 33.0, end: 36, text: '- Nobody goes into the woods at night.' },
+      { start: 48.0, end: 51, text: 'Did you hear something outside the door? (panting)' },
+      { start: 68.2, end: 72, text: 'Keep the talisman hanging by the entrance.' },
+    ];
+    const diff = estimateSubtitleOffset(base, shifted);
+    expect(diff).not.toBeNull();
+    expect(diff!.offset).toBeCloseTo(8, 0);
+    expect(diff!.matches).toBe(4);
+    expect(estimateSubtitleOffset(base, base)).toEqual({ offset: 0, matches: 4 });
+    expect(estimateSubtitleOffset(base.slice(0, 2), shifted)).toBeNull();
+  });
+
+  it('isolates remembered series release groups by series, provider, source, and language', () => {
+    const scope = JSON.stringify(['tv-124364', 'cinesrc', 'server-a', 'english']);
+    writeSeriesReleaseGroup(scope, 'ion10');
+    expect(readSeriesReleaseGroup(scope)).toBe('ion10');
+    expect(readSeriesReleaseGroup(JSON.stringify(['tv-999999', 'cinesrc', 'server-a', 'english']))).toBeNull();
+    expect(readSeriesReleaseGroup(JSON.stringify(['tv-124364', 'emnex', 'server-a', 'english']))).toBeNull();
+    expect(readSeriesReleaseGroup(JSON.stringify(['tv-124364', 'cinesrc', 'server-b', 'english']))).toBeNull();
+    expect(readSeriesReleaseGroup(JSON.stringify(['tv-124364', 'cinesrc', 'server-a', 'spanish']))).toBeNull();
+  });
+
+  it('nudges subtitle offset with G/H shortcuts and Shift+G/H when subtitles are active', () => {
+    const nudgeSubtitleOffset = vi.fn();
+    const baseCtx = {
+      singleKeyEnabled: true,
+      externalControls: false,
+      activeSegment: undefined,
+      activeCues: { url: 'sub.srt', cues: [] },
+      nativeCaptionsOn: false,
+      mediaEmbed: true,
+      hasNativeCaptions: false,
+      preferredSubtitleLang: 'English',
+      positionRef: { current: { currentTime: 10, duration: 100, paused: false } },
+      endedRef: { current: false },
+      mutedRef: { current: false },
+      volumeRef: { current: 1 },
+      lastVolumeRef: { current: 1 },
+      adjacentRef: { current: { ready: true } },
+      onNavigateEpisodeRef: { current: vi.fn() },
+      subDownloadRef: { current: null },
+      videoRef: { current: null },
+      sendCommand: vi.fn(),
+      jumpPlayback: vi.fn(),
+      updateAudio: vi.fn(),
+      showFeedback: vi.fn(),
+      skipSegment: vi.fn(),
+      toggleFullscreen: vi.fn(),
+      setActiveCues: vi.fn(),
+      setNativeCaptionsOn: vi.fn(),
+      loadEmbedSubtitles: vi.fn(async () => {}),
+      nudgeSubtitleOffset,
+    } as unknown as KeyboardShortcutContext;
+
+    handleSingleKeyShortcut(new KeyboardEvent('keydown', { key: 'g' }), 'g', baseCtx);
+    handleSingleKeyShortcut(new KeyboardEvent('keydown', { key: 'h' }), 'h', baseCtx);
+    handleSingleKeyShortcut(new KeyboardEvent('keydown', { key: 'G', shiftKey: true }), 'g', baseCtx);
+    handleSingleKeyShortcut(new KeyboardEvent('keydown', { key: 'H', shiftKey: true }), 'h', baseCtx);
+    expect(nudgeSubtitleOffset.mock.calls).toEqual([[-0.5], [0.5], [-5], [5]]);
+
+    nudgeSubtitleOffset.mockClear();
+    handleSingleKeyShortcut(new KeyboardEvent('keydown', { key: 'g' }), 'g', { ...baseCtx, activeCues: null });
+    expect(nudgeSubtitleOffset).not.toHaveBeenCalled();
   });
 });

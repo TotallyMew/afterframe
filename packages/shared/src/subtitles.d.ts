@@ -2,11 +2,17 @@ export interface SubtitleTrack {
   url: string;
   language: string;
   release: string;
+  releaseGroup?: string;
   forced?: boolean;
   hearingImpaired?: boolean;
   closedCaption?: boolean;
   dubScript?: boolean;
   subScript?: boolean;
+}
+
+export interface SubtitleTimingDiff {
+  offset: number;
+  matches: number;
 }
 
 export interface SubtitleCuePosition {
@@ -30,6 +36,8 @@ export function isForcedSubtitle(text?: string, title?: string): boolean;
 export function isHearingImpairedSubtitle(text?: string): boolean;
 export function isClosedCaptionSubtitle(text?: string): boolean;
 export function isDubScriptSubtitle(text?: string): boolean;
+export function extractSubtitleReleaseGroup(release?: string, explicitGroup?: string): string;
+export function estimateSubtitleOffset(baseCues: SubtitleCue[], otherCues: SubtitleCue[]): SubtitleTimingDiff | null;
 export function orderTracksForAudio(
   tracks: SubtitleTrack[],
   options: { language: string; preferDubCaptions?: boolean },

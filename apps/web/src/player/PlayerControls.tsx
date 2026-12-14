@@ -11,7 +11,7 @@ import type { LibraryControls } from '../library';
 import { PlayerGlyph } from './PlayerGlyph';
 import { PlayerPortal, PlayerScrollArea } from './PlayerViewport';
 import { formatClock } from './route';
-import { SubtitleMenu, type CaptionStyle } from './SubtitleMenu';
+import { SubtitleMenu, type CaptionStyle, type TrackTimingComparison } from './SubtitleMenu';
 import { segmentNames, speedOptions, type ActiveMedia, type EmnexAvailableTypes, type EmnexServerOption, type VideoWithAudioTracks } from './types';
 
 interface PlayerControlsProps {
@@ -52,6 +52,9 @@ interface PlayerControlsProps {
   rememberSubtitles: boolean;
   preferredSubtitleLang?: string;
   captionStyle: CaptionStyle;
+  trackTimings?: Record<string, TrackTimingComparison>;
+  comparingTimings?: boolean;
+  onCompareTimings?: () => void;
   controlsBarRef: RefObject<HTMLElement | null>;
   markersRef: RefObject<HTMLDivElement | null>;
   audioMenuRef: RefObject<HTMLDetailsElement | null>;
@@ -672,7 +675,8 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
     ended, volume, muted, volumePct, lastVolume, speed, isFullscreen, useMobileSheets,
     theatreMode, hasEpisodesDrawer, episodesOpen, adjacent, nativeAudioTracks, activeCues,
     nativeCaptionsOn, subTracks, subLang, subStatus, rememberSubtitles, preferredSubtitleLang,
-    captionStyle, controlsBarRef, markersRef, audioMenuRef, subtitleMenuRef, settingsMenuRef, videoRef,
+    captionStyle, trackTimings, comparingTimings, onCompareTimings,
+    controlsBarRef, markersRef, audioMenuRef, subtitleMenuRef, settingsMenuRef, videoRef,
     onRevealControls, onScrubStart, onSeekChange, onSeekHover, onSeekPreviewClear,
     onSendCommand, onJumpPlayback, onUpdateAudio, onCloseOtherMenus, onOpenSubtitles, onTurnOffSubtitles,
     onEnableNativeSubtitles, onSelectSubLang, onChooseSubTrack, onChangeCaptionStyle, onSpeedChange,
@@ -779,6 +783,9 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
           rememberSubtitles={rememberSubtitles}
           preferredLanguage={preferredSubtitleLang}
           captionStyle={captionStyle}
+          trackTimings={trackTimings}
+          comparingTimings={comparingTimings}
+          onCompareTimings={onCompareTimings}
           controls={controls}
           onOpen={onOpenSubtitles}
           onTurnOff={onTurnOffSubtitles}

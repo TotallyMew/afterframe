@@ -36,6 +36,7 @@ export interface KeyboardShortcutContext {
   setActiveCues: (cues: { url: string; cues: SubtitleCue[] } | null) => void;
   setNativeCaptionsOn: (on: boolean) => void;
   loadEmbedSubtitles: (autoSelectLang?: string) => Promise<void>;
+  nudgeSubtitleOffset?: (delta: number) => void;
 }
 
 export function isShortcutBlocked(event: KeyboardEvent): boolean {
@@ -177,6 +178,12 @@ export function handleSingleKeyShortcut(event: KeyboardEvent, key: string, ctx: 
   if (key === 'c' && !ctx.externalControls && (ctx.mediaEmbed || ctx.hasNativeCaptions)) {
     event.preventDefault();
     toggleCaptionShortcut(ctx);
+    return;
+  }
+  if ((key === 'g' || key === 'h') && !ctx.externalControls && (ctx.activeCues || ctx.nativeCaptionsOn) && ctx.nudgeSubtitleOffset) {
+    event.preventDefault();
+    const step = event.shiftKey ? 5 : 0.5;
+    ctx.nudgeSubtitleOffset(key === 'g' ? -step : step);
     return;
   }
   if (ctx.positionRef.current.duration <= 0) return;

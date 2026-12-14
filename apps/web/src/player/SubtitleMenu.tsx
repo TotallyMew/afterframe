@@ -40,6 +40,13 @@ export function writeCaptionStyle(style: CaptionStyle) {
 }
 
 const captionTimingKey = 'afterframe.captionTiming';
+const seriesGroupKey = 'afterframe.subtitleSeriesGroup';
+export const SUBTITLE_OFFSET_LIMIT = 30;
+
+export type TrackTimingComparison =
+  | { status: 'diff'; offset: number; matches: number }
+  | { status: 'same'; matches: number }
+  | { status: 'unknown' };
 
 export function readSubtitleChoice(scope: string): string | null {
   try { const url = JSON.parse(localStorage.getItem('afterframe.subtitleChoices') || '{}')[scope]; return typeof url === 'string' ? url : null; }
@@ -55,11 +62,32 @@ export function writeSubtitleChoice(scope: string, url: string): void {
   } catch { /* Storage unavailable */ }
 }
 
+export function readSeriesReleaseGroup(scope: string): string | null {
+  try {
+    const group = JSON.parse(localStorage.getItem(seriesGroupKey) || '{}')[scope];
+    return typeof group === 'string' && group ? group : null;
+  } catch { return null; }
+}
+
+export function writeSeriesReleaseGroup(scope: string, group: string): void {
+  if (!group) return;
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(seriesGroupKey) || '{}');
+    const entries = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? Object.entries(raw).filter(([storedKey]) => storedKey !== scope)
+      : [];
+    entries.push([scope, group]);
+    localStorage.setItem(seriesGroupKey, JSON.stringify(Object.fromEntries(entries.slice(-100))));
+  } catch { /* Storage unavailable */ }
+}
+
 export function readCaptionTiming(key: string): Pick<CaptionStyle, 'offset' | 'timingRate'> {
   try {
     const raw = JSON.parse(localStorage.getItem(captionTimingKey) || '{}')[key];
     return {
-      offset: typeof raw?.offset === 'number' && Number.isFinite(raw.offset) ? Math.max(-15, Math.min(15, raw.offset)) : 0,
+      offset: typeof raw?.offset === 'number' && Number.isFinite(raw.offset)
+        ? Math.max(-SUBTITLE_OFFSET_LIMIT, Math.min(SUBTITLE_OFFSET_LIMIT, raw.offset))
+        : 0,
       timingRate: typeof raw?.timingRate === 'number' && Number.isFinite(raw.timingRate) ? Math.max(0.9, Math.min(1.1, raw.timingRate)) : 1,
     };
   } catch { return { offset: 0, timingRate: 1 }; }
@@ -98,6 +126,58 @@ const captionBgOptions: readonly (readonly [CaptionBg, string])[] = [
   ['shadow', 'Shadow'],
 ];
 
+function clampSubtitleOffset(value: number): number {
+  const rounded = Math.round(value * 10) / 10;
+  return Math.max(-SUBTITLE_OFFSET_LIMIT, Math.min(SUBTITLE_OFFSET_LIMIT, rounded));
+}
+
+function formatOffsetValue(offset: number): string {
+  return `${offset > 0 ? '+' : ''}${offset.toFixed(1)}s`;
+}
+
+function formatTimingSeconds(seconds: number): string {
+  const rounded = Math.round(seconds * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}s` : `${rounded.toFixed(1)}s`;
+}
+
+function formatTimingBadge(timing?: TrackTimingComparison): { label: string; kind: 'later' | 'earlier' | 'same' } | null {
+  if (!timing || timing.status === 'unknown') return null;
+  if (timing.status === 'same' || Math.abs(timing.offset) < 0.5) {
+    return { label: 'Same timing', kind: 'same' };
+  }
+  if (timing.offset >= 0.5) {
+    return { label: `+${formatTimingSeconds(timing.offset)} later`, kind: 'later' };
+  }
+  return { label: `−${formatTimingSeconds(Math.abs(timing.offset))} earlier`, kind: 'earlier' };
+}
+
+function pickSuggestedCut(
+  tracks: SubtitleTrack[],
+  activeUrl: string | undefined,
+  trackTimings: Record<string, TrackTimingComparison> | undefined,
+): { track: SubtitleTrack; badge: { label: string; kind: 'later' | 'earlier' | 'same' } } | null {
+  if (!trackTimings) return null;
+  const candidates = tracks
+    .filter(track => track.url !== activeUrl)
+    .map(track => ({ track, timing: trackTimings[track.url] }))
+    .filter((item): item is { track: SubtitleTrack; timing: Extract<TrackTimingComparison, { status: 'diff' }> } =>
+      item.timing?.status === 'diff' && Math.abs(item.timing.offset) >= 0.5,
+    );
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    const aPlain = Number(Boolean(a.track.hearingImpaired || a.track.closedCaption || a.track.forced));
+    const bPlain = Number(Boolean(b.track.hearingImpaired || b.track.closedCaption || b.track.forced));
+    if (aPlain !== bPlain) return aPlain - bPlain;
+    const aLater = Number(a.timing.offset > 0);
+    const bLater = Number(b.timing.offset > 0);
+    if (aLater !== bLater) return bLater - aLater;
+    return Math.abs(a.timing.offset) - Math.abs(b.timing.offset);
+  });
+  const best = candidates[0];
+  const badge = formatTimingBadge(best.timing);
+  return badge ? { track: best.track, badge } : null;
+}
+
 function SubtitleStylePanel({
   captionStyle,
   onChangeCaptionStyle,
@@ -105,10 +185,9 @@ function SubtitleStylePanel({
   captionStyle: CaptionStyle;
   onChangeCaptionStyle: (next: CaptionStyle) => void;
 }>) {
-  const formattedOffset = `${captionStyle.offset > 0 ? '+' : ''}${captionStyle.offset.toFixed(1)}s`;
+  const formattedOffset = formatOffsetValue(captionStyle.offset);
   const stepOffset = (delta: number) => {
-    const rounded = Math.round((captionStyle.offset + delta) * 10) / 10;
-    onChangeCaptionStyle({ ...captionStyle, offset: Math.max(-15, Math.min(15, rounded)) });
+    onChangeCaptionStyle({ ...captionStyle, offset: clampSubtitleOffset(captionStyle.offset + delta) });
   };
 
   return <div className="af-sub-style-panel" role="tabpanel" id="af-sub-panel-style" aria-labelledby="af-sub-tab-style">
@@ -163,22 +242,25 @@ function SubtitleTrackOption({
   track,
   index,
   selected,
+  timing,
   onChooseTrack,
 }: Readonly<{
   track: SubtitleTrack;
   index: number;
   selected: boolean;
+  timing?: TrackTimingComparison;
   onChooseTrack: (track: SubtitleTrack) => void;
 }>) {
   const cc = Boolean(track.closedCaption) || /\bcc\b|\bclosed[\s._-]+captions?\b/i.test(track.release || '');
   const dub = Boolean(track.dubScript);
   const sdh = Boolean(track.hearingImpaired) && !cc;
   const jpSub = Boolean(track.subScript) && !track.forced && !dub && !cc && !sdh;
+  const badge = selected ? null : formatTimingBadge(timing);
   const releaseId = `af-sub-release-${index}`;
-  const hasBadges = Boolean(track.forced || cc || sdh || dub || jpSub);
+  const hasBadges = Boolean(track.forced || cc || sdh || dub || jpSub || badge);
   return (
     <button type="button" className="af-subtitle-choice" aria-pressed={selected}
-      aria-label={[`${track.language} · Track ${index + 1}`, dub && 'Dub', track.forced && 'Forced', cc && 'CC', sdh && 'SDH', jpSub && 'JP Sub'].filter(Boolean).join(' ')}
+      aria-label={[`${track.language} · Track ${index + 1}`, dub && 'Dub', track.forced && 'Forced', cc && 'CC', sdh && 'SDH', jpSub && 'JP Sub', badge?.label].filter(Boolean).join(' ')}
       aria-describedby={track.release ? releaseId : undefined}
       title={track.release || undefined}
       onClick={() => onChooseTrack(track)}>
@@ -191,6 +273,7 @@ function SubtitleTrackOption({
             {cc && <span className="af-subtitle-badge" title="Closed captions">CC</span>}
             {sdh && <span className="af-subtitle-badge" title="Subtitles for the deaf and hard of hearing">SDH</span>}
             {jpSub && <span className="af-subtitle-badge" title="Translated from Japanese audio; wording may differ from English dub">JP Sub</span>}
+            {badge && <span className={`af-subtitle-badge af-subtitle-badge-${badge.kind}`}>{badge.label}</span>}
           </span>
         )}
       </span>
@@ -251,6 +334,11 @@ function SubtitleTracksPanel({
   tracksForLang,
   activeCuesUrl,
   subStatus,
+  captionStyle,
+  trackTimings,
+  comparingTimings,
+  onCompareTimings,
+  onChangeCaptionStyle,
   onEnableNative,
   onSelectLanguage,
   onForcedOnlyChange,
@@ -272,6 +360,11 @@ function SubtitleTracksPanel({
   tracksForLang: SubtitleTrack[];
   activeCuesUrl?: string;
   subStatus: string;
+  captionStyle: CaptionStyle;
+  trackTimings?: Record<string, TrackTimingComparison>;
+  comparingTimings?: boolean;
+  onCompareTimings?: () => void;
+  onChangeCaptionStyle: (next: CaptionStyle) => void;
   onEnableNative: () => void;
   onSelectLanguage: (lang: string) => void;
   onForcedOnlyChange: (next: boolean) => void;
@@ -279,6 +372,10 @@ function SubtitleTracksPanel({
   onTurnOff: () => void;
 }>) {
   const visibleTracks = showForcedFilter && forcedOnly ? tracksForLang.filter(track => track.forced) : tracksForLang;
+  const suggestedCut = pickSuggestedCut(visibleTracks, activeCuesUrl, trackTimings);
+  const stepQuickOffset = (delta: number) => {
+    onChangeCaptionStyle({ ...captionStyle, offset: clampSubtitleOffset(captionStyle.offset + delta) });
+  };
   const offOption = <button type="button" className="af-subtitle-choice" aria-pressed={!active} onClick={onTurnOff}>
     <span className="af-subtitle-choice-main"><span className="af-subtitle-choice-label">Subtitles off</span></span>
     {!active && <Icon name="check" />}
@@ -307,8 +404,35 @@ function SubtitleTracksPanel({
         onSelectLanguage(language);
       }} options={orderedLanguages.map(language => ({ value: language, label: language }))} />
     </div>}
+    {activeCuesUrl && (
+      <div className="af-subtitle-quick-sync" role="group" aria-label="Quick subtitle sync">
+        <div className="af-subtitle-quick-sync-head">
+          <span className="af-meta">Quick sync</span>
+          <output className="af-tabular af-sub-sync-val">{formatOffsetValue(captionStyle.offset)}</output>
+        </div>
+        <div className="af-subtitle-quick-sync-actions">
+          <button type="button" aria-label="Shift subtitles 5 seconds earlier" onClick={() => stepQuickOffset(-5)}>−5s</button>
+          <button type="button" aria-label="Shift subtitles 0.5 seconds earlier" onClick={() => stepQuickOffset(-0.5)}>−0.5s</button>
+          <button type="button" aria-label="Shift subtitles 0.5 seconds later" onClick={() => stepQuickOffset(0.5)}>+0.5s</button>
+          <button type="button" aria-label="Shift subtitles 5 seconds later" onClick={() => stepQuickOffset(5)}>+5s</button>
+          <button type="button" aria-label="Reset subtitle offset" disabled={captionStyle.offset === 0} onClick={() => onChangeCaptionStyle({ ...captionStyle, offset: 0 })}>Reset</button>
+        </div>
+      </div>
+    )}
     <section className="af-subtitle-versions" aria-label="Subtitle versions">
-      <p className="af-meta">{visibleTracks.length} {visibleTracks.length === 1 ? 'track' : 'tracks'}</p>
+      <div className="af-subtitle-versions-head">
+        <p className="af-meta">{visibleTracks.length} {visibleTracks.length === 1 ? 'track' : 'tracks'}</p>
+        {activeCuesUrl && visibleTracks.length > 1 && onCompareTimings && (
+          <button type="button" className="af-subtitle-compare-btn" disabled={comparingTimings} onClick={onCompareTimings}>
+            {comparingTimings ? 'Comparing…' : 'Compare timings'}
+          </button>
+        )}
+      </div>
+      {suggestedCut && (
+        <button type="button" className="af-subtitle-cut-suggestion" onClick={() => onChooseTrack(suggestedCut.track)}>
+          Try {suggestedCut.badge.label} cut
+        </button>
+      )}
       {showForcedFilter && <div className="af-player-choice-group af-subtitle-filter" role="group" aria-label="Filter subtitle tracks">
         <button type="button" aria-pressed={!forcedOnly} onClick={() => onForcedOnlyChange(false)}>
           All ({tracksForLangCount})
@@ -324,6 +448,7 @@ function SubtitleTracksPanel({
             track={track}
             index={tracksForLang.indexOf(track)}
             selected={activeCuesUrl === track.url}
+            timing={trackTimings?.[track.url]}
             onChooseTrack={onChooseTrack}
           />
         ))}
@@ -369,6 +494,9 @@ export function SubtitleMenu({
   rememberSubtitles,
   preferredLanguage,
   captionStyle,
+  trackTimings,
+  comparingTimings,
+  onCompareTimings,
   controls,
   onOpen,
   onTurnOff,
@@ -389,6 +517,9 @@ export function SubtitleMenu({
   rememberSubtitles: boolean;
   preferredLanguage?: string;
   captionStyle: CaptionStyle;
+  trackTimings?: Record<string, TrackTimingComparison>;
+  comparingTimings?: boolean;
+  onCompareTimings?: () => void;
   controls: LibraryControls;
   onOpen: (target?: HTMLDetailsElement) => void;
   onTurnOff: () => void;
@@ -430,6 +561,11 @@ export function SubtitleMenu({
         tracksForLang={tracksForLang}
         activeCuesUrl={activeCues?.url}
         subStatus={subStatus}
+        captionStyle={captionStyle}
+        trackTimings={trackTimings}
+        comparingTimings={comparingTimings}
+        onCompareTimings={onCompareTimings}
+        onChangeCaptionStyle={onChangeCaptionStyle}
         onEnableNative={onEnableNative}
         onSelectLanguage={onSelectLanguage}
         onForcedOnlyChange={setForcedOnly}

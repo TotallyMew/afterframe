@@ -20,6 +20,7 @@ const groups = [
       { keys: ['↑', '↓'], label: 'Volume up or down 10%' },
       { keys: ['M'], label: 'Mute or unmute audio' },
       { keys: ['C'], label: 'Toggle subtitles' },
+      { keys: ['G', 'H'], label: 'Shift subtitles earlier or later (Shift for 5s)' },
       { keys: ['S'], label: 'Skip active intro, recap, or credits' },
       { keys: ['T'], label: 'Toggle theatre mode' },
       { keys: ['E'], label: 'Toggle episodes drawer' },

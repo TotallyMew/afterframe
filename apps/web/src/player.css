@@ -825,9 +825,9 @@
 .af-player-language { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--af-secondary-ink); font-size: var(--af-type-caption); }
 .af-player-language-select { min-width: 0; width: min(11rem, 66%); }
 .af-player-language-select .af-select-trigger { width: 100%; min-width: 0; }
-.af-subtitle-tracks-panel { display: grid; gap: var(--af-space-3); min-width: 0; }
-.af-subtitle-popup .af-subtitle-tracks-panel { min-height: 0; grid-template-rows: auto auto minmax(0, 1fr); }
-.af-subtitle-popup .af-subtitle-versions { display: flex; flex-direction: column; min-height: 0; }
+.af-subtitle-tracks-panel { display: flex; flex-direction: column; gap: var(--af-space-3); min-width: 0; }
+.af-subtitle-popup .af-subtitle-tracks-panel { min-height: 0; }
+.af-subtitle-popup .af-subtitle-versions { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .af-subtitle-popup .af-sub-style-panel { min-height: 0; overflow-y: auto; }
 .af-subtitle-off .af-subtitle-choice { width: 100%; }
 .af-subtitle-tracks-panel .af-player-language { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; align-items: stretch; gap: 8px; }
@@ -858,7 +858,46 @@
 @media (prefers-reduced-motion: reduce) {
   .af-subtitle-select-portal .af-select-popup { transition: none; }
 }
-.af-subtitle-versions { display: grid; gap: 12px; min-width: 0; }
+.af-subtitle-versions { display: grid; gap: 10px; min-width: 0; }
+.af-subtitle-versions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.af-subtitle-compare-btn {
+  padding: 4px 8px;
+  border: 1px solid var(--af-hairline-strong);
+  border-radius: var(--af-radius-sm);
+  background: var(--af-raised);
+  color: var(--af-ink);
+  font-size: var(--af-type-caption);
+  font-weight: 500;
+  line-height: 1.2;
+}
+.af-subtitle-compare-btn:hover:not(:disabled) { border-color: var(--af-selection); color: var(--af-selection); }
+.af-subtitle-compare-btn:disabled { opacity: 0.6; cursor: wait; }
+.af-subtitle-quick-sync { display: grid; gap: 6px; padding: 8px; border-radius: var(--af-radius); background: var(--af-raised); }
+.af-subtitle-quick-sync-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.af-subtitle-quick-sync-actions { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.af-subtitle-quick-sync-actions button {
+  min-height: 28px;
+  padding: 2px 4px;
+  border: 1px solid var(--af-hairline-strong);
+  border-radius: var(--af-radius-sm);
+  background: transparent;
+  color: var(--af-ink);
+  font-size: var(--af-type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.af-subtitle-quick-sync-actions button:hover:not(:disabled) { background: var(--af-selection-fill); border-color: var(--af-selection); color: var(--af-selection); }
+.af-subtitle-quick-sync-actions button:disabled { opacity: 0.45; }
+.af-subtitle-cut-suggestion {
+  padding: 7px 10px;
+  border: 1px solid var(--af-selection);
+  border-radius: var(--af-radius);
+  background: var(--af-selection-fill);
+  color: var(--af-selection);
+  font-size: var(--af-type-caption);
+  font-weight: 600;
+  text-align: left;
+}
+.af-subtitle-cut-suggestion:hover { filter: brightness(1.08); }
 .af-subtitle-filter { margin-top: 0; }
 .af-subtitle-tracks { display: grid; align-content: start; grid-auto-rows: max-content; flex: 0 1 auto; min-height: 0; gap: 4px; max-height: 204px; padding: 2px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--af-divider) transparent; }
 .af-subtitle-tracks:empty { display: none; }
@@ -883,6 +922,9 @@
   letter-spacing: 0;
   line-height: 1.4;
 }
+.af-subtitle-badge-later,
+.af-subtitle-badge-earlier { background: var(--af-selection-fill); color: var(--af-selection); }
+.af-subtitle-badge-same { color: var(--af-secondary-ink); }
 .af-subtitle-choice:hover { background: var(--af-raised); }
 .af-subtitle-choice[aria-pressed='true'] { background: var(--af-selection-fill); color: var(--af-selection); }
 .af-subtitle-choice:focus-visible { outline: 2px solid var(--af-focus); outline-offset: -2px; }
@@ -1608,7 +1650,9 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   min-height: var(--af-touch-control);
   font-size: var(--af-type-secondary);
 }
-.af-player-sheet .af-subtitle-filter button { min-height: var(--af-touch-control); }
+.af-player-sheet .af-subtitle-filter button,
+.af-player-sheet .af-subtitle-quick-sync-actions button,
+.af-player-sheet .af-subtitle-compare-btn { min-height: var(--af-touch-control); }
 @container (max-width: 480px) {
   .af-player-lower { top: 0; align-content: end; }
   .af-player-skip { position: absolute; top: 8px; right: 12px; margin: 0; }

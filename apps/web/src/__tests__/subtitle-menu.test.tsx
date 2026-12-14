@@ -2,13 +2,29 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { createRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryControls } from '../library';
-import { defaultCaptionStyle, SubtitleMenu } from '../player/SubtitleMenu';
+import { defaultCaptionStyle, SubtitleMenu, type TrackTimingComparison } from '../player/SubtitleMenu';
 import type { VideoWithAudioTracks } from '../player/types';
 import type { SubtitleTrack } from '@afterframe/shared/subtitles';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-function mountMenu({ mobile = false, native = false, remember = true, tracks = [{ url: 'https://example.com/en.vtt', language: 'English', release: 'English subtitles' }] }: { mobile?: boolean; native?: boolean; remember?: boolean; tracks?: SubtitleTrack[] } = {}) {
+function mountMenu({
+  mobile = false,
+  native = false,
+  remember = true,
+  tracks = [{ url: 'https://example.com/en.vtt', language: 'English', release: 'English subtitles' }],
+  trackTimings,
+  comparingTimings,
+  onCompareTimings,
+}: {
+  mobile?: boolean;
+  native?: boolean;
+  remember?: boolean;
+  tracks?: SubtitleTrack[];
+  trackTimings?: Record<string, TrackTimingComparison>;
+  comparingTimings?: boolean;
+  onCompareTimings?: () => void;
+} = {}) {
   const setPreference = vi.fn(async () => true);
   const nativeTrack = { mode: 'showing', language: 'en', label: 'English' };
   const videoRef = { current: { textTracks: [nativeTrack] } as unknown as VideoWithAudioTracks };
@@ -20,7 +36,8 @@ function mountMenu({ mobile = false, native = false, remember = true, tracks = [
     return <SubtitleMenu menuRef={createRef()} videoRef={videoRef} isEmbed={!native} useMobileSheets={mobile}
       activeCues={!native && active ? { url: chosen, cues: [] } : null} nativeCaptionsOn={native && active}
       subTracks={tracks} subLang={language} subStatus="" rememberSubtitles={remember} preferredLanguage="en"
-      captionStyle={captionStyle} controls={{ setPreference } as unknown as LibraryControls}
+      captionStyle={captionStyle} trackTimings={trackTimings} comparingTimings={comparingTimings} onCompareTimings={onCompareTimings}
+      controls={{ setPreference } as unknown as LibraryControls}
       onOpen={() => {}} onTurnOff={() => setActive(false)} onEnableNative={() => setActive(true)} onSelectLanguage={setLanguage}
       onChooseTrack={track => { setChosen(track.url); setActive(true); }} onChangeCaptionStyle={setCaptionStyle} />;
   }
@@ -136,5 +153,37 @@ describe('Subtitle off list option', () => {
     fireEvent.click(screen.getByRole('button', { name: 'English (auto-generated)' }));
     expect(nativeTrack.mode).toBe('showing');
     expect(screen.getByRole('button', { name: 'Subtitles off' }).getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('renders inline quick sync controls on the Tracks tab', () => {
+    mountMenu();
+    fireEvent.click(screen.getByRole('button', { name: 'Shift subtitles 5 seconds later' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Shift subtitles 0.5 seconds later' }));
+    expect(screen.getByText('+5.5s')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset subtitle offset' }));
+    expect(screen.getByText('0.0s')).toBeTruthy();
+  });
+
+  it('compares subtitle track timings, displays diff badges, and switches on 1-click cut suggestion', () => {
+    const onCompareTimings = vi.fn();
+    const tracks: SubtitleTrack[] = [
+      { url: 'https://example.com/gossip.srt', language: 'English', release: 'From.S01E02.720p.WEB.h264-GOSSIP' },
+      { url: 'https://example.com/t3nzin.srt', language: 'English', release: 'From.S01E02.1080p.AMZN.WEB-DL-t3nzin' },
+      { url: 'https://example.com/ion10.srt', language: 'English', release: 'From.S01E02.WEBRip.x264-ION10' },
+    ];
+    mountMenu({
+      tracks,
+      onCompareTimings,
+      trackTimings: {
+        'https://example.com/t3nzin.srt': { status: 'same', matches: 12 },
+        'https://example.com/ion10.srt': { status: 'diff', offset: 8, matches: 15 },
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Compare timings' }));
+    expect(onCompareTimings).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Same timing')).toBeTruthy();
+    expect(screen.getByText('+8s later')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try +8s later cut' }));
+    expect(screen.getByRole('button', { name: 'English · Track 3' }).getAttribute('aria-pressed')).toBe('true');
   });
 });

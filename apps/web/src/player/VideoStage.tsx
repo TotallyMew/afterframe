@@ -4,7 +4,11 @@ import {
   bufferedIntervals, preferenceDefaults, viewingSession,
   type PlaybackPosition, type SkipSegment, type ViewingSession,
 } from '@afterframe/shared/playback';
-import { findSubtitles, loadSubtitle, orderTracksForAudio, playbackLanguage, samePlaybackLanguage, type SubtitleCue, type SubtitleTrack } from '@afterframe/shared/subtitles';
+import {
+  estimateSubtitleOffset, extractSubtitleReleaseGroup, findSubtitles, loadSubtitle,
+  orderTracksForAudio, playbackLanguage, samePlaybackLanguage,
+  type SubtitleCue, type SubtitleTrack,
+} from '@afterframe/shared/subtitles';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { EpisodePosition, Title } from '../catalog';
 import type { LibraryControls } from '../library';
@@ -24,7 +28,11 @@ import {
   handleCoreShortcutKey, handleSingleKeyShortcut, isShortcutBlocked,
   type KeyboardShortcutContext,
 } from './stageShortcuts';
-import { readCaptionStyle, readCaptionTiming, readSubtitleChoice, writeSubtitleChoice, writeCaptionStyle, writeCaptionTiming, type CaptionStyle } from './SubtitleMenu';
+import {
+  readCaptionStyle, readCaptionTiming, readSeriesReleaseGroup, readSubtitleChoice,
+  SUBTITLE_OFFSET_LIMIT, writeCaptionStyle, writeCaptionTiming, writeSeriesReleaseGroup, writeSubtitleChoice,
+  type CaptionStyle, type TrackTimingComparison,
+} from './SubtitleMenu';
 import { MobileTrackCaptions, SubtitleOverlay } from './SubtitleOverlay';
 import {
   aniflowOrigin, animePlayers, bingeOrigin, cineSrcOrigin,
@@ -272,6 +280,8 @@ export function VideoStage({
   const [subTracks, setSubTracks] = useState<SubtitleTrack[] | null>(null);
   const [subLang, setSubLang] = useState('');
   const [subStatus, setSubStatus] = useState('');
+  const [trackTimings, setTrackTimings] = useState<Record<string, TrackTimingComparison>>({});
+  const [comparingTimings, setComparingTimings] = useState(false);
   const [activeCues, setActiveCues] = useState<{ url: string; cues: SubtitleCue[] } | null>(null);
   const activeCuesRef = useRef(activeCues);
   activeCuesRef.current = activeCues;
@@ -286,6 +296,8 @@ export function VideoStage({
       ...(syncedCaptionBg ? { bg: syncedCaptionBg } : {}),
     };
   });
+  const captionStyleRef = useRef(captionStyle);
+  captionStyleRef.current = captionStyle;
   useEffect(() => {
     if (!syncedCaptionSize && !syncedCaptionBg) return;
     setCaptionStyle(current => ({
@@ -708,6 +720,18 @@ export function VideoStage({
     if (track) writeCaptionTiming(JSON.stringify([media.progressKey, provider, source, track]), next);
   }, [activeCues?.url, media.progressKey, provider, emnexStream?.provider, controls]);
 
+  const nudgeSubtitleOffset = useCallback((delta: number) => {
+    const current = captionStyleRef.current;
+    const nextOffset = Math.max(
+      -SUBTITLE_OFFSET_LIMIT,
+      Math.min(SUBTITLE_OFFSET_LIMIT, Math.round((current.offset + delta) * 10) / 10),
+    );
+    handleCaptionStyleChange({ ...current, offset: nextOffset });
+    if (nextOffset === 0) showFeedback('Subtitles 0.0s');
+    else if (nextOffset > 0) showFeedback(`Subtitles +${nextOffset.toFixed(1)}s later`);
+    else showFeedback(`Subtitles ${nextOffset.toFixed(1)}s earlier`);
+  }, [handleCaptionStyleChange, showFeedback]);
+
   // Compute iframe src ONLY when CineSrc config/source intentionally changes
   const embedSrc = useMemo(() => {
     if (!isCineSrc || allSourcesFailed) return '';
@@ -930,19 +954,59 @@ export function VideoStage({
     || (!isEmnex && samePlaybackLanguage(prefs.audioLanguage, 'English'))
   );
 
+  const subtitleCueCacheRef = useRef<Map<string, SubtitleCue[]>>(new Map());
+  const subCompareAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => { subCompareAbortRef.current?.abort(); }, []);
+  useEffect(() => {
+    subtitleCueCacheRef.current.clear();
+  }, [media.progressKey]);
+  useEffect(() => {
+    subCompareAbortRef.current?.abort();
+    subCompareAbortRef.current = null;
+    setTrackTimings({});
+    setComparingTimings(false);
+  }, [media.progressKey, provider, activeCues?.url, subLang]);
+
+  const loadCachedSubtitleCues = useCallback(async (track: SubtitleTrack, signal: AbortSignal) => {
+    const cached = subtitleCueCacheRef.current.get(track.url);
+    if (cached) return cached;
+    const cues = await loadSubtitle(track, signal);
+    if (!signal.aborted) {
+      const cache = subtitleCueCacheRef.current;
+      cache.delete(track.url);
+      if (cache.size >= 20) {
+        const oldest = cache.keys().next().value;
+        if (oldest) cache.delete(oldest);
+      }
+      cache.set(track.url, cues);
+    }
+    return cues;
+  }, []);
+
   const chooseSubtitleTrack = useCallback(async (track: SubtitleTrack, remember = true) => {
     subDownloadRef.current?.abort();
     const controller = new AbortController();
     subDownloadRef.current = controller;
     setSubStatus('Loading subtitles…');
     try {
-      const cues = await loadSubtitle(track, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
+      const cues = await loadCachedSubtitleCues(track, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
       if (subDownloadRef.current !== controller || controller.signal.aborted) return false;
       setActiveCues({ url: track.url, cues });
       const source = providerRef.current === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
       const timing = readCaptionTiming(JSON.stringify([media.progressKey, providerRef.current, source, track.url]));
       setCaptionStyle(prev => ({ ...prev, ...timing }));
-      if (remember) writeSubtitleChoice(JSON.stringify([media.progressKey, providerRef.current, source]), track.url);
+      if (remember) {
+        writeSubtitleChoice(JSON.stringify([media.progressKey, providerRef.current, source]), track.url);
+        if (media.item.type === 'tv') {
+          const group = track.releaseGroup || extractSubtitleReleaseGroup(track.release);
+          if (group) {
+            writeSeriesReleaseGroup(
+              JSON.stringify([media.item.key, providerRef.current, source, track.language.toLowerCase()]),
+              group,
+            );
+          }
+        }
+      }
       if (remember && (controlsRef.current.library.preferences.subtitles ?? preferenceDefaults.subtitles)) {
         void controlsRef.current.setPreference('subtitleLanguage', track.language, 'Preferred subtitles');
       }
@@ -953,18 +1017,69 @@ export function VideoStage({
       setSubStatus('This track could not load. Try another version.');
       return false;
     }
-  }, [media.progressKey, emnexStream?.provider]);
+  }, [loadCachedSubtitleCues, media.progressKey, media.item.key, media.item.type, emnexStream?.provider]);
+
+  const compareSubtitleTimings = useCallback(async () => {
+    const base = activeCuesRef.current;
+    const allTracks = subTracksRef.current;
+    if (!base || !allTracks?.length) return;
+    subCompareAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    subCompareAbortRef.current = ctrl;
+    setComparingTimings(true);
+    try {
+      const langTracks = allTracks.filter(track => track.language === subLang && track.url !== base.url);
+      const nonForced = langTracks.filter(track => !track.forced);
+      const candidates = (nonForced.length ? nonForced : langTracks).slice(0, 8);
+      const results: Record<string, TrackTimingComparison> = {};
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < candidates.length && !ctrl.signal.aborted) {
+          const track = candidates[cursor++];
+          try {
+            const otherCues = await loadCachedSubtitleCues(track, AbortSignal.any([ctrl.signal, AbortSignal.timeout(8_000)]));
+            const diff = estimateSubtitleOffset(base.cues, otherCues);
+            if (!diff) {
+              results[track.url] = { status: 'unknown' };
+            } else if (Math.abs(diff.offset) < 0.5) {
+              results[track.url] = { status: 'same', matches: diff.matches };
+            } else {
+              results[track.url] = { status: 'diff', offset: diff.offset, matches: diff.matches };
+            }
+          } catch {
+            if (!ctrl.signal.aborted) results[track.url] = { status: 'unknown' };
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker));
+      if (!ctrl.signal.aborted && subCompareAbortRef.current === ctrl) {
+        setTrackTimings(results);
+      }
+    } finally {
+      if (subCompareAbortRef.current === ctrl) setComparingTimings(false);
+    }
+  }, [loadCachedSubtitleCues, subLang]);
 
   const autoSelectSubtitlesFromTracks = useCallback(async (tracks: SubtitleTrack[], lang: string) => {
     const candidates = orderAutoSubtitleCandidates(tracks, lang, preferDubCaptions);
     const source = providerRef.current === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
     const remembered = readSubtitleChoice(JSON.stringify([media.progressKey, providerRef.current, source]));
-    const ordered = [...candidates.filter(track => track.url === remembered), ...candidates.filter(track => track.url !== remembered)];
+    const normalizedLang = playbackLanguage(lang).toLowerCase();
+    const rememberedGroup = media.item.type === 'tv'
+      ? readSeriesReleaseGroup(JSON.stringify([media.item.key, providerRef.current, source, normalizedLang]))
+      : null;
+    const trackGroup = (track: SubtitleTrack) => track.releaseGroup || extractSubtitleReleaseGroup(track.release);
+    const exact = candidates.filter(track => track.url === remembered);
+    const byGroup = rememberedGroup
+      ? candidates.filter(track => track.url !== remembered && trackGroup(track) === rememberedGroup)
+      : [];
+    const rest = candidates.filter(track => track.url !== remembered && (!rememberedGroup || trackGroup(track) !== rememberedGroup));
+    const ordered = [...exact, ...byGroup, ...rest];
     const loaded = await trySubtitleCandidates(ordered, 0, (track) => chooseSubtitleTrack(track, false));
     if (!loaded && tracks.length && !candidates.length) {
       setSubStatus(`${lang} subtitles are unavailable for this video.`);
     }
-  }, [chooseSubtitleTrack, preferDubCaptions, media.progressKey, emnexStream?.provider]);
+  }, [chooseSubtitleTrack, preferDubCaptions, media.progressKey, media.item.key, media.item.type, emnexStream?.provider]);
 
   const subLookupAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => { subLookupAbortRef.current?.abort(); }, []);
@@ -1062,6 +1177,7 @@ export function VideoStage({
       setActiveCues,
       setNativeCaptionsOn,
       loadEmbedSubtitles,
+      nudgeSubtitleOffset,
     };
     const onKey = (event: KeyboardEvent) => {
       if (isShortcutBlocked(event)) return;
@@ -1072,7 +1188,7 @@ export function VideoStage({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [singleKeyEnabled, externalControls, partyLocked, activeSegment, skipSegment, toggleFullscreen, onToggleTheatre, hasEpisodesDrawer, onToggleEpisodes, updateAudio, sendCommand, jumpPlayback, showFeedback, activeCues, nativeCaptionsOn, media.embed, media.nativeMedia, loadEmbedSubtitles, preferredSubtitleLang, revealControls]);
+  }, [singleKeyEnabled, externalControls, partyLocked, activeSegment, skipSegment, toggleFullscreen, onToggleTheatre, hasEpisodesDrawer, onToggleEpisodes, updateAudio, sendCommand, jumpPlayback, showFeedback, activeCues, nativeCaptionsOn, media.embed, media.nativeMedia, loadEmbedSubtitles, nudgeSubtitleOffset, preferredSubtitleLang, revealControls]);
 
   // Commit a released seek; abandon interrupted gestures so they cannot pin the HUD.
   useEffect(() => {
@@ -1534,6 +1650,9 @@ export function VideoStage({
       rememberSubtitles={pref('subtitles')}
       preferredSubtitleLang={preferredSubtitleLang}
       captionStyle={captionStyle}
+      trackTimings={trackTimings}
+      comparingTimings={comparingTimings}
+      onCompareTimings={() => void compareSubtitleTimings()}
       controlsBarRef={controlsBarRef}
       markersRef={markersRef}
       audioMenuRef={audioMenuRef}
