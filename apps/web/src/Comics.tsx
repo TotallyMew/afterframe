@@ -2,7 +2,7 @@ import { EmptyState } from './EmptyState';
 import { comicEditionCredit, groupComicEditions } from '@afterframe/shared/comic-display';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { comicCover, comicCoverSet, navigate, previousBrowse, readBrowseCache, request, routeWithParams, webHref, writeBrowseCache, type Comic } from './catalog';
-import { InputField, PageHeading, ResultsSummary, RouteTabs, SelectField } from './Catalogue';
+import { InputField, PageHeading, ResultsSummary, RouteTabs, SelectField } from './DirectoryChrome';
 import { ComicCard, comicFacts, comicFormatOptions as formats, comicStatusOptions as statuses, readerHref } from './ComicCard';
 import { ActionLink, Icon, Loading, MutationStatus, RatingProblem, Score, Shelf, useOptionalRating } from './components';
 import { readingChapterKey, readingStatuses, savedRating, type LibraryControls, type WatchStatus } from './library';
@@ -457,7 +457,7 @@ function PrimaryReadAction({
   first?: Chapter;
   chapterPending: boolean;
 }>) {
-  if (recent) {
+  if (recent && !/^lector-/i.test(recent.chapter)) {
     return (
       <ActionLink primary href={readerHref(item, recent.chapter, recent.language, recent.listPage, recent.page)}>
         <Icon name="book" /> Resume {recent.label} · Page {recent.page}
@@ -534,9 +534,11 @@ function ComicChapterRow({
         aria-label={`Mark ${chapter.label} as ${marked ? 'unread' : 'read'}`} title={marked ? 'Mark as unread' : 'Mark as read'}
         disabled={!controls.ready || controls.isPending(`reading/${item.key}`)}
         onClick={() => {
+          const validRecent = recent && !/^lector-/i.test(recent.chapter) ? recent : undefined;
+          const hasNumber = String(chapter.number ?? '').trim() !== '' && Number.isFinite(Number(chapter.number));
           void controls.recordReading({
-            ...(recent ?? { item, chapter: chapter.id, label: chapter.label, language: chapter.language, listPage: 1, page: 1,
-              ...(Number.isFinite(Number(chapter.number)) ? { chapterNumber: Number(chapter.number) } : {}) }),
+            ...(validRecent ?? { item, chapter: chapter.id, label: chapter.label, language: chapter.language, listPage: 1, page: 1,
+              ...(hasNumber ? { chapterNumber: Number(chapter.number) } : {}) }),
             updated: Date.now(), chapterMarks: { ...(completed ? Object.fromEntries(chapterKeys.map(key => [key, true])) : {}), ...recent?.chapterMarks, [readKey]: !marked },
           });
           if (completed && marked) void controls.setComicStatus(item, 'watching');
@@ -571,7 +573,7 @@ function ComicDetailsHero({
   totalChapters: number;
 }>) {
   const saved = controls.library.saved[item.key];
-  const readCount = saved?.watchStatus === 'completed' ? totalChapters - Object.values(recent?.chapterMarks ?? {}).filter(value => value === false).length : Math.min(totalChapters,
+  const readCount = saved?.watchStatus === 'completed' ? Math.max(0, totalChapters - Object.values(recent?.chapterMarks ?? {}).filter(value => value === false).length) : Math.min(totalChapters,
     Object.values(recent?.chapterMarks ?? {}).filter(Boolean).length);
   return (
     <section className={`af-hero af-details-hero af-comic-hero ${cover ? '' : 'af-no-backdrop'}`}>
@@ -711,11 +713,11 @@ function ComicChaptersSection({
 
 function ComicOfflineBar({
   item,
-  chapters,
+  chaptersList,
   recentChapterId,
 }: Readonly<{
   item: ComicRecord;
-  chapters?: Chapters;
+  chaptersList: Chapter[];
   recentChapterId?: string;
 }>) {
   const [cachedCount, setCachedCount] = useState(0);
@@ -727,6 +729,8 @@ function ComicOfflineBar({
     void listOfflineChapters(item.id).then(list => {
       setCachedCount(list.length);
       setCachedBytes(list.reduce((sum, entry) => sum + entry.totalBytes, 0));
+    }).catch(error => {
+      setDownloadError(error instanceof Error ? error.message : 'Offline storage unavailable.');
     });
   };
 
@@ -734,10 +738,12 @@ function ComicOfflineBar({
     void listOfflineChapters(item.id).then(list => {
       setCachedCount(list.length);
       setCachedBytes(list.reduce((sum, entry) => sum + entry.totalBytes, 0));
+    }).catch(error => {
+      setDownloadError(error instanceof Error ? error.message : 'Offline storage unavailable.');
     });
   }, [item.id]);
 
-  const list = chapters?.results ?? [];
+  const list = chaptersList;
   if (!list.length && cachedCount === 0) return null;
 
   async function cacheNextFive() {
@@ -745,8 +751,10 @@ function ComicOfflineBar({
     setBusy(true);
     setDownloadError('');
     try {
+      const existing = await listOfflineChapters(item.id);
+      const existingIds = new Set(existing.map(entry => entry.chapterId));
       const startIndex = recentChapterId ? Math.max(0, list.findIndex(c => c.id === recentChapterId)) : 0;
-      const targets = list.slice(startIndex, startIndex + 5);
+      const targets = list.slice(startIndex).filter(ch => !existingIds.has(ch.id)).slice(0, 5);
       for (const ch of targets) {
         const res = await request<{ pages: string[] }>(`/api/comics/${item.id}/chapters/${ch.id}`);
         if (Array.isArray(res.pages) && res.pages.length) {
@@ -780,7 +788,7 @@ function ComicOfflineBar({
           {busy ? 'Downloading…' : 'Download next 5 chapters'}
         </button>
         {cachedCount > 0 && (
-          <button type="button" className="af-text-link" disabled={busy} onClick={() => void clearOfflineChapters(item.id).then(reload)}>
+          <button type="button" className="af-text-link" disabled={busy} onClick={() => void clearOfflineChapters(item.id).then(reload).catch(err => setDownloadError(err instanceof Error ? err.message : 'Could not remove downloads.'))}>
             Remove downloads
           </button>
         )}
@@ -900,7 +908,7 @@ export function ComicDetailsPage({ id, controls }: Readonly<{ id: string; query:
       <ComicChaptersSection
         item={item}
         controls={controls}
-        downloads={<ComicOfflineBar item={item} chapters={chapters} recentChapterId={recent?.chapter} />}
+        downloads={<ComicOfflineBar item={item} chaptersList={groupedChapters.map(group => group[0])} recentChapterId={recent?.chapter} />}
         chapters={chapters}
         filteredChapters={filteredChapters}
         chapterQuery={chapterQuery}

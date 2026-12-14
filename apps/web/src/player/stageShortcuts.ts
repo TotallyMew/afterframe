@@ -3,10 +3,11 @@ import type { SubtitleCue } from '@afterframe/shared/subtitles';
 import type { RefObject } from 'react';
 import type { EpisodePosition } from '../catalog';
 import type { VideoWithAudioTracks } from './types';
-import { recordTvInput, usesTvInput } from '../tv-input';
+import { usesTvInput } from '../tv-input';
 
 export interface KeyboardShortcutContext {
   singleKeyEnabled: boolean;
+  externalControls?: boolean;
   partyLocked?: boolean;
   activeSegment: SkipSegment | undefined;
   activeCues: { url: string; cues: SubtitleCue[] } | null;
@@ -38,7 +39,6 @@ export interface KeyboardShortcutContext {
 }
 
 export function isShortcutBlocked(event: KeyboardEvent): boolean {
-  recordTvInput(event);
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return true;
   if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return true;
   if (usesTvInput() && /^(Arrow|Enter|Backspace|BrowserBack|GoBack)/.test(event.key)) return true;
@@ -174,7 +174,7 @@ export function handleSingleKeyShortcut(event: KeyboardEvent, key: string, ctx: 
     ctx.showFeedback(nextMuted ? 'Muted' : `Volume ${Math.round(nextVol * 100)}%`);
     return;
   }
-  if (key === 'c' && (ctx.mediaEmbed || ctx.hasNativeCaptions)) {
+  if (key === 'c' && !ctx.externalControls && (ctx.mediaEmbed || ctx.hasNativeCaptions)) {
     event.preventDefault();
     toggleCaptionShortcut(ctx);
     return;

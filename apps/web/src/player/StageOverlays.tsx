@@ -299,13 +299,14 @@ function computeStageVisibility(opts: {
   pictureVisible: boolean;
   provider: AnimeProvider;
   emnexStream: EmnexStreamData | null;
+  emnexFallbackNotice?: string;
 }) {
   const hasMsg = Boolean(opts.embedStatus.message);
   const isAniflow = opts.provider === 'aniflow';
   const showCineLoading = !opts.allSourcesFailed && hasMsg && !opts.embedStatus.canRetry && (opts.isCineSrc || ((opts.isEmnex || isAniflow) && !opts.pictureVisible));
   const showAllSourcesFailed = opts.allSourcesFailed && opts.mediaEmbed;
   const showPictureLayer = !opts.allSourcesFailed && (opts.isNativeVideo || (opts.isCineSrc && !opts.providerControls && opts.pictureVisible));
-  const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || isAniflow || (opts.isCineSrc && opts.providerControls) || Boolean(opts.emnexStream?.fallbackFrom));
+  const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || isAniflow || (opts.isCineSrc && opts.providerControls) || Boolean(opts.emnexStream?.fallbackFrom) || Boolean(opts.emnexFallbackNotice));
   const emnexStreamMeta = opts.isEmnex && opts.emnexStream
     ? `${opts.emnexStream.provider} · ${opts.emnexStream.type.toUpperCase()}`
     : undefined;
@@ -316,7 +317,6 @@ export function StageStatusOverlays({
   showCineLoading,
   showAllSourcesFailed,
   showPictureLayer,
-  externalControls,
   backdrop,
   embedStatusMessage,
   tapSeek,
@@ -330,7 +330,6 @@ export function StageStatusOverlays({
   showCineLoading: boolean;
   showAllSourcesFailed: boolean;
   showPictureLayer: boolean;
-  externalControls: boolean;
   backdrop?: string;
   embedStatusMessage: string;
   tapSeek: { side: 'left' | 'right'; seconds: number; nonce: number } | null;
@@ -357,7 +356,7 @@ export function StageStatusOverlays({
     />}
 
     {showPictureLayer && <div
-      className={`af-video-picture ${externalControls ? 'is-embed-passthrough' : ''}`}
+      className="af-video-picture"
       aria-hidden="true"
       onMouseDown={event => { if (event.detail > 1) event.preventDefault(); }}
       onClick={onPictureClick}
@@ -541,6 +540,7 @@ export function deriveStageFlags(opts: {
   pictureVisible: boolean;
   emnexStream: EmnexStreamData | null;
   emnexServer: string;
+  emnexFallbackNotice?: string;
   nextStillPath?: string | null;
   blurPref: boolean | undefined;
 }) {
@@ -570,6 +570,7 @@ export function deriveStageFlags(opts: {
     pictureVisible: opts.pictureVisible,
     provider: opts.provider,
     emnexStream: opts.emnexStream,
+    emnexFallbackNotice: opts.emnexFallbackNotice,
   });
   const activeEmnexServer = opts.emnexServer || opts.emnexStream?.provider || '';
   const captionsSrc = opts.media.embed ? undefined : opts.media.nativeMedia?.captions;

@@ -57,7 +57,11 @@ export function bufferedIntervals(buffered, duration) {
 }
 
 export function completionReached(ranges, position, credits, ended = false, skipped = []) {
-  const terminal = credits.find(segment => segment.end >= position.duration - .25 && segment.start >= position.duration * .65);
+  const terminal = credits.find(segment =>
+    segment.kind === 'credits'
+    && segment.start >= position.duration * .65
+    && (segment.end >= position.duration - 12
+      || credits.some(other => other.kind === 'preview' && other.start <= segment.end + 5 && other.end >= position.duration - 12)));
   const boundary = terminal ? terminal.start : position.duration * .9;
   const creditable = skipped.reduce((coverage, [start, end]) => mergeRanges(coverage, start, end), ranges);
   const viewed = watchedSeconds(creditable, boundary);

@@ -65,7 +65,14 @@ export function logSecurityEvent(event, details = {}) {
       return;
     }
     if (aggregates.size >= MAX_AGGREGATE_KEYS) {
-      flushAggregates();
+      const overflowKey = `${event}:_overflow`;
+      const overflow = aggregates.get(overflowKey);
+      if (overflow) {
+        overflow.count += 1;
+      } else {
+        aggregates.set(overflowKey, { event, count: 1, sample: { path: clean.scope || clean.path || '_overflow' }, firstAt: Date.now() });
+      }
+      return;
     }
     aggregates.set(key, { event, count: 1, sample: clean, firstAt: Date.now() });
     return;

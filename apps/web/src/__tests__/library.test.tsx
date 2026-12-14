@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider, useConfirm } from '../ConfirmDialog';
-import { titleCoverage, useLibrary, watchedEpisodeCount } from '../library';
+import { clearGuestLibrary, guestSummary, titleCoverage, useLibrary, watchedEpisodeCount } from '../library';
+import { clearPendingPlayback, readOfflineReading, removeOfflineReading, saveOfflineReading } from '../offline-reading';
 import type { Title } from '../catalog';
 
 const sampleMovie: Title = {
@@ -341,5 +342,43 @@ describe('useLibrary and ConfirmProvider', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mark season watched' }));
     await waitFor(() => expect(Object.keys(JSON.parse(localStorage.getItem('afterframe.watched') || '{}'))).toContain('tv-99/cinesrc-s1e2'));
     expect(screen.getByTestId('series-status').textContent).toBe('none');
+  });
+
+  it('clears guest preferences in clearGuestLibrary and removes offline/pending reading entries cleanly', async () => {
+    localStorage.setItem('afterframe.preferences', JSON.stringify({ autoplay: false }));
+    expect(guestSummary().preferences).toBe(1);
+    expect(guestSummary().total).toBe(1);
+    await clearGuestLibrary();
+    expect(guestSummary().preferences).toBe(0);
+    expect(guestSummary().total).toBe(0);
+
+    const comicItem = { key: 'comic-c1', id: 'c1', type: 'comic' as const, title: 'Manga 1' };
+    saveOfflineReading({
+      item: comicItem,
+      chapter: 'ch-1',
+      label: 'Chapter 1',
+      language: 'en',
+      listPage: 1,
+      page: 5,
+      updated: 1000,
+    }, 42, true);
+    expect(readOfflineReading('comic-c1', 42)?.page).toBe(5);
+    expect(JSON.parse(localStorage.getItem('afterframe.pendingPlayback.42') || '{}')['reading/comic-c1']).toBeTruthy();
+
+    removeOfflineReading(42, 'comic-c1');
+    expect(readOfflineReading('comic-c1', 42)).toBeUndefined();
+    expect(JSON.parse(localStorage.getItem('afterframe.pendingPlayback.42') || '{}')['reading/comic-c1']).toBeUndefined();
+
+    saveOfflineReading({
+      item: comicItem,
+      chapter: 'ch-1',
+      label: 'Chapter 1',
+      language: 'en',
+      listPage: 1,
+      page: 7,
+      updated: 2000,
+    }, 42, true);
+    clearPendingPlayback(42);
+    expect(localStorage.getItem('afterframe.pendingPlayback.42')).toBeNull();
   });
 });

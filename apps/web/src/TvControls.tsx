@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { navigate, playHref, post, request, RequestError, titleHref, webHref, type Title } from './catalog';
-import { PageHeading } from './Catalogue';
+import { PageHeading } from './DirectoryChrome';
 import { Artwork, Icon } from './components';
 import { effectiveWatchStatus, savedRating, type Library, type LibraryControls, type SavedTitle } from './library';
 import { useToast } from './Toast';
-import { recordTvInput, usesTvInput } from './tv-input';
+import { activateTvInput, recordTvInput, usesTvInput } from './tv-input';
 
 const SCREENSAVER_MINS_KEY = 'afterframe.screensaverMinutes';
 const TV_PAIR_SESSION_KEY = 'afterframe.tvPair';
@@ -343,6 +343,8 @@ export function AmbientScreensaver({
   onDismiss: () => void;
 }>) {
   const [index, setIndex] = useState(0);
+  const indexRef = useRef(index);
+  indexRef.current = index;
   const [clock, setClock] = useState(() => new Date());
 
   useEffect(() => {
@@ -351,10 +353,11 @@ export function AmbientScreensaver({
     }, 10_000);
     const clockTimer = window.setInterval(() => setClock(new Date()), 30_000);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Enter' && slides[index]) {
+      const activeSlide = slides[indexRef.current];
+      if (event.key === 'Enter' && activeSlide) {
         event.preventDefault();
         onDismiss();
-        navigate(slides[index].type === 'tv' ? playHref(slides[index], { season: 1, number: 1 }) : playHref(slides[index]));
+        navigate(activeSlide.type === 'tv' ? playHref(activeSlide, { season: 1, number: 1 }) : playHref(activeSlide));
         return;
       }
       onDismiss();
@@ -365,7 +368,7 @@ export function AmbientScreensaver({
       clearInterval(clockTimer);
       window.removeEventListener('keydown', onKey);
     };
-  }, [slides, index, onDismiss]);
+  }, [slides, onDismiss]);
 
   const current = slides[index];
   const timeText = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(clock);
@@ -465,6 +468,7 @@ export function TvControlsHost({ library, isPlayer, isReader = false }: Readonly
     source.addEventListener('command', event => {
       try {
         const cmd = JSON.parse((event as MessageEvent).data) as { type: string; action?: string; href?: string };
+        activateTvInput();
         setScreensaverOpen(false);
         window.dispatchEvent(new CustomEvent('afterframe-tv-remote-activity', { detail: cmd }));
         if (cmd.type === 'pair') {
@@ -642,17 +646,22 @@ export function TvControlsHost({ library, isPlayer, isReader = false }: Readonly
       recordTvInput(event);
       // Reading owns page-turning and long-strip scrolling keys.
       if (isReader && !target?.closest('[role="dialog"], [role="alertdialog"], .af-popover-popup[data-open]')) return;
-      const field = target?.closest('input, textarea, select, [contenteditable=true]');
+      const field = target?.closest('input, textarea, select, [contenteditable]');
       const textField = field && !(field instanceof HTMLInputElement && ['checkbox', 'radio', 'range', 'button', 'submit'].includes(field.type));
-      if (textField && !['ArrowUp', 'ArrowDown', 'Escape', 'BrowserBack', 'GoBack'].includes(event.key)) return;
-      if (textField && ['Escape', 'BrowserBack', 'GoBack'].includes(event.key)) {
-        event.preventDefault();
-        const candidates = collectSpatialCandidates().filter(el => el !== field);
-        const rect = field.getBoundingClientRect();
-        const measured = candidates.map(element => ({ element, rect: element.getBoundingClientRect() }));
-        const next = findSpatialTarget(rect, measured, 'down') ?? findSpatialTarget(rect, measured, 'up') ?? candidates[0];
-        if (next) applyTvFocus(next);
-        return;
+      if (textField) {
+        const multiLineOrSelect = field.matches('textarea, select, [contenteditable], [role="combobox"]');
+        if (['ArrowUp', 'ArrowDown'].includes(event.key) && multiLineOrSelect) return;
+        const isFieldBack = ['BrowserBack', 'GoBack'].includes(event.key) || (event.key === 'Escape' && usesTvInput());
+        if (isFieldBack) {
+          event.preventDefault();
+          const candidates = collectSpatialCandidates().filter(el => el !== field);
+          const rect = field.getBoundingClientRect();
+          const measured = candidates.map(element => ({ element, rect: element.getBoundingClientRect() }));
+          const next = findSpatialTarget(rect, measured, 'down') ?? findSpatialTarget(rect, measured, 'up') ?? candidates[0];
+          if (next) applyTvFocus(next);
+          return;
+        }
+        if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
       }
       if (field instanceof HTMLInputElement && field.type === 'range' && ['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       if (field instanceof HTMLInputElement && ['checkbox', 'radio'].includes(field.type) && event.key === 'Enter') {
@@ -674,14 +683,20 @@ export function TvControlsHost({ library, isPlayer, isReader = false }: Readonly
         const menu = target?.closest<HTMLDetailsElement>('details[open]');
         const dialog = target?.closest<HTMLElement>('[role="listbox"], [role="dialog"], [role="alertdialog"], .af-popover-popup[data-open]');
         if (dialog && event.key === 'Escape') return;
-        event.preventDefault();
-        if (menu) { menu.open = false; applyTvFocus(menu.querySelector('summary')); }
-        else if (dialog) {
+        if (menu) {
+          event.preventDefault();
+          menu.open = false;
+          applyTvFocus(menu.querySelector('summary'));
+        } else if (dialog) {
+          event.preventDefault();
           const close = dialog.querySelector<HTMLElement>('button[aria-label^="Close"], button[aria-label^="Cancel"]');
           if (close) close.click();
           else target?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        } else if (document.fullscreenElement) void document.exitFullscreen?.();
-        else window.history.back();
+        } else if (['BrowserBack', 'GoBack'].includes(event.key) || usesTvInput()) {
+          event.preventDefault();
+          if (document.fullscreenElement) void document.exitFullscreen?.();
+          else window.history.back();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -699,37 +714,51 @@ export function TvControlsHost({ library, isPlayer, isReader = false }: Readonly
     let rafId = 0;
     let lastGamepadMove = 0;
     const pollGamepads = (now: number) => {
-      if (typeof navigator.getGamepads === 'function') {
-        const pads = navigator.getGamepads();
-        const pad = pads.find(Boolean);
-        if (pad && now - lastGamepadMove > 220) {
-          const [ax, ay] = pad.axes;
-          const up = pad.buttons[12]?.pressed || (ay !== undefined && ay < -0.6);
-          const down = pad.buttons[13]?.pressed || (ay !== undefined && ay > 0.6);
-          const left = pad.buttons[14]?.pressed || (ax !== undefined && ax < -0.6);
-          const right = pad.buttons[15]?.pressed || (ax !== undefined && ax > 0.6);
-          const ok = pad.buttons[0]?.pressed;
-          const back = pad.buttons[1]?.pressed;
-          if (up) { moveSpatialFocus('up'); lastGamepadMove = now; }
-          else if (down) { moveSpatialFocus('down'); lastGamepadMove = now; }
-          else if (left) { moveSpatialFocus('left'); lastGamepadMove = now; }
-          else if (right) { moveSpatialFocus('right'); lastGamepadMove = now; }
-          else if (ok) { (document.activeElement as HTMLElement | null)?.click(); lastGamepadMove = now; }
-          else if (back) { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'BrowserBack', bubbles: true })); lastGamepadMove = now; }
-        }
+      if (typeof navigator.getGamepads !== 'function') {
+        rafId = 0;
+        return;
+      }
+      const pads = navigator.getGamepads();
+      const pad = pads.find(Boolean);
+      if (!pad) {
+        rafId = 0;
+        return;
+      }
+      if (now - lastGamepadMove > 220) {
+        const [ax, ay] = pad.axes;
+        const up = pad.buttons[12]?.pressed || (ay !== undefined && ay < -0.6);
+        const down = pad.buttons[13]?.pressed || (ay !== undefined && ay > 0.6);
+        const left = pad.buttons[14]?.pressed || (ax !== undefined && ax < -0.6);
+        const right = pad.buttons[15]?.pressed || (ax !== undefined && ax > 0.6);
+        const ok = pad.buttons[0]?.pressed;
+        const back = pad.buttons[1]?.pressed;
+        if (up) { activateTvInput(); moveSpatialFocus('up'); lastGamepadMove = now; }
+        else if (down) { activateTvInput(); moveSpatialFocus('down'); lastGamepadMove = now; }
+        else if (left) { activateTvInput(); moveSpatialFocus('left'); lastGamepadMove = now; }
+        else if (right) { activateTvInput(); moveSpatialFocus('right'); lastGamepadMove = now; }
+        else if (ok) { activateTvInput(); (document.activeElement as HTMLElement | null)?.click(); lastGamepadMove = now; }
+        else if (back) { activateTvInput(); document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'BrowserBack', bubbles: true })); lastGamepadMove = now; }
       }
       rafId = requestAnimationFrame(pollGamepads);
     };
     const startGamepadLoop = () => { if (!rafId) rafId = requestAnimationFrame(pollGamepads); };
+    const stopGamepadIfNone = () => {
+      if (rafId && (typeof navigator.getGamepads !== 'function' || !navigator.getGamepads().some(Boolean))) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
     if (typeof navigator.getGamepads === 'function' && navigator.getGamepads().some(Boolean)) {
       startGamepadLoop();
     }
     window.addEventListener('gamepadconnected', startGamepadLoop);
+    window.addEventListener('gamepaddisconnected', stopGamepadIfNone);
 
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keydown', onDialogKeyDown, true);
       window.removeEventListener('gamepadconnected', startGamepadLoop);
+      window.removeEventListener('gamepaddisconnected', stopGamepadIfNone);
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, [isPlayer, isReader]);

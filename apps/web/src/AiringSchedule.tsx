@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { CollectionTabs, PageHeading, SelectField } from './Catalogue';
+import { CollectionTabs, PageHeading, SelectField } from './DirectoryChrome';
 import { Artwork, Icon } from './components';
 import { request, routeWithParams, webHref } from './catalog';
 import { currentLocationHref } from './router';

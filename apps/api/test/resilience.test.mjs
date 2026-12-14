@@ -168,7 +168,7 @@ test('realtimeHub.closeAll broadcasts shutdown and closes active SSE responses',
     end() { ended = true; this.writableEnded = true; },
   };
 
-  const subscribed = hub.subscribeParty(created.code, fakeReq, fakeRes, '127.0.0.1', created.memberToken);
+  const subscribed = hub.subscribeParty(created.code, fakeReq, fakeRes, created.memberToken, '127.0.0.1');
   assert.equal(subscribed, true);
 
   hub.closeAll();

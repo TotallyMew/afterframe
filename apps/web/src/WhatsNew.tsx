@@ -1,7 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { useEffect, useRef, useState } from 'react';
 import { webHref } from './catalog';
-import { PageHeading } from './Catalogue';
+import { PageHeading } from './DirectoryChrome';
 import { Icon } from './components';
 import { ModalToastHost } from './Toast';
 import { markWhatsNewSeen, WHATS_NEW_RELEASES, type WhatsNewRelease, type WhatsNewTag } from './whats-new';

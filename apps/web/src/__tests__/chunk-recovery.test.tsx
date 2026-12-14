@@ -36,6 +36,15 @@ describe('chunk recovery & deploy reload', () => {
 
     expect(reloadForChunkError('/anime', 130_000, reload)).toBe(true);
     expect(reload).toHaveBeenCalledTimes(3);
+
+    const prevOnLine = navigator.onLine;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    try {
+      expect(reloadForChunkError('/comics', 200_000, reload)).toBe(false);
+      expect(reload).toHaveBeenCalledTimes(3);
+    } finally {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: prevOnLine });
+    }
   });
 
   it('lets the browser perform a full navigation on click once a SW update activates', () => {

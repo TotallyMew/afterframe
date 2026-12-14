@@ -320,8 +320,11 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     && !position.paused
     && !unidentifiedEpisodeRef.current;
 
+  const countdownActive = !disableAutoAdvance && Boolean(adjacent.next) && allowAutoplay && !countdownCancelled && (ended || inEndingForNext);
+  const nextEpisodeId = adjacent.next ? (adjacent.next.key ?? `${adjacent.next.season}:${adjacent.next.number}`) : '';
+
   useEffect(() => {
-    if (disableAutoAdvance || !adjacent.next || !allowAutoplay || countdownCancelled || (!ended && !inEndingForNext)) {
+    if (!countdownActive) {
       setCountdown(null);
       return;
     }
@@ -340,7 +343,7 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     }, 250);
     return () => clearInterval(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [disableAutoAdvance, adjacent.next, externalControls, provider, ended, inEndingForNext, countdownCancelled, allowAutoplay, checkForCompletion]);
+  }, [countdownActive, nextEpisodeId, externalControls, provider, checkForCompletion]);
 
   return {
     persistPlayback,

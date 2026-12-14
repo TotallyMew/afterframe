@@ -57,6 +57,31 @@ export function acknowledgeOfflineReading(owner: number, key: string, at: number
   } catch { /* A later verified refresh can reconcile the queue. */ }
 }
 
+export function removeOfflineReading(owner: number | null, key: string) {
+  try {
+    const entries = readEntries(owner);
+    if (key in entries) {
+      delete entries[key];
+      localStorage.setItem(`afterframe.offlineReading.${suffix(owner)}`, JSON.stringify(entries));
+    }
+    if (owner !== null) {
+      const storageKey = `afterframe.pendingPlayback.${owner}`;
+      const queue = JSON.parse(localStorage.getItem(storageKey) || '{}');
+      if (`reading/${key}` in queue) {
+        delete queue[`reading/${key}`];
+        localStorage.setItem(storageKey, JSON.stringify(queue));
+      }
+    }
+  } catch { /* Storage may be disabled. */ }
+}
+
+export function clearPendingPlayback(owner: number | null) {
+  if (owner === null) return;
+  try {
+    localStorage.removeItem(`afterframe.pendingPlayback.${owner}`);
+  } catch { /* Storage may be disabled. */ }
+}
+
 export function clearOfflineReading(owner: number | null) {
   try {
     localStorage.removeItem(`afterframe.offlineReading.${suffix(owner)}`);

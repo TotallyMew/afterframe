@@ -714,7 +714,7 @@ function sanitizeReadingValue(value, key) {
     : undefined;
   const chapterMarks = value.chapterMarks && typeof value.chapterMarks === 'object' && !Array.isArray(value.chapterMarks)
     ? Object.fromEntries(Object.entries(value.chapterMarks).slice(0, 4096).filter(([chapter, read]) =>
-      /^(?:n:\d{1,6}(?:\.\d{1,3})?|id:[a-z0-9._-]{1,160})$/i.test(chapter) && typeof read === 'boolean'))
+      /^(?:n:\d{1,6}(?:\.\d{1,4})?|id:[a-z0-9._~-]{1,160})$/i.test(chapter) && typeof read === 'boolean'))
     : undefined;
   return {
     item: cleanItem,

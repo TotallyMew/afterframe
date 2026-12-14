@@ -173,6 +173,7 @@ export function orderTracksForAudio(tracks, { language, preferDubCaptions = fals
     return matching.sort((a, b) => (
       Number(Boolean(a.forced)) - Number(Boolean(b.forced))
       || Number(Boolean(a.hearingImpaired || a.closedCaption)) - Number(Boolean(b.hearingImpaired || b.closedCaption))
+      || Number(Boolean(a.dubScript)) - Number(Boolean(b.dubScript))
     ));
   }
   return matching
@@ -405,7 +406,7 @@ function parseVttCueSettings(settingsText) {
   if (!settingsText) return {};
   const pos = {};
   const linePct = /\bline:(-?\d+(?:\.\d+)?)%/i.exec(settingsText);
-  const lineNum = !linePct ? /\bline:(-?\d+(?:\.\d+)?)(?=\s|$)/i.exec(settingsText) : null;
+  const lineNum = !linePct ? /\bline:(-?\d+(?:\.\d+)?)(?=,|\s|$)/i.exec(settingsText) : null;
   if (linePct) {
     pos.line = clampPercent(Number(linePct[1]), 4, 96);
   } else if (lineNum) {
@@ -425,6 +426,25 @@ function parseVttCueSettings(settingsText) {
   return pos;
 }
 
+function inferPlayRes(normalized, explicitX, explicitY) {
+  if (explicitX && explicitY) return { x: explicitX, y: explicitY };
+  let maxX = 0;
+  let maxY = 0;
+  let found = false;
+  for (const match of normalized.matchAll(/\\pos\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/g)) {
+    found = true;
+    const x = Number(match[1]);
+    const y = Number(match[2]);
+    if (Number.isFinite(x) && x > maxX) maxX = x;
+    if (Number.isFinite(y) && y > maxY) maxY = y;
+  }
+  if (!found) return { x: explicitX || 1920, y: explicitY || 1080 };
+  if (maxX <= 100 && maxY <= 100) return { x: 100, y: 100 };
+  if (maxX <= 384 && maxY <= 288) return { x: 384, y: 288 };
+  if (maxX <= 1280 && maxY <= 720) return { x: 1280, y: 720 };
+  return { x: 1920, y: 1080 };
+}
+
 function parseAssTags(rawText, playRes) {
   const pos = {};
   const anMatch = /\\an([1-9])\b/.exec(rawText);
@@ -437,23 +457,8 @@ function parseAssTags(rawText, playRes) {
   if (posMatch) {
     const rawX = Number(posMatch[1]);
     const rawY = Number(posMatch[2]);
-    let resX = playRes.x;
-    let resY = playRes.y;
-    if (!resX || !resY) {
-      if (rawX <= 100 && rawY <= 100) {
-        resX = 100;
-        resY = 100;
-      } else if (rawX <= 384 && rawY <= 288) {
-        resX = 384;
-        resY = 288;
-      } else if (rawX <= 1280 && rawY <= 720) {
-        resX = 1280;
-        resY = 720;
-      } else {
-        resX = 1920;
-        resY = 1080;
-      }
-    }
+    const resX = playRes.x || 1920;
+    const resY = playRes.y || 1080;
     pos.position = clampPercent((rawX / resX) * 100, 4, 96);
     pos.line = clampPercent((rawY / resY) * 100, 4, 96);
     pos.isSign = true;
@@ -481,10 +486,11 @@ export async function loadSubtitle(track, signal) {
   const normalized = bytes.replace(/\r\n?/g, '\n');
   const resXMatch = /PlayResX:\s*(\d+)/i.exec(normalized);
   const resYMatch = /PlayResY:\s*(\d+)/i.exec(normalized);
-  const playRes = {
-    x: resXMatch ? Number(resXMatch[1]) : 0,
-    y: resYMatch ? Number(resYMatch[1]) : 0,
-  };
+  const playRes = inferPlayRes(
+    normalized,
+    resXMatch ? Number(resXMatch[1]) : 0,
+    resYMatch ? Number(resYMatch[1]) : 0,
+  );
   const cues = [];
   let boldOnlyCount = 0;
   for (const block of normalized.split(/\n[ \t]*\n/)) {
@@ -497,16 +503,12 @@ export async function loadSubtitle(track, signal) {
     const rawBody = lines.slice(timingIndex + 1).join('\n');
     const vttPos = parseVttCueSettings(settings);
     const assPos = parseAssTags(rawBody, playRes);
-    const rawBoldOnly = /^\s*<b>[\s\S]*<\/b>\s*$/i.test(rawBody.replace(/\{\\[^{}]*\}/g, ''));
+    const rawBoldOnly = /^\s*<b>(?:(?!<\/b>)[\s\S])*<\/b>\s*$/i.test(rawBody.replace(/\{\\[^{}]*\}/g, ''));
+    const entities = { nbsp: ' ', amp: '&', quot: '"', '#39': "'", apos: "'", lt: '<', gt: '>' };
     const text = rawBody
       .replace(/\{\\[^{}]*\}/g, '')
       .replace(/<[^<>]*>/g, '')
-      .replace(/&nbsp;/gi, ' ')
-      .replace(/&amp;/gi, '&')
-      .replace(/&quot;/gi, '"')
-      .replace(/&#39;|&apos;/gi, "'")
-      .replace(/&lt;/gi, '<')
-      .replace(/&gt;/gi, '>')
+      .replace(/&(nbsp|amp|quot|#39|apos|lt|gt);/gi, (_, name) => entities[name.toLowerCase()] ?? _)
       .trim();
     if (end > start && text) {
       if (rawBoldOnly) boldOnlyCount += 1;

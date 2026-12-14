@@ -153,7 +153,6 @@ export interface EmnexControllerOptions {
   media: ActiveMedia;
   epSeason?: number;
   epNumber?: number;
-  reloadNonce: number;
   initialAnimeAudio?: 'sub' | 'dub' | null;
   onAnimeAudioChange?: (audio: 'sub' | 'dub') => void;
   initialPrefsRef: RefObject<LibraryControls['library']['preferences']>;
@@ -168,6 +167,7 @@ export interface EmnexControllerOptions {
   segmentDurationRef: RefObject<number | null>;
   autoSkippedRef: RefObject<Set<SkipSegment>>;
   subDownloadRef: RefObject<AbortController | null>;
+  subLoadingRef?: RefObject<boolean>;
   subTracksRef: RefObject<SubtitleTrack[] | null>;
   emnexResumeTimeRef: RefObject<number | null>;
   suppressAutoplayRef?: RefObject<boolean>;
@@ -211,10 +211,10 @@ function createTimeoutController(parent: AbortSignal, ms: number): { signal: Abo
 
 export function useEmnexController(opts: EmnexControllerOptions) {
   const {
-    isEmnex, animeEligible, media, epSeason, epNumber, reloadNonce,
+    isEmnex, animeEligible, media, epSeason, epNumber,
     initialAnimeAudio, onAnimeAudioChange,
     initialPrefsRef, initialProgressRef, controlsRef, displayItemRef, providerRef, positionRef, videoRef,
-    trackingRef, sourceRevisionRef, segmentDurationRef, autoSkippedRef, subDownloadRef, subTracksRef,
+    trackingRef, sourceRevisionRef, segmentDurationRef, autoSkippedRef, subDownloadRef, subLoadingRef, subTracksRef,
     emnexResumeTimeRef, suppressAutoplayRef, emnexTimingsRef, externalSubsMergedRef, onProviderFail, onProviderReady,
     setSegments, setActiveCues, setSubTracks, setSubLang, setSubStatus, setCaptionStyle,
     setBufferedCss, setAutoplayBlocked, setPictureVisible, setEmbedStatus,
@@ -223,6 +223,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
   const hlsRef = useRef<Hls | null>(null);
   const emnexServersLoadingRef = useRef(false);
   const emnexServersRef = useRef<EmnexServerOption[] | null>(null);
+  const serversAbortRef = useRef<AbortController | null>(null);
   const failedEmnexServersRef = useRef(new Set<string>());
   const failoverInFlightRef = useRef(false);
 
@@ -242,8 +243,15 @@ export function useEmnexController(opts: EmnexControllerOptions) {
   const [hlsLevels, setHlsLevels] = useState<{ index: number; label: string }[]>([]);
   const [hlsLevel, setHlsLevel] = useState(-1);
 
+  useEffect(() => () => {
+    serversAbortRef.current?.abort();
+  }, []);
+
   // Reset per-episode Emnex server failover state when switching episodes
   useEffect(() => {
+    serversAbortRef.current?.abort();
+    serversAbortRef.current = null;
+    emnexServersLoadingRef.current = false;
     failedEmnexServersRef.current.clear();
     failoverInFlightRef.current = false;
     emnexServersRef.current = null;
@@ -286,6 +294,9 @@ export function useEmnexController(opts: EmnexControllerOptions) {
   const tryNextEmnexServerOrFail = useCallback(async (failedProvider: string) => {
     if (providerRef.current !== 'emnex' || failoverInFlightRef.current) return;
     failoverInFlightRef.current = true;
+    const ctrl = new AbortController();
+    serversAbortRef.current?.abort();
+    serversAbortRef.current = ctrl;
     try {
       if (failedProvider) failedEmnexServersRef.current.add(failedProvider);
       if (animeSourceData) {
@@ -293,13 +304,13 @@ export function useEmnexController(opts: EmnexControllerOptions) {
         if (!list) {
           try {
             const srvQuery = animeSourceData.idType === 'mal' ? '?idType=mal' : '';
-            const srvCtrl = new AbortController();
-            const srvTimeout = createTimeoutController(srvCtrl.signal, 8_000);
+            const srvTimeout = createTimeoutController(ctrl.signal, 8_000);
             try {
               const fetched = await request<{ servers: EmnexServerOption[] }>(
                 `/api/anime/servers/${animeSourceData.id}/${animeSourceData.episode}${srvQuery}`,
                 { signal: srvTimeout.signal },
               );
+              if (ctrl.signal.aborted || providerRef.current !== 'emnex') return;
               list = Array.isArray(fetched?.servers) ? fetched.servers : [];
               emnexServersRef.current = list;
               setEmnexServers(list);
@@ -310,7 +321,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
             list = [];
           }
         }
-        if (providerRef.current !== 'emnex') return;
+        if (ctrl.signal.aborted || providerRef.current !== 'emnex') return;
         const next = list.find(entry => entry.type === activeEmnexAudioRef.current && !failedEmnexServersRef.current.has(entry.provider));
         if (next) {
           const pos = positionRef.current;
@@ -319,9 +330,9 @@ export function useEmnexController(opts: EmnexControllerOptions) {
           return;
         }
       }
-      if (providerRef.current === 'emnex') onProviderFail('emnex', 'EmnexAnime servers failed.');
+      if (!ctrl.signal.aborted && providerRef.current === 'emnex') onProviderFail('emnex', 'EmnexAnime servers failed.');
     } finally {
-      failoverInFlightRef.current = false;
+      if (serversAbortRef.current === ctrl) failoverInFlightRef.current = false;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [animeSourceData, onProviderFail]);
@@ -344,7 +355,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     subTracksRef.current = null;
     if (externalSubsMergedRef) externalSubsMergedRef.current = false;
     setEmnexStream(null);
-    setEmnexFallbackNotice('');
+    setEmnexFallbackNotice(dubFallback ? 'Dub unavailable for this episode · Playing Sub.' : '');
     setHlsLevels([]);
     setHlsLevel(-1);
     setBufferedCss('');
@@ -361,7 +372,6 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     const params = new URLSearchParams({ type: requestType });
     if (animeSourceData.idType === 'mal') params.set('idType', 'mal');
     if (emnexServer) params.set('provider', emnexServer);
-    if (reloadNonce > 0) params.set('refresh', '1');
 
     const loadInitialEmnexSubtitle = async (match: SubtitleTrack, source: string) => {
       subDownloadRef.current?.abort();
@@ -411,7 +421,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
         setEmnexServers(data.servers);
       }
       if (data.availableTypes) setEmnexAvailableTypes(data.availableTypes);
-      setEmnexFallbackNotice(resolveEmnexFallbackNotice(data.fallbackFrom));
+      setEmnexFallbackNotice(resolveEmnexFallbackNotice(data.fallbackFrom ?? (dubFallback ? 'dub' : undefined)));
       emnexTimingsRef.current = { intro: data.intro, outro: data.outro };
       const initialSegments = clampEmnexSegments(data.intro, data.outro, positionRef.current.duration);
       if (initialSegments.length) setSegments(initialSegments);
@@ -447,6 +457,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
       }
 
       const resolveDubExternalSubtitles = async () => {
+        if (subLoadingRef) subLoadingRef.current = true;
         const extTimeout = createTimeoutController(controller.signal, 8_000);
         try {
           const externalTracks = await findSubtitles(displayItemRef.current, media.episode, extTimeout.signal).catch(() => [] as SubtitleTrack[]);
@@ -466,6 +477,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
             setSubStatus('No English dub captions found. Tracks below follow the Japanese audio.');
           }
         } finally {
+          if (subLoadingRef) subLoadingRef.current = false;
           extTimeout.cleanup();
         }
       };
@@ -491,7 +503,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     void fetchStream();
     return () => controller.abort();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isEmnex, animeSourceData, emnexAudio, emnexServer, reloadNonce, dubFallback, onProviderFail, tryNextEmnexServerOrFail, media.progressKey]);
+  }, [isEmnex, animeSourceData, emnexAudio, emnexServer, dubFallback, onProviderFail, tryNextEmnexServerOrFail, media.progressKey]);
 
   // Attach EmnexAnime HLS stream to the native <video> element via hls.js (or native HLS on Safari)
   useEffect(() => {
@@ -702,14 +714,23 @@ export function useEmnexController(opts: EmnexControllerOptions) {
   const loadEmnexServers = useCallback(() => {
     if (!isEmnex || !animeSourceData || emnexServersRef.current !== null || emnexServersLoadingRef.current) return;
     emnexServersLoadingRef.current = true;
+    const ctrl = new AbortController();
+    serversAbortRef.current?.abort();
+    serversAbortRef.current = ctrl;
+    const timeout = createTimeoutController(ctrl.signal, 8_000);
     const srvQuery = animeSourceData.idType === 'mal' ? '?idType=mal' : '';
-    request<{ servers: EmnexServerOption[] }>(`/api/anime/servers/${animeSourceData.id}/${animeSourceData.episode}${srvQuery}`)
+    request<{ servers: EmnexServerOption[] }>(`/api/anime/servers/${animeSourceData.id}/${animeSourceData.episode}${srvQuery}`, { signal: timeout.signal })
       .then(({ servers }) => {
+        if (ctrl.signal.aborted || providerRef.current !== 'emnex') return;
         emnexServersRef.current = servers;
         setEmnexServers(servers);
       })
       .catch(() => {})
-      .finally(() => { emnexServersLoadingRef.current = false; });
+      .finally(() => {
+        timeout.cleanup();
+        if (serversAbortRef.current === ctrl) emnexServersLoadingRef.current = false;
+      });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isEmnex, animeSourceData]);
 
   const handleEmnexAudioChange = useCallback((nextAudio: 'sub' | 'dub') => {
@@ -745,16 +766,14 @@ export function useEmnexController(opts: EmnexControllerOptions) {
   }, []);
 
   const resetEmnexForSwitch = useCallback(() => {
+    serversAbortRef.current?.abort();
+    serversAbortRef.current = null;
+    emnexServersLoadingRef.current = false;
     failedEmnexServersRef.current.clear();
     failoverInFlightRef.current = false;
     emnexServersRef.current = null;
     setEmnexServer('');
     setDubFallback(false);
-  }, []);
-
-  const resetEmnexForReload = useCallback(() => {
-    failedEmnexServersRef.current.clear();
-    failoverInFlightRef.current = false;
   }, []);
 
   return {
@@ -774,6 +793,5 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     handleEmnexServerChange,
     handleHlsLevelChange,
     resetEmnexForSwitch,
-    resetEmnexForReload,
   };
 }

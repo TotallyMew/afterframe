@@ -241,7 +241,9 @@ function parseSkipDbEntry(entry, kind, durationSec) {
   const start = startMs / 1000;
   const end = Math.min(durationSec, endMs / 1000);
   if (!isReasonableSegment(kind, start, end, durationSec)) return null;
-  const { score, autoSkip } = scoreSkipDbMatch(match, entry.adjusted, Number(entry.confidence ?? 0.7));
+  const rawConfidence = entry.confidence === undefined || entry.confidence === null ? 0.7 : Number(entry.confidence);
+  if (!Number.isFinite(rawConfidence) || rawConfidence < 0.65) return null;
+  const { score, autoSkip } = scoreSkipDbMatch(match, entry.adjusted, rawConfidence);
   return { kind, start, end, autoSkip, source: /** @type {SegmentSource} */ ('skipdb'), score };
 }
 
@@ -402,8 +404,8 @@ function parseIntroDbEntry(entry, kind, durationSec, postCreditsStartMs) {
   }
   const start = startMs / 1000;
   const end = Math.min(durationSec, endMs / 1000);
-  const confidence = Number(entry.confidence ?? 0.7);
-  if (confidence < 0.65 || !isReasonableSegment(kind, start, end, durationSec)) return null;
+  const confidence = entry.confidence === undefined || entry.confidence === null ? 0.7 : Number(entry.confidence);
+  if (!Number.isFinite(confidence) || confidence < 0.65 || !isReasonableSegment(kind, start, end, durationSec)) return null;
   const votes = Number(entry.submission_count ?? 1);
   const score = (votes >= 2 ? 78 : 64) + Math.min(6, confidence * 6);
   const fitsCleanly = endMs <= durationSec * 1000 + 2500;

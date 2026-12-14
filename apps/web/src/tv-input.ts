@@ -1,9 +1,14 @@
-/** Directional keys activate remote navigation even on TVs reporting a mouse. */
+export function activateTvInput(): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.tvInput = 'true';
+  }
+}
+
+/** TV hardware/media keys activate remote navigation even on TVs reporting a mouse. */
 export function recordTvInput(event: KeyboardEvent): void {
   if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-    && /^(Arrow(Up|Down|Left|Right)|Enter|Backspace|BrowserBack|GoBack)$/.test(event.key)
-    && window.innerWidth >= 960 && window.innerHeight >= 540) {
-    document.documentElement.dataset.tvInput = 'true';
+    && /^(BrowserBack|GoBack|Media|Channel|ColorF)/.test(event.key)) {
+    activateTvInput();
   }
 }
 

@@ -1,5 +1,5 @@
 import { isAnimeTitle } from '@afterframe/shared/discover';
-import { fetchWithRetry } from '../http-client.mjs';
+import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 import { cacheMetadata } from './metadata.mjs';
 import { animeCatalogTitles } from './anime.mjs';
 
@@ -57,7 +57,7 @@ async function queryAniListRelations(searchTitle, mediaType = 'ANIME', expectedY
     await response.body?.cancel();
     throw new Error('AniList relations are temporarily unavailable.');
   }
-  const payload = await response.json();
+  const payload = await readJsonWithLimit(response, 512 * 1024);
   if (Array.isArray(payload?.errors) && payload.errors.length) {
     throw new Error('AniList relations are temporarily unavailable.');
   }
@@ -93,7 +93,7 @@ async function matchMangaDexId(title, malId) {
       await response.body?.cancel();
       return null;
     }
-    const payload = await response.json();
+    const payload = await readJsonWithLimit(response, 512 * 1024);
     const list = Array.isArray(payload?.data) ? payload.data : [];
     if (malId) {
       const byMal = list.find(entry => Number(entry?.attributes?.links?.mal) === Number(malId));
@@ -107,7 +107,7 @@ async function matchMangaDexId(title, malId) {
       ];
       return titles.some(candidate => typeof candidate === 'string' && candidate.toLowerCase().replace(/[^a-z0-9]+/g, '') === normalized);
     });
-    return exact?.id ?? list[0]?.id ?? null;
+    return exact?.id ?? null;
   } catch {
     return null;
   }

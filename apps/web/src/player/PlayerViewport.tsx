@@ -41,6 +41,7 @@ export function usePlayerFullscreen(stageRef: RefObject<HTMLDivElement | null>) 
     document.body.style.overflow = 'hidden';
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !stageRef.current?.querySelector('[role="dialog"], [role="listbox"]')) {
+        event.preventDefault();
         setWindowFullscreen(false);
       }
     };

@@ -22,7 +22,7 @@ import { assertPublicHost, fetchPinnedHttps, fetchWithRetry, resetCircuits } fro
 import { applySecurityHeaders, isPrivateIp } from '../http-settings.mjs';
 import { checkGlobalCeiling, checkRateLimit, resetRateLimits } from '../rate-limit.mjs';
 import { createRealtimeHub } from '../realtime.mjs';
-import { signS3Request, verifyRestoreManifest } from '../scripts/backup-postgres.mjs';
+import { pgEnvFromDatabaseUrl, redactConnectionStrings, signS3Request, verifyRestoreManifest } from '../scripts/backup-postgres.mjs';
 import { forwardedClientIp, hasSuspiciousPathEncoding, sanitizeUpstreamPath } from '../../web/proxy-guard.mjs';
 
 const prevDb = process.env.AFTERFRAME_DB;
@@ -394,20 +394,30 @@ test('AF-08: realtime hub caps members/rooms/SSE, enforces remoteToken, and bloc
   }
   assert.deepEqual(hub.joinParty(r1.code, 'Overflow'), { full: true });
 
-  // SSE per-IP limit (max 4)
+  // Unauthenticated SSE subscribe is rejected; authenticated SSE per-IP limit (max 4)
+  const unauthReq = new EventEmitter();
+  const unauthRes = { writableEnded: false, destroyed: false, writeHead() {}, write() { return true; }, end() {} };
+  assert.equal(hub.subscribeParty(r1.code, unauthReq, unauthRes, '', '203.0.113.55'), 'forbidden');
+
   const clients = [];
   for (let i = 0; i < 4; i++) {
     const req = new EventEmitter();
     const res = { writableEnded: false, destroyed: false, writeHead() {}, write() { return true; }, end() {} };
-    assert.equal(hub.subscribeParty(r1.code, req, res, '', '203.0.113.55'), true);
+    assert.equal(hub.subscribeParty(r1.code, req, res, r1.memberToken, '203.0.113.55'), true);
     clients.push(req);
   }
   const extraReq = new EventEmitter();
   const extraRes = { writableEnded: false, destroyed: false, writeHead() {}, write() { return true; }, end() {} };
-  assert.equal(hub.subscribeParty(r1.code, extraReq, extraRes, '', '203.0.113.55'), 'limit');
+  assert.equal(hub.subscribeParty(r1.code, extraReq, extraRes, r1.memberToken, '203.0.113.55'), 'limit');
   for (const req of clients) req.emit('close');
 
-  // TV pairing remoteToken prevents hijacking and rejects //evil paths
+  // TV pairing remoteToken prevents hijacking even on non-pair first command and blocks //evil paths
+  const pair2 = hub.createPairSession();
+  const firstCmd = hub.sendPairCommand(pair2.code, { type: 'dpad', action: 'down' });
+  assert.equal(firstCmd.status, 200);
+  assert.ok(firstCmd.remoteToken);
+  assert.equal(hub.sendPairCommand(pair2.code, { type: 'dpad', action: 'up' }).status, 403);
+
   const pair = hub.createPairSession();
   const claimed = hub.sendPairCommand(pair.code, { type: 'pair' });
   assert.equal(claimed.status, 200);
@@ -443,12 +453,14 @@ test('AF-09: ipaddr.js blocks IPv6 transition/obfuscated IPv4, assertPublicHost 
     failClosedOnDnsError: true,
   }));
 
-  // Verify fetchPinnedHttps passes pinned IP in custom lookup while preserving hostname SNI
+  // Verify fetchPinnedHttps passes all verified IPs in custom lookup while preserving hostname SNI
   let seenLookup = null;
+  let seenAllLookup = null;
   let seenServername = '';
   const mockHttps = (opts, cb) => {
     seenServername = opts.servername;
     opts.lookup('example.com', { all: false }, (_err, addr, fam) => { seenLookup = { addr, fam }; });
+    opts.lookup('example.com', { all: true }, (_err, list) => { seenAllLookup = list; });
     const req = new EventEmitter();
     req.end = () => {
       const incoming = Readable.from([Buffer.from('pinned-ok')]);
@@ -458,11 +470,13 @@ test('AF-09: ipaddr.js blocks IPv6 transition/obfuscated IPv4, assertPublicHost 
     };
     return req;
   };
-  const response = await fetchPinnedHttps(new URL('https://example.com/test'), { method: 'GET' }, { address: '93.184.216.34', family: 4 }, mockHttps);
+  const multiRecords = [{ address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 }, { address: '93.184.216.34', family: 4 }];
+  const response = await fetchPinnedHttps(new URL('https://example.com/test'), { method: 'GET' }, multiRecords, mockHttps);
   assert.equal(response.status, 200);
   assert.equal(await response.text(), 'pinned-ok');
   assert.equal(seenServername, 'example.com');
-  assert.deepEqual(seenLookup, { addr: '93.184.216.34', fam: 4 });
+  assert.deepEqual(seenLookup, { addr: '2606:2800:220:1:248:1893:25c8:1946', fam: 6 });
+  assert.deepEqual(seenAllLookup, multiRecords);
 });
 
 test('AF-10: rate limiter protects limited offenders from eviction and enforces global ceiling', () => {
@@ -537,6 +551,18 @@ test('Postgres S3 backup script signs SigV4 requests and verifies pg_restore man
 `);
   assert.equal(valid.ok, true);
   assert.equal(verifyRestoreManifest('; empty dump\n').ok, false);
+
+  const env = pgEnvFromDatabaseUrl('postgresql://afterframe:super%23secret@db.internal:5433/afterframe_prod?sslmode=require', {});
+  assert.equal(env.PGHOST, 'db.internal');
+  assert.equal(env.PGPORT, '5433');
+  assert.equal(env.PGUSER, 'afterframe');
+  assert.equal(env.PGPASSWORD, 'super#secret');
+  assert.equal(env.PGDATABASE, 'afterframe_prod');
+  assert.equal(env.PGSSLMODE, 'require');
+  assert.equal(
+    redactConnectionStrings('Command failed: pg_dump postgresql://afterframe:topsecret@db:5432/afterframe'),
+    'Command failed: pg_dump postgresql://[REDACTED]',
+  );
 });
 
 test('Budget persistence survives simulated restarts and local-mode DNS fails closed on real fetch', async () => {
@@ -586,6 +612,62 @@ test('Budget persistence survives simulated restarts and local-mode DNS fails cl
       () => fetchWithRetry('http://127.0.0.1/secret', {}, { retries: 0, pinPublic: true }),
       err => err.statusCode === 400,
     );
+  } finally {
+    await closeBudgetStore();
+    resetBudgets();
+  }
+});
+
+test('Per-IP rate limits do not exhaust the global API ceiling for other users', async () => {
+  resetRateLimits();
+  const prevGlobal = process.env.AFTERFRAME_GLOBAL_RPM;
+  try {
+    process.env.AFTERFRAME_GLOBAL_RPM = '125';
+    for (let i = 0; i < 250; i++) {
+      const res = makeCaptureRes();
+      await handleApi(
+        { method: 'GET', url: '/api/status', headers: { host: 'localhost:4173' }, socket: { remoteAddress: '198.51.100.77' } },
+        res,
+        new URL('http://localhost/api/status'),
+      );
+      assert.equal(res.statusCode, i < 120 ? 200 : 429);
+    }
+    const okRes = makeCaptureRes();
+    await handleApi(
+      { method: 'GET', url: '/api/status', headers: { host: 'localhost:4173' }, socket: { remoteAddress: '198.51.100.88' } },
+      okRes,
+      new URL('http://localhost/api/status'),
+    );
+    assert.equal(okRes.statusCode, 200);
+  } finally {
+    resetRateLimits();
+    if (prevGlobal === undefined) delete process.env.AFTERFRAME_GLOBAL_RPM; else process.env.AFTERFRAME_GLOBAL_RPM = prevGlobal;
+  }
+});
+
+test('Egress budget rollover across UTC midnight does not overwrite new day counter', async () => {
+  resetBudgets();
+  let calls = 0;
+  const fakeStore = {
+    async load() { return new Map(); },
+    async addDeltas(deltas) {
+      calls++;
+      if (calls === 1) await new Promise(resolve => setTimeout(resolve, 25));
+      return new Map(deltas.map(([k, d]) => [k, 900 * 1024 * 1024 + d]));
+    },
+    async close() {},
+  };
+  try {
+    const beforeMidnight = Date.parse('2026-12-13T23:59:59Z');
+    const afterMidnight = Date.parse('2026-12-14T00:00:01Z');
+    await initBudgetStore({ store: fakeStore });
+    recordEgressBytes('archive_proxy', 1024, beforeMidnight);
+    const pendingFlush = flushBudgetStore(beforeMidnight);
+    // Cross midnight while flush is in flight
+    assert.equal(canSpendEgress('archive_proxy', afterMidnight).allowed, true);
+    await pendingFlush;
+    assert.equal(budgetSnapshot(afterMidnight).day, '2026-12-14');
+    assert.equal(budgetSnapshot(afterMidnight).dailyEgressBytes, 0);
   } finally {
     await closeBudgetStore();
     resetBudgets();

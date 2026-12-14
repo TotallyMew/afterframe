@@ -38,6 +38,7 @@ export function reloadForChunkError(
   reload: () => void = () => { window.location.reload(); },
 ): boolean {
   if (typeof window === 'undefined') return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   try {
     const raw = sessionStorage.getItem(CHUNK_RELOAD_KEY);
     if (raw) {

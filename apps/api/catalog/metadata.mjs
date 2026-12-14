@@ -1,6 +1,7 @@
 import { promisify } from 'node:util';
 import { gunzip as gunzipCb, gzip as gzipCb } from 'node:zlib';
 import pg from 'pg';
+import { consumeProviderBudget, resetProviderBudget } from '../budget.mjs';
 import { fetchWithRetry, readTextWithLimit } from '../http-client.mjs';
 import { imdbDataset } from './imdb-dataset.mjs';
 
@@ -20,10 +21,7 @@ const missingRatingsTtl = 3 * 60_000;
 const omdbMissingCache = new Map();
 const omdbMissingLimit = 2000;
 const omdbMissingTtl = 30 * 60_000;
-const omdbPerIpDay = new Map();
 let schema;
-let quotaDay;
-let used = 0;
 const maxOmdbDaily = 800;
 const maxOmdbPerIpDaily = 20;
 const refreshWindow = 36 * 3600000;
@@ -147,9 +145,12 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
     }
     try {
       const payload = await load();
-      const expires = Date.now() + (typeof ttl === 'function' ? ttl(payload) : ttl);
-      writeMemory(key, payload, expires);
-      if (persistable) persistMetadata(key, payload, expires);
+      const ttlMs = typeof ttl === 'function' ? ttl(payload) : ttl;
+      if (ttlMs > 0) {
+        const expires = Date.now() + ttlMs;
+        writeMemory(key, payload, expires);
+        if (persistable) persistMetadata(key, payload, expires);
+      }
       return payload;
     } catch (error) {
       if (saved || stored) return saved ? saved.payload : stored.payload;
@@ -172,23 +173,13 @@ export async function imdbRating(id, strict = false, clientIp = '') {
   const cachedMiss = omdbMissingCache.get(id);
   if (cachedMiss && cachedMiss > now) return null;
   return cacheMetadata(`imdb:${id}`, rating => rating ? 7 * 86400000 : 3600000, async () => {
-    const day = new Date().toISOString().slice(0, 10);
-    if (day !== quotaDay) {
-      quotaDay = day;
-      used = 0;
-      omdbPerIpDay.clear();
+    const budget = consumeProviderBudget('omdb', clientIp, {
+      dailyGlobal: maxOmdbDaily,
+      ...(clientIp ? { dailyPerIp: maxOmdbPerIpDaily } : {}),
+    });
+    if (!budget.allowed) {
+      throw new Error(budget.scope === 'ip' ? 'OMDb per-client budget reached' : 'OMDb daily budget reached');
     }
-    if (used >= maxOmdbDaily) throw new Error('OMDb daily budget reached');
-    if (clientIp) {
-      const ipUsed = omdbPerIpDay.get(clientIp) || 0;
-      if (ipUsed >= maxOmdbPerIpDaily) throw new Error('OMDb per-client budget reached');
-      if (omdbPerIpDay.size >= 5000 && !omdbPerIpDay.has(clientIp)) {
-        const oldest = omdbPerIpDay.keys().next().value;
-        if (oldest) omdbPerIpDay.delete(oldest);
-      }
-      omdbPerIpDay.set(clientIp, ipUsed + 1);
-    }
-    used++;
     const response = await requestOmdb(omdbKey, id);
     if (!response.ok) {
       await response.body?.cancel();
@@ -234,7 +225,7 @@ export function hasOmdbKey() {
 export function setOmdbKey(key) {
   if (omdbKey === key) return;
   omdbKey = key;
-  used = 0;
+  resetProviderBudget('omdb');
 }
 
 export async function validateOmdbKey(key) {

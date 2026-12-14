@@ -171,12 +171,13 @@ export async function initBudgetStore(options = {}) {
 export async function flushBudgetStore(now = Date.now()) {
   if (!budgetStore) return;
   if (flushInFlight) return flushInFlight;
-  rolloverEgress(now);
 
+  const flushedDay = egressDay;
+  const flushedMonth = egressMonth;
   /** @type {Array<[string, number]>} */
   const deltas = [];
-  const dayKey = `egress:day:${egressDay}`;
-  const monthKey = `egress:month:${egressMonth}`;
+  const dayKey = `egress:day:${flushedDay}`;
+  const monthKey = `egress:month:${flushedMonth}`;
   const dayDelta = pendingDailyBytes;
   const monthDelta = pendingMonthlyBytes;
   if (dayDelta > 0) deltas.push([dayKey, dayDelta]);
@@ -191,7 +192,10 @@ export async function flushBudgetStore(now = Date.now()) {
       providerDeltas.push({ provider, key, delta: state.pendingDelta, day: state.day });
     }
   }
-  if (!deltas.length) return;
+  if (!deltas.length) {
+    rolloverEgress(now);
+    return;
+  }
 
   pendingDailyBytes = 0;
   pendingMonthlyBytes = 0;
@@ -199,12 +203,17 @@ export async function flushBudgetStore(now = Date.now()) {
     const state = providerUsage.get(entry.provider);
     if (state && state.day === entry.day) state.pendingDelta = Math.max(0, state.pendingDelta - entry.delta);
   }
+  rolloverEgress(now);
 
   flushInFlight = (async () => {
     try {
       const updated = await budgetStore.addDeltas(deltas, now);
-      if (updated.has(dayKey)) dailyEgressBytes = Math.max(dailyEgressBytes, updated.get(dayKey) || 0);
-      if (updated.has(monthKey)) monthlyEgressBytes = Math.max(monthlyEgressBytes, updated.get(monthKey) || 0);
+      if (egressDay === flushedDay && updated.has(dayKey)) {
+        dailyEgressBytes = Math.max(dailyEgressBytes, updated.get(dayKey) || 0);
+      }
+      if (egressMonth === flushedMonth && updated.has(monthKey)) {
+        monthlyEgressBytes = Math.max(monthlyEgressBytes, updated.get(monthKey) || 0);
+      }
       for (const entry of providerDeltas) {
         const state = providerUsage.get(entry.provider);
         if (state && state.day === entry.day && updated.has(entry.key)) {
@@ -212,9 +221,9 @@ export async function flushBudgetStore(now = Date.now()) {
         }
       }
     } catch {
-      // Restore pending deltas so the next flush retries cleanly.
-      pendingDailyBytes += dayDelta;
-      pendingMonthlyBytes += monthDelta;
+      // Restore pending deltas only if we are still in the same UTC period so yesterday never poisons today.
+      if (egressDay === flushedDay) pendingDailyBytes += dayDelta;
+      if (egressMonth === flushedMonth) pendingMonthlyBytes += monthDelta;
       for (const entry of providerDeltas) {
         const state = providerUsage.get(entry.provider);
         if (state && state.day === entry.day) state.pendingDelta += entry.delta;
@@ -231,6 +240,7 @@ export async function closeBudgetStore() {
     clearInterval(flushTimer);
     flushTimer = null;
   }
+  await flushBudgetStore().catch(() => {});
   await flushBudgetStore().catch(() => {});
   const store = budgetStore;
   budgetStore = null;
@@ -363,6 +373,10 @@ export function budgetSnapshot(now = Date.now()) {
     monthlyEgressBytes,
     providers: Object.fromEntries([...providerUsage.entries()].map(([name, state]) => [name, { day: state.day, total: state.total }])),
   };
+}
+
+export function resetProviderBudget(provider) {
+  providerUsage.delete(provider);
 }
 
 export function resetBudgets() {

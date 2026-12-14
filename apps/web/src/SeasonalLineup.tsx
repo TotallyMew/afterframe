@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { animeCoverImage, request, searchHref, webHref, type MediaType, type Title } from './catalog';
-import { CollectionTabs, PageHeading } from './Catalogue';
+import { CollectionTabs, PageHeading } from './DirectoryChrome';
 import { Artwork, CatalogProblem, Icon, Loading, SaveButton, Score } from './components';
 import { EmptyState } from './EmptyState';
 import { effectiveWatchStatus, savedRating, watchStatuses, type LibraryControls, type WatchStatus } from './library';

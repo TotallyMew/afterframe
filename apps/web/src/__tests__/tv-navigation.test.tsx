@@ -80,13 +80,43 @@ describe('automatic directional navigation', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Play' }));
   });
 
-  it('activates remote navigation on a player even when pointer detection reports a mouse', () => {
+  it('preserves desktop player arrow shortcuts while letting explicit TV input navigate spatially', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     render(<ToastProvider><main><h1 tabIndex={-1}>Movie</h1><button className="af-player-play-btn">Play</button></main><TvControlsHost library={library} isPlayer /></ToastProvider>);
-    screen.getByRole('heading').focus();
+    const heading = screen.getByRole('heading');
+    heading.focus();
+    expect(isShortcutBlocked(new KeyboardEvent('keydown', { key: 'ArrowRight' }))).toBe(false);
+    fireEvent.keyDown(heading, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(heading);
+    fireEvent.keyDown(heading, { key: 'Escape' });
+    expect(back).not.toHaveBeenCalled();
+
+    // Explicit TV hardware key activates TV navigation mode
+    fireEvent.keyDown(heading, { key: 'BrowserBack' });
+    expect(back).toHaveBeenCalledOnce();
     expect(isShortcutBlocked(new KeyboardEvent('keydown', { key: 'ArrowRight' }))).toBe(true);
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    fireEvent.keyDown(heading, { key: 'ArrowRight' });
     expect(document.activeElement).toBe(screen.getByRole('button'));
+  });
+
+  it('does not hijack ArrowUp/ArrowDown inside textarea or select fields', () => {
+    render(<ToastProvider>
+      <main>
+        <textarea aria-label="Notes" data-top="0" />
+        <select aria-label="Sort" data-top="60"><option>One</option></select>
+        <button data-top="120">Save</button>
+      </main>
+      <TvControlsHost library={library} isPlayer={false} />
+    </ToastProvider>);
+    const textarea = screen.getByLabelText('Notes');
+    textarea.focus();
+    fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(textarea);
+    const select = screen.getByLabelText('Sort');
+    select.focus();
+    fireEvent.keyDown(select, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(select);
   });
 
   it('closes settings on Back before attempting page navigation', () => {

@@ -29,6 +29,18 @@ function search(query) {
   });
 }
 
+function extractDivBody(html, openTagEnd) {
+  const tagPattern = /<\/?div\b[^>]*>/gi;
+  tagPattern.lastIndex = openTagEnd;
+  let depth = 1;
+  let match;
+  while ((match = tagPattern.exec(html))) {
+    depth += match[0].startsWith('</') ? -1 : 1;
+    if (depth === 0) return html.slice(openTagEnd, match.index);
+  }
+  return html.slice(openTagEnd);
+}
+
 function listing(series) {
   return cacheMetadata(`comics:pill:listing:${series.id}`, 5 * minute, async () => {
     const html = await sourceHtml(`${origin}${series.path}`, 'MangaPill');
@@ -37,9 +49,10 @@ function listing(series) {
     const year = Number(/<label\b[^>]*>\s*Year\s*<\/label>\s*<div\b[^>]*>\s*(\d{4})\s*<\/div>/i.exec(html)?.[1]) || null;
     if (!title || !format) throw unavailable();
     const entries = new Map();
-    const chapterStart = /<div\b[^>]*\bid="chapters"[^>]*>/i.exec(html)?.index;
-    if (chapterStart === undefined) throw unavailable();
-    for (const [, attributes, label] of html.slice(chapterStart).matchAll(/<a\b([^>]*)>([^<]*)<\/a>/gi)) {
+    const chapterMatch = /<div\b[^>]*\bid="chapters"[^>]*>/i.exec(html);
+    if (!chapterMatch) throw unavailable();
+    const chapterHtml = extractDivBody(html, chapterMatch.index + chapterMatch[0].length);
+    for (const [, attributes, label] of chapterHtml.matchAll(/<a\b([^>]*)>([^<]*)<\/a>/gi)) {
       const path = htmlAttribute(attributes, 'href');
       const match = chapterPath.exec(path);
       if (!match || match[1] !== series.id) continue;
@@ -47,13 +60,12 @@ function listing(series) {
       const normalized = String(Number(number));
       const expected = new RegExp(`^Chapter\\s+${chapterNumberSource}$`, 'i');
       const text = decodeHtml(label);
-      if (!expected.test(text) || Number(text.replace(/^Chapter\s+/i, '')) !== Number(number)) throw unavailable();
+      if (!expected.test(text) || Number(text.replace(/^Chapter\s+/i, '')) !== Number(number)) continue;
       // The site orders preferred uploads first; keep one edition per chapter number.
       if (!entries.has(normalized)) entries.set(normalized, {
         id: `pill-${manga}-${id}`, label: `Chapter ${normalized}`, number: normalized, title: '', language: 'en', groups: [], path,
       });
     }
-    if (!entries.size) throw unavailable();
     return { title, format, year, entries: [...entries.values()].sort((a, b) => Number(a.number) - Number(b.number)) };
   });
 }

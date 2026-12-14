@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { navigate, post, request, RequestError, webHref } from './catalog';
-import { PageHeading } from './Catalogue';
+import { PageHeading } from './DirectoryChrome';
 import { Icon } from './components';
 import { accountDisplayName, type LibraryControls } from './library';
 import {
@@ -109,9 +109,10 @@ export function WatchPartyPage({
   // Live SSE room updates while in the lobby
   useEffect(() => {
     if (!room?.code || !memberToken || typeof EventSource === 'undefined') return;
+    let active = true;
     const code = room.code;
     let seenMediaPath = '';
-    const source = new EventSource(`/api/party/${code}/events?token=${encodeURIComponent(memberToken)}`);
+    const source = new EventSource(`/api/party/${code}/events`);
 
     const endRoom = (message: string) => {
       source.close();
@@ -125,10 +126,12 @@ export function WatchPartyPage({
 
     source.onerror = () => {
       void request<{ room: PartyRoom }>(`/api/party/${code}`).then(({ room: fresh }) => {
+        if (!active) return;
         if (!fresh || !fresh.members.some(m => m.id === memberIdRef.current)) {
           endRoom('Watch Party room ended. Create a new room to continue.');
         }
       }).catch(err => {
+        if (!active) return;
         if (err instanceof RequestError && err.status === 404) {
           endRoom('Watch Party ended because the server restarted. Create a new room to continue.');
         }
@@ -136,6 +139,7 @@ export function WatchPartyPage({
     };
 
     source.addEventListener('snapshot', event => {
+      if (!active) return;
       try {
         const next = JSON.parse((event as MessageEvent).data) as PartyRoom;
         seenMediaPath = next.playback.mediaPath || '';
@@ -208,7 +212,10 @@ export function WatchPartyPage({
       } catch { /* ignore */ }
     });
 
-    return () => source.close();
+    return () => {
+      active = false;
+      source.close();
+    };
   }, [room?.code, memberToken, notify]);
 
   const chatMessages = useMemo(
@@ -628,7 +635,7 @@ export function WatchPartyGlobalHost({
 
     if (typeof EventSource === 'undefined') return () => { active = false; };
     let seenMediaPath = '';
-    const source = new EventSource(`/api/party/${session.code}/events?token=${encodeURIComponent(session.memberToken)}`);
+    const source = new EventSource(`/api/party/${session.code}/events`);
     source.onerror = () => {
       void request<{ room: PartyRoom }>(`/api/party/${session.code}`).then(({ room: fresh }) => {
         if (!active) return;

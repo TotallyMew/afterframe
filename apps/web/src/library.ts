@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { canMarkCompleted, episodeKey, isAired, post, request, RequestError, type Comic, type Details, type Episode, type EpisodePosition, type Season, type Title } from './catalog';
 import type { ConfirmFn } from './ConfirmDialog';
 import type { MalEntry } from './library/mal-import';
-import { acknowledgeOfflineReading, clearOfflineReading, offlineReadingOwner, rememberReadingOwner, saveOfflineReading } from './offline-reading';
+import { acknowledgeOfflineReading, clearOfflineReading, offlineReadingOwner, rememberReadingOwner, removeOfflineReading, saveOfflineReading } from './offline-reading';
 
 export const watchStatuses = {
   watching: 'Watching',
@@ -301,6 +301,7 @@ export function clearGuestLibrary() {
       ['notes', {}],
       ['rewatches', {}],
       ['smartFolders', {}],
+      ['preferences', {}],
     ]);
   });
 }
@@ -970,6 +971,12 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     } catch { /* Cross-tab broadcast optional. */ }
   }
 
+  function updateAccountProfile(account: Account) {
+    revision.current++;
+    setSession(current => ({ ...current, account }));
+    broadcastAccountSync(account.id);
+  }
+
   function updateAccount(account: ApiAccount['account'], library: ApiAccount['library']) {
     revision.current++;
     applyAccount(account, library);
@@ -1343,6 +1350,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
 
   function removeReading(key: string) {
     return change(`reading/${key}`, async (account, send) => {
+      removeOfflineReading(account?.id ?? null, key);
       const update = (library: Library) => ({ ...library, reading: replaceEntry(library.reading, key, null) });
       if (!account) {
         await guestChange(update, ['reading']);
@@ -1966,11 +1974,14 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     createFolder, renameFolder, deleteFolder, toggleFolderItem, toggleFolderRanked, reorderFolderItems,
     saveNote, startRewatch, toggleRewatchEpisode, finishRewatch, saveSmartFolder,
     importLibrary,
-    updateAccount, libraryBusy: pending.length > 0 || replaying,
+    updateAccount, updateAccountProfile, libraryBusy: pending.length > 0 || replaying,
     recoverable: session.account ? deferred.filter(entry => session.account?.id === entry.accountId) : [],
     hasDeferredForOtherAccount: Boolean(session.account && deferred.some(entry => session.account?.id !== entry.accountId)),
     recover, removeDeferred, replaying, recoveryStatus, recoveryError, undoable, undo, mutationMessage,
   };
 }
 
-export type LibraryControls = ReturnType<typeof useLibrary>;
+type RawLibraryControls = ReturnType<typeof useLibrary>;
+export type LibraryControls = Omit<RawLibraryControls, 'updateAccountProfile'> & {
+  updateAccountProfile?: RawLibraryControls['updateAccountProfile'];
+};

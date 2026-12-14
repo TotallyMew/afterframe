@@ -46,7 +46,7 @@ async function sourceResponse(url, provider, accept, referer = '') {
     headers: { Accept: accept, 'User-Agent': 'Afterframe/1.0', ...(referer ? { Referer: referer } : {}) },
     redirect: 'error',
   }, { timeoutMs: 7000, retries: 1, hostKey: provider, circuitThreshold: 4, circuitCooldownMs: 60_000, pinPublic: true });
-  if (!response.ok || !response.headers.get('content-type')?.startsWith(accept)) {
+  if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith(accept)) {
     await response.body?.cancel();
     throw Object.assign(new Error(`${provider} is temporarily unavailable.`), { upstreamStatus: response.status });
   }

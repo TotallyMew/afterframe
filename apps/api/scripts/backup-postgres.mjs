@@ -154,7 +154,25 @@ function extractKeysFromListXml(xml) {
   return keys;
 }
 
-export async function runBackup() {
+export function pgEnvFromDatabaseUrl(databaseUrl, baseEnv = process.env) {
+  const parsed = new URL(databaseUrl);
+  const env = { ...baseEnv };
+  if (parsed.hostname) env.PGHOST = parsed.hostname;
+  if (parsed.port) env.PGPORT = parsed.port;
+  if (parsed.username) env.PGUSER = decodeURIComponent(parsed.username);
+  if (parsed.password) env.PGPASSWORD = decodeURIComponent(parsed.password);
+  const dbName = parsed.pathname.replace(/^\/+/, '');
+  if (dbName) env.PGDATABASE = decodeURIComponent(dbName);
+  const sslMode = parsed.searchParams.get('sslmode');
+  if (sslMode) env.PGSSLMODE = sslMode;
+  return env;
+}
+
+export function redactConnectionStrings(message) {
+  return String(message || '').replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, 'postgresql://[REDACTED]');
+}
+
+async function runBackup() {
   const databaseUrl = process.env.DATABASE_URL?.trim();
   const endpoint = (process.env.BUCKET_ENDPOINT || process.env.AWS_ENDPOINT_URL || '').trim();
   const bucket = (process.env.BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME || '').trim();
@@ -175,14 +193,14 @@ export async function runBackup() {
   const objectKey = `${prefix}afterframe-${stamp}.dump`;
 
   try {
+    const pgEnv = pgEnvFromDatabaseUrl(databaseUrl);
     await execFileAsync('pg_dump', [
       '--format=custom',
       '--compress=9',
       '--no-owner',
       '--no-privileges',
       '--file', dumpFile,
-      databaseUrl,
-    ], { maxBuffer: 16 * 1024 * 1024 });
+    ], { maxBuffer: 16 * 1024 * 1024, env: pgEnv });
 
     const info = await stat(dumpFile);
     if (!info.size) throw new Error('pg_dump produced an empty archive.');
@@ -229,7 +247,7 @@ export async function runBackup() {
 const isEntrypoint = process.argv[1] && new URL(`file://${process.argv[1].replaceAll('\\', '/')}`).href === import.meta.url;
 if (isEntrypoint) {
   runBackup().catch(error => {
-    console.error(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : 'Backup failed.' }));
+    console.error(JSON.stringify({ ok: false, error: redactConnectionStrings(error instanceof Error ? error.message : 'Backup failed.') }));
     process.exit(1);
   });
 }

@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { preferenceDefaults, viewingSession, type SkipSegment } from '@afterframe/shared/playback';
+import { completionReached, preferenceDefaults, viewingSession, type SkipSegment } from '@afterframe/shared/playback';
 import { usePlaybackTracking, type PlaybackTrackingOptions } from '../player/usePlaybackTracking';
 
 beforeEach(() => { vi.useFakeTimers(); vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ segments: [] })); });
@@ -89,5 +89,38 @@ describe('credits-aware next episode', () => {
     opts.position = { ...opts.position, ...state };
     const { result } = renderHook(() => usePlaybackTracking(opts));
     expect(result.current.countdown).toBeNull();
+  });
+
+  it('does not cut off a post-credits scene after skipping mid-ending credits', () => {
+    const credits: SkipSegment = { kind: 'credits', start: 1320, end: 1380, autoSkip: true };
+    const { opts, navigate } = options([credits], 1321);
+    const { result, rerender } = renderHook(props => usePlaybackTracking(props), { initialProps: opts });
+    expect(opts.sendCommand).toHaveBeenCalledWith('seek', 1380);
+    const afterSkip = { ...opts.position, currentTime: 1380 };
+    opts.positionRef.current = afterSkip;
+    rerender({ ...opts, position: afterSkip });
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(result.current.countdown).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('does not reset the 10-second countdown back to 10 when ended fires mid-countdown', () => {
+    const { opts, navigate } = options([{ kind: 'credits', start: 1433, end: 1440, autoSkip: true }], 1434);
+    const { result, rerender } = renderHook(props => usePlaybackTracking(props), { initialProps: opts });
+    expect(result.current.countdown).toBe(10);
+    act(() => vi.advanceTimersByTime(6_000));
+    expect(result.current.countdown).toBe(4);
+    opts.endedRef.current = true;
+    const endedPos = { ...opts.position, currentTime: 1440, paused: true };
+    opts.positionRef.current = endedPos;
+    rerender({ ...opts, position: endedPos, ended: true });
+    expect(result.current.countdown).toBe(4);
+    act(() => vi.advanceTimersByTime(4_000));
+    expect(navigate).toHaveBeenCalledOnce();
+  });
+
+  it('marks an episode watched when terminal credits end within 12s of duration', () => {
+    const credits: SkipSegment[] = [{ kind: 'credits', start: 1200, end: 1430, autoSkip: true }];
+    expect(completionReached([[0, 1200]], { currentTime: 1210, duration: 1440 }, credits)).toBe(true);
   });
 });

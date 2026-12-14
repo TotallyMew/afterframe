@@ -21,6 +21,7 @@ if (process.env.NODE_ENV === 'production' && !publicOrigin && process.env.AFTERF
   throw new Error('AFTERFRAME_ORIGIN must be set in production.');
 }
 const trustCloudflare = process.env.AFTERFRAME_TRUST_CLOUDFLARE === '1';
+const cloudflareOriginSecret = process.env.AFTERFRAME_CF_ORIGIN_SECRET?.trim() || '';
 const trustProxyHops = Math.max(1, Number(process.env.AFTERFRAME_TRUST_PROXY_HOPS) || 1);
 const build = new URL('./dist/', import.meta.url);
 await access(new URL('index.html', build)).catch(() => {
@@ -79,7 +80,7 @@ function reply(response, code, error, extraHeaders = {}) {
 }
 
 function resolveClientIp(request) {
-  return forwardedClientIp(request, { publicOrigin, isPrivateIp, trustCloudflare, trustProxyHops });
+  return forwardedClientIp(request, { publicOrigin, isPrivateIp, trustCloudflare, cloudflareOriginSecret, trustProxyHops });
 }
 
 function copyAllowedResponseHeaders(incomingHeaders, response) {
@@ -221,7 +222,10 @@ async function serveStaticFile(request, response, path, staticFile) {
 
 const server = createServer(async (request, response) => {
   applySecurityHeaders(response);
-  const railwayHealth = request.headers.host === 'healthcheck.railway.app' && request.method === 'GET' && request.url === '/api/health';
+  const railwayHealth = request.headers.host === 'healthcheck.railway.app'
+    && request.method === 'GET'
+    && request.url === '/api/health'
+    && isPrivateIp(request.socket?.remoteAddress || '127.0.0.1');
   if (!isAllowedHost(request, railwayHealth)) {
     return reply(response, 403, 'Use the configured address to open Afterframe.');
   }
@@ -233,7 +237,7 @@ const server = createServer(async (request, response) => {
   }
   const matchedPrefix = matchProxyPrefix(request.url);
   if (matchedPrefix) {
-    const targetHost = railwayHealth ? publicOrigin?.host || `localhost:${port}` : request.headers.host;
+    const targetHost = railwayHealth ? 'healthcheck.railway.app' : request.headers.host;
     return forward(request, response, targetHost, matchedPrefix);
   }
   if (!allowedReadMethods.has(request.method)) return reply(response, 405, 'Method unavailable.');

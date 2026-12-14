@@ -45,12 +45,12 @@ function findSeries(item) {
 }
 
 function selectEditions(rows, series) {
-  const eligible = rows.filter(row => row && typeof row.id === 'string' && identifier.test(row.id)
+  const validShape = rows.filter(row => row && typeof row.id === 'string' && identifier.test(row.id)
     && typeof row.scanlationMangaId === 'string' && identifier.test(row.scanlationMangaId)
-    && /^(?:\d{1,5})(?:\.\d{1,4})?$/.test(String(row.number)) && Number.isFinite(Number(row.number))
-    && Number.isInteger(row.pageCount) && row.pageCount > 0
+    && /^(?:\d{1,5})(?:\.\d{1,4})?$/.test(String(row.number)) && Number.isFinite(Number(row.number)));
+  if (rows.length && !validShape.length) throw unavailable();
+  const eligible = validShape.filter(row => Number.isInteger(row.pageCount) && row.pageCount > 0
     && (!row.language || row.language === 'en') && (!row.translatedLanguage || row.translatedLanguage === 'en'));
-  if (rows.length && !eligible.length) throw unavailable();
   const groups = new Map();
   for (const row of eligible) {
     if (!groups.has(row.scanlationMangaId)) groups.set(row.scanlationMangaId, { numbers: new Set(), official: new Set() });

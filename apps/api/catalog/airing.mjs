@@ -110,16 +110,18 @@ async function fetchAnimeScheduleEpisodes(from, to) {
   try {
     // Paginate the schedule itself so multiple episodes and less popular titles are included.
     for (let page = 1; page <= 40; page++) {
-      const data = await cacheMetadata(`weekly-anime:v4:${dayFrom}:${dayTo}:${page}`, 15 * 60000, () =>
-        providerJson('https://graphql.anilist.co', {
+      const data = await cacheMetadata(`weekly-anime:v4:${dayFrom}:${dayTo}:${page}`, 15 * 60000, async () => {
+        const payload = await providerJson('https://graphql.anilist.co', {
           method: 'POST', headers: { 'content-type': 'application/json' },
           // Neighboring weeks distinguish weekly premieres/finales from batch or daily releases.
           body: JSON.stringify({ query: animeQuery, variables: { page, from: dayFrom - 8 * day, to: dayTo + 8 * day } }),
-        }));
-      const result = data?.data?.Page;
-      if (data.errors?.length || !Array.isArray(result?.airingSchedules)) {
-        throw new Error('The anime airing schedule is temporarily unavailable. Please try again.');
-      }
+        });
+        if (payload?.errors?.length || !Array.isArray(payload?.data?.Page?.airingSchedules)) {
+          throw new Error('The anime airing schedule is temporarily unavailable. Please try again.');
+        }
+        return payload;
+      });
+      const result = data.data.Page;
       episodes.push(...result.airingSchedules);
       if (!result.pageInfo?.hasNextPage) break;
       if (page === 40) throw new Error('The anime schedule is too large. Please try again later.');

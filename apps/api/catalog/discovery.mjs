@@ -439,7 +439,7 @@ async function scanFilteredSeasonalPages(variables, dubInfo, currentYear, audio,
 
   const { hasNextPage, lastPage } = await scanPage(1);
   const collected = allFiltered.slice(targetStart, targetEnd);
-  const hasMore = allFiltered.length > targetEnd || (hasNextPage && lastPage < maxPage && collected.length > 0);
+  const hasMore = allFiltered.length > targetEnd || (hasNextPage && lastPage < 8 && collected.length > 0);
   return { collected, nextPage: hasMore ? variables.page + 1 : null };
 }
 

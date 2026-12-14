@@ -63,6 +63,7 @@ function makeControls(account: Account | null, library: Library = emptyLibrary()
     saveSmartFolder: vi.fn(async () => true),
     importLibrary: vi.fn(async () => ({ totalImported: 2, skipped: 0 })),
     updateAccount: vi.fn(),
+    updateAccountProfile: vi.fn(),
     libraryBusy: false,
     recoverable: [],
     hasDeferredForOtherAccount: false,

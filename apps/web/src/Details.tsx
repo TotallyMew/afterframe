@@ -470,7 +470,7 @@ function EpisodeRow({
           </button>}
           {available && (marked || personalScore > 0) && <AfSelect className="af-ep-rating-select" size="compact"
             ariaLabel={`Personal rating for ${episode.name}`} value={String(personalScore)}
-            disabled={!controls.ready || controls.isPending(`ratings/${key}`)} options={episodeRatingOptions}
+            disabled={!controls.ready || controls.isPending(key)} options={episodeRatingOptions}
             onChange={value => void controls.rateEpisode(item, key, `S${episode.season_number} E${episode.episode_number}`, Number(value))} />}
           <button type="button" className="af-icon-button af-watched af-watched-inline"
             aria-label={`Mark ${episode.name} as ${marked ? 'unwatched' : 'watched'}`}

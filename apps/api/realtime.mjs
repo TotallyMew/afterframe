@@ -464,6 +464,8 @@ export function createRealtimeHub(options = {}) {
     const normalized = String(code || '').trim().toUpperCase();
     const room = CODE_PATTERN.test(normalized) ? parties.get(normalized) : null;
     if (!room) return false;
+    const member = memberToken ? resolveMemberByToken(room, memberToken) : null;
+    if (!member) return 'forbidden';
     if (room.clients.size >= MAX_CLIENTS_PER_ROOM || !acquireSseSlot(clientIp)) {
       return 'limit';
     }
@@ -474,14 +476,11 @@ export function createRealtimeHub(options = {}) {
       connection: 'keep-alive',
     });
     room.clients.add(response);
-    const member = memberToken ? resolveMemberByToken(room, memberToken) : null;
-    if (member) {
-      if (member.disconnectTimer) {
-        clearTimeout(member.disconnectTimer);
-        member.disconnectTimer = null;
-      }
-      member.connections.add(response);
+    if (member.disconnectTimer) {
+      clearTimeout(member.disconnectTimer);
+      member.disconnectTimer = null;
     }
+    member.connections.add(response);
     writeSse(response, 'snapshot', partySnapshot(room));
     let closed = false;
     const cleanup = () => {
@@ -616,12 +615,14 @@ export function createRealtimeHub(options = {}) {
     const allowedTypes = new Set(['navigate', 'dpad', 'playback', 'back', 'home', 'pair', 'scroll']);
     const type = typeof body?.type === 'string' ? body.type : '';
     if (!allowedTypes.has(type)) return { status: 400, error: 'Unknown remote command.' };
+    let issuedToken = '';
     if (session.remoteToken) {
       if (!tokensEqual(body?.remoteToken, session.remoteToken)) {
         return { status: 403, error: 'This TV is already paired with another remote.' };
       }
-    } else if (type === 'pair') {
+    } else {
       session.remoteToken = generateToken();
+      issuedToken = session.remoteToken;
     }
     session.paired = true;
     session.updatedAt = Date.now();
@@ -636,7 +637,7 @@ export function createRealtimeHub(options = {}) {
     return {
       status: 200,
       ok: true,
-      ...(type === 'pair' && session.remoteToken ? { remoteToken: session.remoteToken } : {}),
+      ...(issuedToken || (type === 'pair' && session.remoteToken) ? { remoteToken: session.remoteToken } : {}),
       nowPlaying: session.nowPlaying,
     };
   }

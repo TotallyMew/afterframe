@@ -23,7 +23,7 @@ import { relayArchive } from './archive-stream.mjs';
 import { checkGlobalCeiling, checkRateLimit } from './rate-limit.mjs';
 import { serveFile } from './static.mjs';
 import { applySecurityHeaders, compressBuffer, isPrivateIp, negotiateEncoding, publicOrigin } from './http-settings.mjs';
-import { canSpendEgress, closeBudgetStore, consumeProviderBudget, createByteCapStream, initBudgetStore, isFeatureDisabled } from './budget.mjs';
+import { canSpendEgress, closeBudgetStore, consumeProviderBudget, createByteCapStream, flushBudgetStore, initBudgetStore, isFeatureDisabled } from './budget.mjs';
 import { logSecurityEvent } from './security-log.mjs';
 
 const port = Number(process.env.PORT || 4173);
@@ -135,24 +135,24 @@ async function handleHealthRoute(request, response, send) {
 }
 
 function enforceApiRateLimit(request, response, pathname) {
+  if (pathname === '/api/import/mal/preview' && request.method === 'POST') {
+    return false;
+  }
+  const perIpLimited =
+    pathname === '/api/account/import-mal' && request.method === 'POST'
+      ? enforceRateLimit(request, response, 'mal-apply', { limit: 40, windowMs: 15 * 60000 })
+      : pathname === '/api/account/import' && request.method === 'POST'
+        ? enforceRateLimit(request, response, 'account-import', { limit: 5, windowMs: 15 * 60_000 })
+        : pathname.startsWith('/api/party/')
+          ? enforceRateLimit(request, response, 'party-api', { limit: 360, windowMs: 60_000 })
+          : enforceRateLimit(request, response, 'api', { limit: 120, windowMs: 60_000 });
+  if (perIpLimited) return true;
   const ceiling = checkGlobalCeiling();
   if (!ceiling.allowed) {
     void json(response, 429, { error: 'Afterframe is temporarily busy. Try again shortly.' }, { 'retry-after': String(ceiling.retryAfterSeconds) }, request);
     return true;
   }
-  if (pathname === '/api/import/mal/preview' && request.method === 'POST') {
-    return false;
-  }
-  if (pathname === '/api/account/import-mal' && request.method === 'POST') {
-    return enforceRateLimit(request, response, 'mal-apply', { limit: 40, windowMs: 15 * 60000 });
-  }
-  if (pathname === '/api/account/import' && request.method === 'POST') {
-    return enforceRateLimit(request, response, 'account-import', { limit: 5, windowMs: 15 * 60_000 });
-  }
-  if (pathname.startsWith('/api/party/')) {
-    return enforceRateLimit(request, response, 'party-api', { limit: 360, windowMs: 60_000 });
-  }
-  return enforceRateLimit(request, response, 'api', { limit: 120, windowMs: 60_000 });
+  return false;
 }
 
 async function handleAccountRoute(request, response, pathname, send) {
@@ -303,6 +303,13 @@ function setPartyCookie(response, code, memberToken) {
   response.setHeader('Set-Cookie', `${partyCookieName(upper)}=${memberToken}; ${flags}`);
 }
 
+function clearPartyCookie(response, code) {
+  if (typeof response.setHeader !== 'function') return;
+  const upper = String(code || '').toUpperCase();
+  const flags = `Path=/api/party/${upper}; HttpOnly; SameSite=Strict; Max-Age=0${publicOrigin ? '; Secure' : ''}`;
+  response.setHeader('Set-Cookie', `${partyCookieName(upper)}=; ${flags}`);
+}
+
 async function handleRealtimeRoutes(request, response, pathname, send) {
   if (pathname === '/api/party' && request.method === 'POST') {
     if (enforceRateLimit(request, response, 'realtime-create', { limit: 20, windowMs: 60_000 })) return;
@@ -340,6 +347,7 @@ async function handleRealtimeRoutes(request, response, pathname, send) {
       }
       if (action === 'leave') {
         realtimeHub.leaveParty(code, payload.memberToken || parsed.value?.memberId);
+        clearPartyCookie(response, code);
         return send(200, { ok: true }, { 'cache-control': 'no-store' });
       }
       if (action === 'state') {
@@ -453,6 +461,10 @@ async function handleEmnexServersRoute(request, response, match, searchParams, s
   const [, animeId, episode] = match;
   const idType = searchParams.get('idType') || 'anilist';
   if (idType !== 'anilist' && idType !== 'mal') return send(400, { error: 'Invalid anime identifier type.' });
+  const budget = consumeProviderBudget('emnex', clientAddress(request), { dailyGlobal: 1500, dailyPerIp: 120 });
+  if (!budget.allowed) {
+    return send(429, { error: 'Daily anime stream lookup quota reached. Try again later.' });
+  }
   try {
     return send(200, await emnexServers(Number(animeId), Number(episode), idType));
   } catch (error) {
@@ -695,9 +707,10 @@ export async function handleApi(request, response, url) {
     const partyEvents = /^\/api\/party\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
     if (partyEvents) {
       if (enforceRateLimit(request, response, 'sse-connect', { limit: 20, windowMs: 60_000 })) return;
-      const token = readCookieValue(request, partyCookieName(partyEvents[1])) || searchParams.get('token') || '';
+      const token = readCookieValue(request, partyCookieName(partyEvents[1]));
       const sub = realtimeHub.subscribeParty(partyEvents[1], request, response, token, clientAddress(request));
       if (sub === 'limit') return send(429, { error: 'Too many active Watch Party connections.' });
+      if (sub === 'forbidden') return send(403, { error: 'Join this Watch Party room before subscribing to events.' });
       if (!sub) return send(404, { error: 'Watch Party room not found.' });
       return;
     }
@@ -720,6 +733,10 @@ export async function handleApi(request, response, url) {
     const account = await currentAccount(request);
     const previewPolicy = account ? { limit: 80, windowMs: 15 * 60_000 } : { limit: 15, windowMs: 15 * 60_000 };
     if (enforceRateLimit(request, response, account ? 'mal-preview-auth' : 'mal-preview-anon', previewPolicy)) return;
+    const ceiling = checkGlobalCeiling();
+    if (!ceiling.allowed) {
+      return send(429, { error: 'Afterframe is temporarily busy. Try again shortly.' }, { 'retry-after': String(ceiling.retryAfterSeconds) });
+    }
     if (!siteJsonRequest(request)) return send(403, { error: 'Open Afterframe on its configured address to import your list.' });
     const parsed = await readJsonBody(request, 100000);
     const entries = parsed.value?.entries;
@@ -750,6 +767,17 @@ function isCrossSiteRequest(request) {
   return typeof fetchSite === 'string' && fetchSite.trim().toLowerCase() === 'cross-site';
 }
 
+const RATE_LIMIT_PATH_BUCKETS = new Set([
+  '/api/health', '/api/status', '/api/account', '/api/connection', '/api/import',
+  '/api/party', '/api/pair', '/api/comics', '/api/anime', '/api/tv', '/api/movie',
+  '/api/search', '/api/discover', '/api/airing-schedule', '/api/catalog', '/api/mal',
+]);
+
+function normalize429PathBucket(pathname) {
+  const prefix = pathname.split('/').slice(0, 3).join('/');
+  return RATE_LIMIT_PATH_BUCKETS.has(prefix) ? prefix : '/api/_other';
+}
+
 function attachApiLogging(request, response, pathname) {
   if (!publicOrigin || !pathname.startsWith('/api/')) return;
   const requestId = randomUUID();
@@ -757,7 +785,7 @@ function attachApiLogging(request, response, pathname) {
   response.setHeader('x-request-id', requestId);
   response.once('finish', () => {
     if (response.statusCode === 429) {
-      logSecurityEvent('access_429', { path: pathname, ip: clientAddress(request) });
+      logSecurityEvent('access_429', { path: normalize429PathBucket(pathname), ip: clientAddress(request) });
       return;
     }
     console.log(JSON.stringify({
@@ -960,6 +988,7 @@ export async function startApiServer() {
     stopRefresh();
     stopReleases();
     realtimeHub.closeAll();
+    void flushBudgetStore().catch(() => {});
     server.close(async () => {
       await Promise.allSettled([closeBudgetStore(), closeAccountStorage(), closeMetadataPool(), imdbDataset.close()]);
       process.exit(0);

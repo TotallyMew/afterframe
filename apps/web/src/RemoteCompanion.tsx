@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { normalizeTitles, playHref, post, request, RequestError, titleHref, webHref, type RawTitle, type Title } from './catalog';
-import { PageHeading } from './Catalogue';
+import { PageHeading } from './DirectoryChrome';
 import { Artwork, Icon } from './components';
 import { resumeEntries, type LibraryControls, type SavedTitle } from './library';
 
@@ -104,6 +104,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
       setRemoteToken(existingToken);
     }
 
+    let pollTimer = 0;
     let source: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
       source = new EventSource(`/api/pair/${connectedCode}/events`);
@@ -122,6 +123,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
           if (!active) return;
           if (err instanceof RequestError && err.status === 404) {
             source?.close();
+            window.clearInterval(pollTimer);
             writeStoredRemoteToken(connectedCode, '');
             setRemoteToken('');
             setPairInfo(null);
@@ -130,7 +132,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
         });
       };
     }
-    const pollTimer = window.setInterval(fetchInfo, 15_000);
+    pollTimer = window.setInterval(fetchInfo, 15_000);
     return () => {
       active = false;
       source?.close();
@@ -172,17 +174,8 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
       setError('Enter the 6-character pairing code shown on your TV.');
       return;
     }
+    setError('');
     setConnectedCode(clean);
-    const saved = readStoredRemoteToken(clean);
-    setRemoteToken(saved);
-    void post<{ remoteToken?: string }>(`/api/pair/${clean}/command`, { type: 'pair', ...(saved ? { remoteToken: saved } : {}) })
-      .then(res => {
-        if (res?.remoteToken) {
-          writeStoredRemoteToken(clean, res.remoteToken);
-          setRemoteToken(res.remoteToken);
-        }
-      })
-      .catch(() => {});
   }
 
   async function handleSearch(event: FormEvent) {

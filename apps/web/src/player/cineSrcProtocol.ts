@@ -35,12 +35,13 @@ export function buildCineSrcEmbedUrl(opts: {
   epNumber?: number;
   providerControls: boolean;
   autoPlayEpisode?: boolean;
+  suppressAutoplay?: boolean;
   disableResume?: boolean;
   restore: CineRestoreState | null;
   saved: LibraryControls['library']['progress'][string] | undefined;
   initPrefs: LibraryControls['library']['preferences'];
 }): string {
-  const { item, epSeason, epNumber, providerControls, autoPlayEpisode, disableResume, restore, saved, initPrefs } = opts;
+  const { item, epSeason, epNumber, providerControls, autoPlayEpisode, suppressAutoplay, disableResume, restore, saved, initPrefs } = opts;
   const allowVolume = initPrefs.volume ?? preferenceDefaults.volume;
   const resumeTime = disableResume ? (restore?.time ?? 0) : resolveCineResumeTime(restore, saved, initPrefs, item);
 
@@ -64,7 +65,8 @@ export function buildCineSrcEmbedUrl(opts: {
   url.searchParams.set('continueprompt', 'false');
   if (resumeTime > 0) url.searchParams.set('t', String(Math.floor(resumeTime)));
   if (restore?.muted ?? (allowVolume && Boolean(initPrefs.muted))) url.searchParams.set('muted', 'true');
-  if (typeof restore?.paused === 'boolean') url.searchParams.set('autoplay', String(!restore.paused));
+  if (suppressAutoplay) url.searchParams.set('autoplay', 'false');
+  else if (typeof restore?.paused === 'boolean') url.searchParams.set('autoplay', String(!restore.paused));
   else if (autoPlayEpisode) url.searchParams.set('autoplay', 'true');
   return url.href;
 }
@@ -372,6 +374,11 @@ function handleCineError(_data: Record<string, unknown>, ctx: CineMessageContext
 const cineMessageHandlers: Record<string, (data: Record<string, unknown>, ctx: CineMessageContext) => void> = {
   'cinesrc:ready': (_data, ctx) => {
     ctx.restoreAudioAndRate();
+    if (ctx.providerControlsRef.current) {
+      ctx.setEmbedStatus({ message: '', canRetry: false });
+      ctx.onSourceReady?.();
+      if (ctx.pausedRef.current) ctx.clearTimers();
+    }
     ctx.sendCommand('getDuration');
     ctx.sendCommand('getCurrentTime');
   },
@@ -411,7 +418,6 @@ export interface CineSrcControllerOptions {
   epSeason?: number;
   epNumber?: number;
   embedSrc: string;
-  reloadNonce: number;
   frameRef: RefObject<HTMLIFrameElement | null>;
   providerRef: RefObject<AnimeProvider>;
   initialProgressRef: RefObject<LibraryControls['library']['progress'][string] | undefined>;
@@ -472,7 +478,7 @@ export interface CineSrcControllerOptions {
 
 export function useCineSrcController(opts: CineSrcControllerOptions) {
   const {
-    isCineSrc, media, epSeason, epNumber, embedSrc, reloadNonce,
+    isCineSrc, media, epSeason, epNumber, embedSrc,
     frameRef, providerRef, initialProgressRef, restoreStateRef, controlsRef, adjacentRef, displayItemRef,
     positionRef, segmentsRef, trackingRef, historyRef, completedRef, endedRef, pausedRef,
     durationMismatchRef, unidentifiedEpisodeRef, restoreVolumeRef, cineDurationRef, lastUpdateRef,
@@ -715,5 +721,5 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     };
   // Refs and state setters are stable across renders; only source/callback identity restarts CineSrc.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCineSrc, media.item.key, media.item.type, media.episode, media.progressKey, epSeason, epNumber, embedSrc, reloadNonce, sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, onProviderFail, onProviderReady]);
+  }, [isCineSrc, media.item.key, media.item.type, media.episode, media.progressKey, epSeason, epNumber, embedSrc, sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, onProviderFail, onProviderReady]);
 }

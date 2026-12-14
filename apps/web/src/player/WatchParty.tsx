@@ -63,7 +63,6 @@ export interface VideoStagePartyControl {
   canControl: boolean;
   hostName: string;
   roomPaused: boolean;
-  roomTime: number;
   onUserControl: (intent: PartyUserControlIntent) => void;
   onResyncRequest: () => void;
 }
@@ -218,7 +217,7 @@ export interface WatchPartyController {
   error: string;
   busy: boolean;
   syncStatus: string;
-  liveTimeLabel: string;
+  serverNowMs: () => number;
   stageControl: VideoStagePartyControl;
   createRoom: () => Promise<void>;
   joinRoom: (event?: FormEvent, explicitCode?: string) => Promise<void>;
@@ -263,7 +262,6 @@ export function useWatchParty({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [syncStatus, setSyncStatus] = useState('Auto-sync active');
-  const [tick, setTick] = useState(0);
 
   const memberIdRef = useRef('');
   memberIdRef.current = memberId;
@@ -431,17 +429,21 @@ export function useWatchParty({
   // Live SSE room subscription — stays connected across episode switches
   useEffect(() => {
     if (!room?.code || !memberToken || typeof EventSource === 'undefined') return;
+    let active = true;
     const code = room.code;
     const source = new EventSource(`/api/party/${code}/events`);
 
     source.onopen = () => {
+      if (!active) return;
       setConnectionState('connected');
       setError('');
     };
 
     source.onerror = () => {
+      if (!active) return;
       setConnectionState('reconnecting');
       void request<{ room: PartyRoom }>(`/api/party/${code}`).then(({ room: fresh }) => {
+        if (!active) return;
         if (!fresh || !fresh.members.some(m => m.id === memberIdRef.current)) {
           source.close();
           writeStoredSession(null);
@@ -452,6 +454,7 @@ export function useWatchParty({
           notify({ message: 'Watch Party room ended.', tone: 'default' });
         }
       }).catch(err => {
+        if (!active) return;
         if (err instanceof RequestError && err.status === 404) {
           source.close();
           writeStoredSession(null);
@@ -591,6 +594,7 @@ export function useWatchParty({
     });
 
     return () => {
+      active = false;
       window.clearTimeout(resyncFallbackRef.current);
       source.close();
     };
@@ -628,15 +632,6 @@ export function useWatchParty({
   useEffect(() => {
     if (panelOpen) setUnreadCount(0);
   }, [panelOpen]);
-
-  // Update displayed room clock every second while playing
-  const hasRoom = Boolean(room);
-  const roomPaused = room?.playback.paused ?? true;
-  useEffect(() => {
-    if (!hasRoom || roomPaused) return;
-    const timer = window.setInterval(() => setTick(t => t + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasRoom, roomPaused]);
 
   // Cleanup debounce timer on unmount
   useEffect(() => () => {
@@ -901,9 +896,6 @@ export function useWatchParty({
     });
   }
 
-  // `tick` forces liveTimeLabel recomputation once per second while playing
-  const roomTime = room && tick >= 0 ? effectivePlaybackTime(room.playback, serverNowMs()) : 0;
-  const liveTimeLabel = room ? formatPartyTime(roomTime) : '0:00';
   const hostName = useMemo(
     () => room?.members.find(m => m.isHost)?.name || 'Host',
     [room],
@@ -916,10 +908,9 @@ export function useWatchParty({
     canControl: !room || canControl,
     hostName,
     roomPaused: room?.playback.paused ?? true,
-    roomTime,
     onUserControl: sendUserControl,
     onResyncRequest: () => { void resyncToRoom(); },
-  }), [room, isHost, canControl, hostName, roomTime, sendUserControl, resyncToRoom]);
+  }), [room, isHost, canControl, hostName, sendUserControl, resyncToRoom]);
 
   return {
     room,
@@ -942,7 +933,7 @@ export function useWatchParty({
     error,
     busy,
     syncStatus,
-    liveTimeLabel,
+    serverNowMs,
     stageControl,
     createRoom,
     joinRoom,
@@ -1055,6 +1046,16 @@ export function WatchPartyTrigger({ party, externalTrigger }: Readonly<{
   );
 }
 
+function PartyLiveTime({ playback, serverNowMs }: Readonly<{ playback: PartyPlayback; serverNowMs: () => number }>) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (playback.paused) return;
+    const timer = window.setInterval(() => setTick(t => t + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [playback.paused]);
+  return <>{formatPartyTime(effectivePlaybackTime(playback, serverNowMs()))}</>;
+}
+
 export function WatchPartyPanel({ party }: Readonly<{ party: WatchPartyController }>) {
   const logRef = useRef<HTMLDivElement>(null);
   const chatMessages = party.room ? party.room.messages.filter(m => Boolean(m.text)) : [];
@@ -1077,7 +1078,7 @@ export function WatchPartyPanel({ party }: Readonly<{ party: WatchPartyControlle
           <p className="af-meta af-party-sync-line">
             {party.connectionState === 'reconnecting'
               ? 'Reconnecting to Watch Party…'
-              : `${party.syncStatus} · ${party.liveTimeLabel} · ${party.room.members.length} watching`}
+              : <>{party.syncStatus} · <PartyLiveTime playback={party.room.playback} serverNowMs={party.serverNowMs} /> · {party.room.members.length} watching</>}
           </p>
         </div>
         <button

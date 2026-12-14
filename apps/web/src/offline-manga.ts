@@ -134,8 +134,8 @@ async function putRecord(record: OfflineChapterRecord): Promise<void> {
     tx.objectStore(STORE_NAME).put(record);
     tx.objectStore(META_STORE).put(chapterMeta(record));
     tx.oncomplete = () => { db.close(); cacheChanged(); resolve(); };
-    tx.onerror = () => reject(tx.error ?? new Error('Could not store chapter offline.'));
-    tx.onabort = () => reject(tx.error ?? new Error('Browser storage is full or unavailable.'));
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error('Could not store chapter offline.')); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error('Browser storage is full or unavailable.')); };
   });
 }
 
@@ -173,7 +173,8 @@ async function deleteRecord(key: string): Promise<void> {
     tx.objectStore(STORE_NAME).delete(key);
     tx.objectStore(META_STORE).delete(key);
     tx.oncomplete = () => { db.close(); cacheChanged(); resolve(); };
-    tx.onerror = () => reject(tx.error ?? new Error('Could not remove this download.'));
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error('Could not remove this download.')); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error('Could not remove this download.')); };
   });
 }
 
@@ -235,6 +236,12 @@ export async function cacheChapterOffline(options: {
   if (signal?.aborted) throw new Error('Caching aborted.');
   await putRecord(record);
   return chapterMeta(record);
+}
+
+export async function getOfflineChapterRecord(comicId: string, chapterId: string): Promise<OfflineChapterRecord | null> {
+  const record = await getRecord(chapterCacheKey(comicId, chapterId));
+  if (!record || record.language !== 'en' || !record.pages.length) return null;
+  return record;
 }
 
 export async function getOfflineChapter(comicId: string, chapterId: string): Promise<{

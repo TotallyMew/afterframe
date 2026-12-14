@@ -1,6 +1,6 @@
 import { ActionLink, Loading } from './components';
 import { webHref } from './catalog';
-import { PageHeading, RouteTabs } from './Catalogue';
+import { PageHeading, RouteTabs } from './DirectoryChrome';
 import type { LibraryControls } from './library';
 import { LibraryCollection } from './library/LibraryCollection';
 import { LibraryHistory } from './library/LibraryHistory';

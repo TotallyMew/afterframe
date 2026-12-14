@@ -113,6 +113,7 @@ export async function relayArchive(request, response, pathname, sendJson) {
       controller.signal,
     );
   } catch {
+    if (response.destroyed || response.writableEnded) return;
     return sendJson(response, 502, { error: 'The video source could not serve this stream.' });
   } finally {
     clearTimeout(connectTimer);
@@ -126,7 +127,7 @@ export async function relayArchive(request, response, pathname, sendJson) {
     return sendJson(response, 502, { error: 'The video source could not serve this stream.' });
   }
   const declaredLength = Number(upstream.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > maxArchiveResponseBytes) {
+  if (request.method !== 'HEAD' && Number.isFinite(declaredLength) && declaredLength > maxArchiveResponseBytes) {
     await upstream.body?.cancel();
     return sendJson(response, 413, { error: 'Requested video chunk exceeds proxy limit. Use direct playback.' });
   }

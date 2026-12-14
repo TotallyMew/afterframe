@@ -6,10 +6,10 @@ export const bingeOrigin = 'https://bingeapi.st';
 export const aniflowOrigin = 'https://api.aniflow.cc';
 
 export const animePlayers = {
-  binge: { label: 'BingeAPI', origin: bingeOrigin, next: 'cinesrc' as const },
-  emnex: { label: 'EmnexAnime', origin: 'https://api.emnexanime.site', next: 'cinesrc' as const },
-  cinesrc: { label: 'CineSrc', origin: cineSrcOrigin, next: 'aniflow' as const },
-  aniflow: { label: 'AniFlow', origin: aniflowOrigin, next: 'binge' as const },
+  binge: { label: 'BingeAPI', origin: bingeOrigin },
+  emnex: { label: 'EmnexAnime', origin: 'https://api.emnexanime.site' },
+  cinesrc: { label: 'CineSrc', origin: cineSrcOrigin },
+  aniflow: { label: 'AniFlow', origin: aniflowOrigin },
 };
 
 export type AnimeProvider = keyof typeof animePlayers;

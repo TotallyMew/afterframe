@@ -15,7 +15,7 @@ RUN npm run build --workspace=@afterframe/web
 
 FROM node:22-bookworm-slim AS api
 WORKDIR /app
-ENV NODE_ENV=production AFTERFRAME_HOST=::
+ENV NODE_ENV=production AFTERFRAME_HOST=:: PORT=8080
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/api/package.json apps/api/

@@ -28,6 +28,7 @@ import {
   type LibraryControls,
   type LibraryCounts,
 } from './library';
+import { clearOfflineReading, clearPendingPlayback } from './offline-reading';
 import { ModalToastHost, useToast } from './Toast';
 import './Account.css';
 
@@ -269,28 +270,41 @@ function TurnstileWidget({
   const initialResetRef = useRef(resetKey);
   const onTokenRef = useRef(onToken);
   onTokenRef.current = onToken;
+  const [widgetError, setWidgetError] = useState('');
+  const [reloadAttempt, setReloadAttempt] = useState(0);
 
   useEffect(() => {
     if (!siteKey || typeof document === 'undefined') return;
     let active = true;
+    setWidgetError('');
 
     const mount = () => {
       if (!active || !hostRef.current || !window.turnstile) return;
+      setWidgetError('');
       hostRef.current.innerHTML = '';
       widgetIdRef.current = window.turnstile.render(hostRef.current, {
         sitekey: siteKey,
         action,
         theme: 'dark',
-        callback: token => { if (active) onTokenRef.current(token); },
-        'expired-callback': () => { if (active) onTokenRef.current(''); },
-        'error-callback': () => { if (active) onTokenRef.current(''); },
+        callback: token => { if (active) { setWidgetError(''); onTokenRef.current(token); } },
+        'expired-callback': () => { if (active) { setWidgetError('Verification expired. Please check the box again.'); onTokenRef.current(''); } },
+        'error-callback': () => { if (active) { setWidgetError('Verification check failed. Retry below.'); onTokenRef.current(''); } },
       });
+    };
+
+    let script: HTMLScriptElement | null = null;
+    const onScriptError = () => {
+      script?.remove();
+      if (active) {
+        onTokenRef.current('');
+        setWidgetError('Verification widget could not load. Check your connection and retry.');
+      }
     };
 
     if (window.turnstile) {
       mount();
     } else {
-      let script = document.querySelector<HTMLScriptElement>(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
+      script = document.querySelector<HTMLScriptElement>(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
       if (!script) {
         script = document.createElement('script');
         script.src = TURNSTILE_SCRIPT_SRC;
@@ -299,9 +313,11 @@ function TurnstileWidget({
         document.head.appendChild(script);
       }
       script.addEventListener('load', mount, { once: true });
+      script.addEventListener('error', onScriptError, { once: true });
       return () => {
         active = false;
         script?.removeEventListener('load', mount);
+        script?.removeEventListener('error', onScriptError);
         if (widgetIdRef.current && window.turnstile?.remove) {
           window.turnstile.remove(widgetIdRef.current);
           widgetIdRef.current = '';
@@ -316,7 +332,7 @@ function TurnstileWidget({
         widgetIdRef.current = '';
       }
     };
-  }, [siteKey, action]);
+  }, [siteKey, action, reloadAttempt]);
 
   useEffect(() => {
     if (resetKey === initialResetRef.current) return;
@@ -326,7 +342,19 @@ function TurnstileWidget({
     }
   }, [resetKey]);
 
-  return <div className="af-turnstile-wrap" ref={hostRef} aria-label="Human verification check" />;
+  return (
+    <div className="af-turnstile-wrap" aria-label="Human verification check">
+      <div ref={hostRef} />
+      {widgetError && (
+        <p className="af-account-field-error" role="alert">
+          {widgetError}{' '}
+          <button type="button" className="af-text-link" onClick={() => setReloadAttempt(a => a + 1)}>
+            Retry
+          </button>
+        </p>
+      )}
+    </div>
+  );
 }
 
 function RecoveryCodeVault({
@@ -1115,7 +1143,7 @@ function DataTab({
   onConfirmAction: (action: SecurityAction) => void;
   onDismissConfirmation: () => void;
   onExportJson: () => void;
-  onImportJson: (payload: Partial<Library>) => Promise<void>;
+  onImportJson: (payload: Partial<Library>) => Promise<boolean>;
 }>) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importCandidate, setImportCandidate] = useState<{ filename: string; library: Partial<Library>; counts: LibraryCounts } | null>(null);
@@ -1193,7 +1221,9 @@ function DataTab({
                 className="af-button af-primary af-control-compact"
                 disabled={pending}
                 onClick={() => {
-                  void onImportJson(importCandidate.library).then(() => setImportCandidate(null));
+                  void onImportJson(importCandidate.library).then(ok => {
+                    if (ok) setImportCandidate(null);
+                  });
                 }}
               >
                 Merge {importCandidate.counts.total} {importCandidate.counts.total === 1 ? 'entry' : 'entries'}
@@ -1349,7 +1379,7 @@ function AccountSignedInView({
   onDismissConfirmation: () => void;
   onRevokeSession: (sessionId: string) => void;
   onExportJson: () => void;
-  onImportJson: (payload: Partial<Library>) => Promise<void>;
+  onImportJson: (payload: Partial<Library>) => Promise<boolean>;
 }>) {
   const label = accountDisplayName(account);
   const avatarColor = account.avatarColor || 'ember';
@@ -1592,6 +1622,10 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
     setMigration(null);
     setPassword('');
     setConfirmPassword('');
+    setSecurityPassword('');
+    setNewSecurityPassword('');
+    setConfirmNewPassword('');
+    setConfirmation(undefined);
   }
 
   function switchMode(next: Mode) {
@@ -1605,16 +1639,18 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
     setStatus('');
   }
 
-  async function runAction(action: Action, operation: () => Promise<void>) {
-    if (inFlight.current) return;
+  async function runAction(action: Action, operation: () => Promise<void>): Promise<boolean> {
+    if (inFlight.current) return false;
     inFlight.current = true;
     setPending(action);
     setError('');
     setStatus('');
     try {
       await operation();
+      return true;
     } catch (error_) {
       setError(error_ instanceof Error ? error_.message : 'Afterframe could not complete that action. Try again.');
+      return false;
     } finally {
       inFlight.current = false;
       setPending(undefined);
@@ -1720,25 +1756,24 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
   async function saveProfile(displayName: string, avatarColor: AvatarColor) {
     await runAction('profile', async () => {
       const res = await post<{ ok: boolean; account: Account }>('/api/account/profile', { displayName, avatarColor });
-      controls.updateAccount(res.account, controls.library);
+      if (controls.updateAccountProfile) controls.updateAccountProfile(res.account);
+      else controls.updateAccount(res.account, controls.library);
       setStatus('Profile updated.');
       notify({ message: 'Profile saved.', tone: 'success' });
     });
   }
 
   async function renameUsername(nextUsername: string, currentPassword: string): Promise<boolean> {
-    let ok = false;
-    await runAction('profile', async () => {
+    return runAction('profile', async () => {
       const res = await post<{ ok: boolean; account: Account }>('/api/account/profile', {
         username: nextUsername,
         password: currentPassword,
       });
-      controls.updateAccount(res.account, controls.library);
+      if (controls.updateAccountProfile) controls.updateAccountProfile(res.account);
+      else controls.updateAccount(res.account, controls.library);
       setStatus(`Username updated to @${res.account.username}.`);
       notify({ message: `Username changed to @${res.account.username}.`, tone: 'success' });
-      ok = true;
     });
-    return ok;
   }
 
   function revokeSession(sessionId: string) {
@@ -1763,8 +1798,8 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
     notify({ message: `Exported ${counts.total} library ${counts.total === 1 ? 'entry' : 'entries'}.`, tone: 'success' });
   }
 
-  async function importLibraryJson(incoming: Partial<Library>) {
-    await runAction('import-file', async () => {
+  async function importLibraryJson(incoming: Partial<Library>): Promise<boolean> {
+    return runAction('import-file', async () => {
       const result = await controls.importLibrary(incoming, { expectedAccountId: account?.id ?? null });
       const msg = result.totalImported > 0
         ? `Imported ${result.totalImported} ${result.totalImported === 1 ? 'entry' : 'entries'} from backup.`
@@ -1806,6 +1841,10 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
         return;
       }
       if (action === 'clear-library') {
+        if (previousId !== undefined) {
+          clearOfflineReading(previousId);
+          clearPendingPlayback(previousId);
+        }
         if (result.account && result.library) {
           controls.updateAccount(result.account, result.library);
         } else {
@@ -1953,7 +1992,7 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
 
   return <openAccountContext.Provider value={openAccount}>
     {children}
-    <Dialog.Root open={open} onOpenChange={next => { if (!next && !inFlight.current) close(); }}>
+    <Dialog.Root open={open} onOpenChange={next => { if (!next && !inFlight.current && !(account && signupOnboarding)) close(); }}>
       <Dialog.Portal>
         <Dialog.Backdrop className="af-scrim" />
         <Dialog.Popup className="af-modal af-modal-structured af-account-modal"
@@ -1962,7 +2001,8 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
           <header className="af-account-heading">
             <Dialog.Title>{dialogTitle}</Dialog.Title>
             <Dialog.Close ref={closeButton} className="af-icon-button" aria-label="Close account dialog"
-              aria-disabled={isBusy}><Icon name="close" /></Dialog.Close>
+              disabled={Boolean(account && signupOnboarding)}
+              aria-disabled={isBusy || Boolean(account && signupOnboarding)}><Icon name="close" /></Dialog.Close>
           </header>
           <div className="af-account-content">
             {dialogBody}

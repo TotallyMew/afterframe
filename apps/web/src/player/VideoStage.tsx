@@ -347,11 +347,13 @@ export function VideoStage({
   const joinedViaPartyRef = useRef(
     typeof window !== 'undefined' && Boolean(new URLSearchParams(window.location.search).get('party')),
   );
+  const initialPartyRef = useRef(partyActive || joinedViaPartyRef.current);
   const inPartyMode = partyActive || joinedViaPartyRef.current;
   const inPartyModeRef = useRef(inPartyMode);
   inPartyModeRef.current = inPartyMode;
   const suppressAutoplayRef = useRef(false);
   suppressAutoplayRef.current = Boolean(watchParty?.active && watchParty.roomPaused);
+  const partyRoomPaused = Boolean(watchParty?.active && watchParty.roomPaused);
   const remoteSyncGuardRef = useRef<{ until: number; expectedPaused?: boolean } | null>(null);
   const lastUserCommandAtRef = useRef(0);
 
@@ -458,7 +460,7 @@ export function VideoStage({
     const hideWhenIdle = () => {
       if (pausedRef.current) return;
       const box = videoBoxRef.current;
-      if (pointerScrubbingRef.current || box?.querySelector('.af-player-menu[open], [role="dialog"], [role="listbox"]')
+      if (pointerScrubbingRef.current || box?.querySelector('.af-player-menu[open], .af-player-drawer, [role="dialog"], [role="listbox"]')
         || document.querySelector('[role="dialog"][aria-modal="true"]')) {
         idleTimerRef.current = window.setTimeout(hideWhenIdle, PLAYER_IDLE_HIDE_MS);
         return;
@@ -655,7 +657,6 @@ export function VideoStage({
     media,
     epSeason,
     epNumber,
-    reloadNonce: 0,
     initialAnimeAudio,
     onAnimeAudioChange,
     initialPrefsRef,
@@ -670,6 +671,7 @@ export function VideoStage({
     segmentDurationRef,
     autoSkippedRef,
     subDownloadRef,
+    subLoadingRef,
     subTracksRef,
     emnexResumeTimeRef,
     suppressAutoplayRef,
@@ -715,12 +717,13 @@ export function VideoStage({
       epNumber,
       providerControls,
       autoPlayEpisode,
-      disableResume: inPartyMode,
+      suppressAutoplay: partyRoomPaused,
+      disableResume: initialPartyRef.current,
       restore: restoreStateRef.current,
       saved: initialProgressRef.current,
       initPrefs: initialPrefsRef.current,
     });
-  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, providerControls, autoPlayEpisode, inPartyMode]);
+  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, providerControls, autoPlayEpisode, partyRoomPaused]);
 
   const reloadCineWithControls = useCallback((nextProviderControls: boolean) => {
     const pos = positionRef.current;
@@ -756,7 +759,6 @@ export function VideoStage({
     epSeason,
     epNumber,
     embedSrc,
-    reloadNonce: 0,
     frameRef,
     providerRef,
     initialProgressRef,
@@ -964,31 +966,53 @@ export function VideoStage({
     }
   }, [chooseSubtitleTrack, preferDubCaptions, media.progressKey, emnexStream?.provider]);
 
+  const subLookupAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => { subLookupAbortRef.current?.abort(); }, []);
+  useEffect(() => {
+    subLookupAbortRef.current?.abort();
+    subLookupAbortRef.current = null;
+    subLoadingRef.current = false;
+  }, [media.progressKey, provider, emnexStream?.provider]);
+
   const loadEmbedSubtitles = useCallback(async (autoSelectLang?: string) => {
+    const startRev = sourceRevisionRef.current;
+    const startProvider = providerRef.current;
+    const isStale = () => sourceRevisionRef.current !== startRev || providerRef.current !== startProvider;
     if (subTracksRef.current !== null) {
       if (isEmnex && preferDubCaptions && !externalSubsMergedRef.current && !subLoadingRef.current) {
         subLoadingRef.current = true;
+        subLookupAbortRef.current?.abort();
+        const ctrl = new AbortController();
+        subLookupAbortRef.current = ctrl;
         try {
-          const externalTracks = await findSubtitles(displayItemRef.current, media.episode, AbortSignal.timeout(8_000)).catch(() => [] as SubtitleTrack[]);
+          const externalTracks = await findSubtitles(displayItemRef.current, media.episode, AbortSignal.any([ctrl.signal, AbortSignal.timeout(8_000)])).catch(() => [] as SubtitleTrack[]);
+          if (ctrl.signal.aborted || isStale()) return;
           externalSubsMergedRef.current = true;
           if (externalTracks.length) {
-            const merged = mergeDistinctSubTracks(externalTracks, subTracksRef.current);
+            const currentTracks = subTracksRef.current ?? [];
+            const merged = mergeDistinctSubTracks(externalTracks, currentTracks);
             setSubTracks(merged);
             subTracksRef.current = merged;
             setSubLang(pickInitialSubLang(merged, autoSelectLang || preferredSubtitleLang || 'English'));
           }
         } finally {
-          subLoadingRef.current = false;
+          if (subLookupAbortRef.current === ctrl) subLoadingRef.current = false;
         }
       }
-      if (autoSelectLang) await autoSelectSubtitlesFromTracks(subTracksRef.current, autoSelectLang);
+      if (!isStale() && autoSelectLang && subTracksRef.current) {
+        await autoSelectSubtitlesFromTracks(subTracksRef.current, autoSelectLang);
+      }
       return;
     }
     if (subLoadingRef.current) return;
     subLoadingRef.current = true;
+    subLookupAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    subLookupAbortRef.current = ctrl;
     setSubStatus('Loading subtitle tracks…');
     try {
-      const tracks = await findSubtitles(displayItemRef.current, media.episode, AbortSignal.timeout(10_000));
+      const tracks = await findSubtitles(displayItemRef.current, media.episode, AbortSignal.any([ctrl.signal, AbortSignal.timeout(10_000)]));
+      if (ctrl.signal.aborted || isStale()) return;
       externalSubsMergedRef.current = true;
       setSubTracks(tracks);
       subTracksRef.current = tracks;
@@ -996,9 +1020,11 @@ export function VideoStage({
       setSubStatus(tracks.length ? '' : 'No subtitle tracks available.');
       if (autoSelectLang) await autoSelectSubtitlesFromTracks(tracks, autoSelectLang);
     } catch {
-      setSubStatus('Subtitle tracks could not load. Reopen the menu to retry.');
+      if (!ctrl.signal.aborted && !isStale()) {
+        setSubStatus('Subtitle tracks could not load. Reopen the menu to retry.');
+      }
     } finally {
-      subLoadingRef.current = false;
+      if (subLookupAbortRef.current === ctrl) subLoadingRef.current = false;
     }
   }, [isEmnex, preferDubCaptions, media.episode, preferredSubtitleLang, autoSelectSubtitlesFromTracks]);
 
@@ -1007,6 +1033,7 @@ export function VideoStage({
   useEffect(() => {
     const ctx: KeyboardShortcutContext = {
       singleKeyEnabled,
+      externalControls,
       partyLocked,
       activeSegment,
       activeCues,
@@ -1045,7 +1072,7 @@ export function VideoStage({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [singleKeyEnabled, partyLocked, activeSegment, skipSegment, toggleFullscreen, onToggleTheatre, hasEpisodesDrawer, onToggleEpisodes, updateAudio, sendCommand, jumpPlayback, showFeedback, activeCues, nativeCaptionsOn, media.embed, media.nativeMedia, loadEmbedSubtitles, preferredSubtitleLang, revealControls]);
+  }, [singleKeyEnabled, externalControls, partyLocked, activeSegment, skipSegment, toggleFullscreen, onToggleTheatre, hasEpisodesDrawer, onToggleEpisodes, updateAudio, sendCommand, jumpPlayback, showFeedback, activeCues, nativeCaptionsOn, media.embed, media.nativeMedia, loadEmbedSubtitles, preferredSubtitleLang, revealControls]);
 
   // Commit a released seek; abandon interrupted gestures so they cannot pin the HUD.
   useEffect(() => {
@@ -1463,6 +1490,7 @@ export function VideoStage({
     pictureVisible,
     emnexStream,
     emnexServer,
+    emnexFallbackNotice,
     nextStillPath,
     blurPref: controls.library.preferences.blur,
   });
@@ -1799,11 +1827,15 @@ export function VideoStage({
         episode={epNumber}
         anime={animeEligible}
         audio={animeEligible ? emnexAudio : (initialPrefsRef.current.audioLanguage || 'english').toLowerCase()}
-        startAt={
-          pendingPartySyncRef.current?.currentTime
-          ?? restoreStateRef.current?.time
-          ?? (inPartyMode ? 0 : (pref('resume') ? initialProgressRef.current?.time ?? 0 : 0))
-        }
+        startAt={(() => {
+          if (pendingPartySyncRef.current?.currentTime !== undefined) return pendingPartySyncRef.current.currentTime;
+          if (restoreStateRef.current?.time !== undefined) return restoreStateRef.current.time;
+          if (inPartyMode || !pref('resume')) return 0;
+          const saved = initialProgressRef.current;
+          if (!saved || saved.time <= 5 || saved.time >= saved.duration - 2) return 0;
+          if (media.item.type === 'movie' && saved.duration > 0 && displayItem.duration && Math.abs(displayItem.duration * 60 - saved.duration) > Math.max(1200, displayItem.duration * 60 * 0.25)) return 0;
+          return saved.time;
+        })()}
         skipIntro={pref('intro')}
         skipOutro={false}
         title={titleText}
@@ -1875,7 +1907,6 @@ export function VideoStage({
         showCineLoading={showCineLoading}
         showAllSourcesFailed={showAllSourcesFailed}
         showPictureLayer={showPictureLayer}
-        externalControls={externalControls}
         backdrop={displayItem.backdrop}
         embedStatusMessage={embedStatus.message}
         tapSeek={tapSeek}

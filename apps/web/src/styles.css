@@ -2825,7 +2825,7 @@ a.af-heatmap-cell:active { transform: scale(.96); }
   .af-chapter-controls {
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--af-space-2);
   }
   .af-chapter-controls > .af-sr-field,
@@ -4236,7 +4236,11 @@ a.af-heatmap-cell:active { transform: scale(.96); }
 /* Container units follow the rendered type scale; viewport media-query rems do not. */
 @container (max-width: 70rem) {
   .af-nav { display: none; }
-  .af-tools .af-menu-trigger { display: inline-flex; }
+}
+@media (min-width: 45.0625rem) {
+  @container (max-width: 70rem) {
+    .af-tools .af-menu-trigger { display: inline-flex; }
+  }
 }
 
 .af-tv-hud {

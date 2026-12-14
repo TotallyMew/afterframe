@@ -8,7 +8,7 @@ import { navigate, request, routeWithParams, webHref, type Comic } from './catal
 import { ActionLink, Icon, Loading } from './components';
 import { readingChapterKey, type LibraryControls } from './library';
 import {
-  cacheChapterOffline, clearOfflineChapters, formatBytesCompact, getOfflineChapter,
+  cacheChapterOffline, clearOfflineChapters, formatBytesCompact, getOfflineChapter, getOfflineChapterRecord,
   listOfflineChapters, readAutoCacheConfig, runSmartAutoCache, writeAutoCacheConfig,
   type AutoCacheConfig,
 } from './offline-manga';
@@ -144,7 +144,7 @@ function Transcript({ transcript, count }: Readonly<{ transcript: ChapterContent
 }
 
 function buildRetryAddress(src: string, attempt: number): string {
-  if (!src || !attempt) return src;
+  if (!src || !attempt || src.startsWith('blob:')) return src;
   const sep = src.includes('?') ? '&' : '?';
   return `${src}${sep}retry=${attempt}`;
 }
@@ -415,22 +415,31 @@ function useReaderChapters(
         }
         if (result.partial) setNavError('Some chapter sources are unavailable.');
       }).catch(async () => {
-        const downloaded = (await listOfflineChapters(itemId)).filter(entry => entry.language === chapterLanguage);
-        if (controller.signal.aborted) return;
-        const chapters: Chapter[] = downloaded.map(entry => ({ id: entry.chapterId, label: entry.chapterLabel, language: entry.language, number: entry.chapterNumber }))
-          .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
-        const current = await getOfflineChapter(itemId, chapterId);
-        if (controller.signal.aborted) { current?.revoke(); return; }
-        const source = current?.record.chapters?.filter(entry => entry.language === chapterLanguage) ?? chapters;
-        current?.revoke();
-        const index = source.findIndex(entry => entry.id === chapterId);
-        const neighbor = (offset: number) => {
-          const entry = source[index + offset];
-          return index >= 0 && entry && downloaded.some(saved => saved.chapterId === entry.id) ? { entry, page: 1 } : null;
-        };
-        setChapterList(chapters);
-        setNeighbors({ previous: neighbor(-1), next: neighbor(1) });
-        setNavError(chapters.length ? '' : 'Chapter navigation could not load.');
+        try {
+          const downloaded = (await listOfflineChapters(itemId)).filter(entry => entry.language === chapterLanguage);
+          if (controller.signal.aborted) return;
+          const chapters: Chapter[] = downloaded.map(entry => ({ id: entry.chapterId, label: entry.chapterLabel, language: entry.language, number: entry.chapterNumber }))
+            .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+          const current = await getOfflineChapterRecord(itemId, chapterId);
+          if (controller.signal.aborted) return;
+          const savedList = current?.chapters?.filter(entry => entry.language === chapterLanguage);
+          const source = savedList?.length ? savedList : chapters;
+          const downloadedIds = new Set(downloaded.map(saved => saved.chapterId));
+          const index = source.findIndex(entry => entry.id === chapterId);
+          const findNearest = (step: -1 | 1): Neighbor | null => {
+            if (index < 0) return null;
+            for (let i = index + step; i >= 0 && i < source.length; i += step) {
+              const entry = source[i];
+              if (downloadedIds.has(entry.id)) return { entry, page: 1 };
+            }
+            return null;
+          };
+          setChapterList(chapters);
+          setNeighbors({ previous: findNearest(-1), next: findNearest(1) });
+          setNavError(chapters.length ? '' : 'Chapter navigation could not load.');
+        } catch {
+          if (!controller.signal.aborted) setNavError('Offline chapter storage is unavailable.');
+        }
       });
     return () => controller.abort();
   }, [itemId, chapterId, chapterLanguage, navigationAttempt, setNeighbors, setChapterList, setNavError]);
@@ -1557,13 +1566,13 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
         bytes: list.reduce((sum, entry) => sum + entry.totalBytes, 0),
         hasCurrent: list.some(entry => entry.chapterId === chapter.id),
       });
-    });
+    }).catch(() => {});
   }, [item.id, chapter.id]);
 
   useEffect(() => { refreshOfflineMeta(); }, [refreshOfflineMeta]);
 
   useEffect(() => {
-    if (!autoCache.enabled || !chapterList.length) return;
+    if (!autoCache.enabled || !chapterList.length || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
     const currentIndex = chapterList.findIndex(entry => entry.id === chapter.id);
     if (currentIndex < 0) return;
     const controller = new AbortController();
@@ -1903,7 +1912,7 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
               }).then(() => refreshOfflineMeta()).catch(error => notify({ tone: 'error', message: error instanceof Error ? error.message : 'This chapter could not be downloaded.' })).finally(() => setCachingChapter(false));
             },
             onClearComicCache: () => {
-              void clearOfflineChapters(item.id).then(() => refreshOfflineMeta());
+              void clearOfflineChapters(item.id).then(() => refreshOfflineMeta()).catch(error => notify({ tone: 'error', message: error instanceof Error ? error.message : 'Could not remove downloads.' }));
             },
             onAutoCacheChange: next => {
               setAutoCache(next);

@@ -11,6 +11,7 @@ import { AccountButton } from './Account';
 import { accountDisplayName, accountInitial, resumeEntries, type LibraryControls } from './library';
 import { isComicNotification, notificationDate, notificationHref, notificationMessage, notificationMutationKey } from './notifications';
 import { useSettings } from './settings-context';
+import { usesTvInput } from './tv-input';
 import { hasUnseenWhatsNew } from './whats-new';
 
 export function Artwork({ fallback, src, decoding = 'async', ...props }: ComponentProps<'img'> & { fallback?: ReactNode }) {
@@ -657,7 +658,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
   function onKey(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     const filters = input.current?.closest('form')?.querySelector<HTMLElement>('.af-search-filters button[aria-pressed="true"]');
-    if ((event.key === 'ArrowUp' && selected <= 0) || ['Escape', 'BrowserBack', 'GoBack'].includes(event.key)) {
+    if ((event.key === 'ArrowUp' && selected <= 0) || ['BrowserBack', 'GoBack'].includes(event.key) || (event.key === 'Escape' && usesTvInput())) {
       event.preventDefault(); event.stopPropagation(); filters?.focus(); return;
     }
     if (event.key === 'ArrowDown' && (!results.length || selected === results.length - 1)) {

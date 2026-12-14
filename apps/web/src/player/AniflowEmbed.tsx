@@ -94,7 +94,7 @@ export function AniflowEmbed({
     let hasStartedPlaying = false;
     let lastMediaTime = -1;
     let lastDuration = 0;
-    let lastPaused = false;
+    let lastPaused = true;
     const clearStallTimer = () => {
       if (stallTimer !== undefined) {
         clearTimeout(stallTimer);
@@ -145,10 +145,12 @@ export function AniflowEmbed({
         if (validPosition) lastMediaTime = currentTime;
         armStallTimer();
       } else if (validPosition) {
-        if (!hasStartedPlaying || currentTime > lastMediaTime + 0.05 || name === 'seeked') {
+        if (!paused && (advancing || name === 'seeked')) {
           hasStartedPlaying = true;
           lastMediaTime = currentTime;
           armStallTimer();
+        } else if (!hasStartedPlaying) {
+          lastMediaTime = currentTime;
         }
       }
       const reportedPosition = validPosition

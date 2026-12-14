@@ -134,12 +134,13 @@ export async function animeDubInfo() {
       await response.body?.cancel();
       throw new Error('Anime dub metadata is temporarily unavailable.');
     }
-    dubsEtag = response.headers.get('etag') || '';
+    const nextEtag = response.headers.get('etag') || '';
     const data = await readJsonWithLimit(response, 8 * 1024 * 1024);
     const toIdSet = list => new Set((Array.isArray(list) ? list : []).map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
     const dubbed = toIdSet(data?.dubbed);
     const incomplete = toIdSet(data?.incomplete);
     if (!dubbed.size && !incomplete.size) throw new Error('Anime dub metadata is invalid.');
+    dubsEtag = nextEtag;
     dubsCache = { dubbed, incomplete };
     dubsExpiry = Date.now() + day;
     void saveMetadataSnapshot('anime:dub-info:v1', { dubbed: [...dubbed], incomplete: [...incomplete] }, dubsEtag);
@@ -186,9 +187,10 @@ async function consumeDubFeedResponse(feedRes, feedUnchanged, feedByAnilist, fee
     await feedRes.value.body?.cancel();
     return false;
   }
-  dubFeedEtag = feedRes.value.headers.get('etag') || '';
-  const entries = await feedRes.value.json().catch(() => null);
+  const nextEtag = feedRes.value.headers.get('etag') || '';
+  const entries = await readJsonWithLimit(feedRes.value, 8 * 1024 * 1024).catch(() => null);
   if (!Array.isArray(entries)) return false;
+  dubFeedEtag = nextEtag;
   for (const entry of entries) {
     const aired = Number(entry?.episode?.aired);
     const airedAt = typeof entry?.episode?.airedAt === 'string' ? entry.episode.airedAt : '';
@@ -222,9 +224,10 @@ async function consumeDubScheduleResponse(schedRes, schedUnchanged, schedByAnili
     await schedRes.value.body?.cancel();
     return false;
   }
-  dubSchedEtag = schedRes.value.headers.get('etag') || '';
-  const entries = await schedRes.value.json().catch(() => null);
+  const nextEtag = schedRes.value.headers.get('etag') || '';
+  const entries = await readJsonWithLimit(schedRes.value, 8 * 1024 * 1024).catch(() => null);
   if (!Array.isArray(entries)) return false;
+  dubSchedEtag = nextEtag;
   for (const entry of entries) recordDubScheduleEntry(entry, schedByAnilist, schedByMal);
   return true;
 }
@@ -282,10 +285,11 @@ async function animeMappings() {
       await response.body?.cancel();
       throw new Error('Anime episode mappings are temporarily unavailable.');
     }
-    mappingEtag = response.headers.get('etag') || '';
+    const nextEtag = response.headers.get('etag') || '';
     const data = await readJsonWithLimit(response, 25 * 1024 * 1024);
     const entries = Object.entries(data).filter(([key]) => /^tmdb_(?:show|movie):/.test(key));
     if (!entries.length) throw new Error('Anime episode mappings are invalid.');
+    mappingEtag = nextEtag;
     mapping = new Map(entries);
     const indexes = buildMappingIndexes(entries);
     mappingByAnilist = indexes.byAnilist;
@@ -598,6 +602,10 @@ export async function animeCatalogForMal(malId) {
       method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ query: 'query($id:Int!) { Media(idMal:$id,type:ANIME) { id } }', variables: { id: malId } }),
     }, { timeoutMs: 6000, retries: 0, hostKey: 'anilist' });
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return null;
+    }
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error('Anime ID matching is temporarily unavailable.');
@@ -1009,7 +1017,7 @@ export async function emnexStream(animeId, episode, { type = 'sub', provider = '
 
 export async function emnexEpisode(animeId, episode, { type = 'sub', provider = '', refresh = false, idType = 'anilist' } = {}) {
   const requestedType = type === 'dub' ? 'dub' : 'sub';
-  const serverInfo = await emnexServers(animeId, episode, idType, false).catch(() => null);
+  const serverInfo = await emnexServers(animeId, episode, idType, refresh).catch(() => null);
   const servers = serverInfo?.servers ?? [];
   const hasSub = servers.length ? servers.some(entry => entry.type === 'sub') : true;
   const hasDub = servers.length ? servers.some(entry => entry.type === 'dub') : true;
@@ -1058,7 +1066,8 @@ function mapDubEpisodeToTmdb(epRules, episodeNumber) {
     let cursor = 0;
     for (const tr of targetRanges) {
       if (episodeNumber >= tr.start && episodeNumber <= tr.end) {
-        return source.start + cursor + (episodeNumber - tr.start);
+        const mapped = source.start + cursor + (episodeNumber - tr.start);
+        return mapped <= source.end ? mapped : null;
       }
       cursor += tr.end - tr.start + 1;
     }
@@ -1095,6 +1104,7 @@ function scanSeasonTargetsForDub(targets, seasonNum, dubInfo, dubSchedules, virt
     const airDate = sched.episodeDate.slice(0, 10);
     if (airDate < today) continue;
     const mappedTmdbEp = mapDubEpisodeToTmdb(epRules, sched.episodeNumber);
+    if (mappedTmdbEp == null) continue;
     const coords = resolveDubTargetCoords(mappedTmdbEp, sched.episodeNumber, seasonNum, virtualSeasons);
     if (!state.nextDubEpisode || airDate < state.nextDubEpisode.air_date) {
       state.nextDubEpisode = { ...coords, air_date: airDate };

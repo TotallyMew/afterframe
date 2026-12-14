@@ -18,14 +18,15 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), 10_000);
     void request<{ providers?: { binge?: boolean } }>('/api/status', { signal: controller.signal }).then(config => {
       if (controller.signal.aborted) return;
       if (config.providers?.binge === true) setEnabled(true);
       else callbacks.current.onStatus({ message: 'BingeAPI is disabled on this server.', canRetry: true });
     }).catch(() => {
       if (!controller.signal.aborted) callbacks.current.onStatus({ message: 'Could not verify whether BingeAPI is enabled.', canRetry: true });
-    });
-    return () => controller.abort();
+    }).finally(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); controller.abort(); };
   }, []);
   useEffect(() => {
     if (!enabled) return;
@@ -69,10 +70,16 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
       if (name === 'time' && lastMediaTime >= 0 && time > lastMediaTime + 0.05) paused = false;
       if (name === 'pause' || name === 'ended') paused = true;
       if (name === 'ended' && duration > 0) time = duration;
-      if (name === 'play' || name === 'time') { clearTimeout(timer); callbacks.current.onStatus({ message: '', canRetry: false }); }
+      if (name === 'play' || name === 'time' || name === 'duration' || name === 'pause' || name === 'seek' || name === 'buffering') {
+        clearTimeout(timer);
+        callbacks.current.onStatus({ message: '', canRetry: false });
+      }
       if (name === 'pause' || name === 'ended') {
         clearStallTimer();
         lastMediaTime = time;
+      } else if (name === 'serverchange') {
+        clearStallTimer();
+        if (!paused) armStallTimer();
       } else if (name === 'play' || (name === 'buffering' && !paused)) {
         armStallTimer();
       } else if (name === 'time' || name === 'seek') {

@@ -4,7 +4,7 @@ import { EmptyState } from './EmptyState';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { animeCoverImage, navigate, normalizeTitles, post, readBrowseCache, request, routeWithParams, searchHref, webHref, writeBrowseCache, type MediaType, type RawTitle, type Title } from './catalog';
 import { currentLocationHref } from './router';
-import { CollectionTabs, InputField, PageHeading, ResultsSummary, SelectField } from './Catalogue';
+import { CollectionTabs, InputField, PageHeading, ResultsSummary, SelectField } from './DirectoryChrome';
 import { Artwork, CatalogProblem, Icon, Loading, MediaCard, SaveButton, Score, Shelf } from './components';
 import { effectiveWatchStatus, guestRecommendations, savedRating, type LibraryControls, type SavedTitle } from './library';
 import { computeSeasonalLineupStats } from './SeasonalLineup';

@@ -1,3 +1,6 @@
+import { timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
+
 export const proxyPrefixes = ['/api/', '/art/', '/stream/', '/comic-cover/', '/comic-page/'];
 export const readOnlyProxyPrefixes = ['/art/', '/stream/', '/comic-cover/', '/comic-page/'];
 
@@ -37,14 +40,27 @@ export function sanitizeUpstreamPath(rawUrl, upstream, expectedPrefix = '') {
   }
 }
 
-export function forwardedClientIp(request, { publicOrigin, isPrivateIp, trustCloudflare = false, trustProxyHops = 1 }) {
+function secretsMatch(actual, expected) {
+  if (typeof actual !== 'string' || !expected) return false;
+  const a = Buffer.from(actual, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function forwardedClientIp(request, {
+  publicOrigin,
+  isPrivateIp,
+  trustCloudflare = false,
+  cloudflareOriginSecret = '',
+  trustProxyHops = 1,
+}) {
   const remote = request.socket?.remoteAddress || '127.0.0.1';
   if (publicOrigin && isPrivateIp(remote)) {
-    if (trustCloudflare) {
+    if (trustCloudflare && (!cloudflareOriginSecret || secretsMatch(request.headers['x-afterframe-cf-secret'], cloudflareOriginSecret))) {
       const cfIp = request.headers['cf-connecting-ip'];
       if (typeof cfIp === 'string') {
         const clean = cfIp.trim();
-        if (clean && !/[\s,]/.test(clean) && clean.length <= 64) return clean;
+        if (clean && !/[\s,]/.test(clean) && clean.length <= 64 && isIP(clean) !== 0) return clean;
       }
     }
     const incoming = request.headers['x-forwarded-for'];

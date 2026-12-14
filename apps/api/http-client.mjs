@@ -71,15 +71,16 @@ export async function assertPublicHost(hostname, options = {}) {
 }
 
 /**
- * Perform an HTTPS request pinned directly to a previously validated public IP
+ * Perform an HTTPS request pinned directly to previously validated public IPs
  * while preserving full TLS SNI and certificate verification for the target hostname.
  * @param {URL} url
  * @param {RequestInit} init
- * @param {{ address: string; family: number }} record
+ * @param {{ address: string; family: number } | Array<{ address: string; family: number }>} records
  * @param {typeof httpsRequest} [requestImpl]
  * @returns {Promise<Response>}
  */
-export function fetchPinnedHttps(url, init = {}, record, requestImpl = httpsRequest) {
+export function fetchPinnedHttps(url, init = {}, records, requestImpl = httpsRequest) {
+  const pinned = Array.isArray(records) ? records : [records];
   return new Promise((resolve, reject) => {
     /** @type {Record<string, string>} */
     const headers = {};
@@ -97,8 +98,8 @@ export function fetchPinnedHttps(url, init = {}, record, requestImpl = httpsRequ
       servername: url.hostname,
       rejectUnauthorized: true,
       lookup(_hostname, opts, callback) {
-        if (opts?.all) callback(null, [{ address: record.address, family: record.family }]);
-        else callback(null, record.address, record.family);
+        if (opts?.all) callback(null, pinned.map(r => ({ address: r.address, family: r.family })));
+        else callback(null, pinned[0].address, pinned[0].family);
       },
     }, res => {
       const status = res.statusCode || 502;
@@ -160,7 +161,7 @@ export async function fetchPublic(targetUrl, init = {}) {
     if (!records.length) {
       throw Object.assign(new Error('Refused request to host without verified public DNS records.'), { statusCode: 400 });
     }
-    return fetchPinnedHttps(url, requestInit, records[0]);
+    return fetchPinnedHttps(url, requestInit, records);
   }
   return fetch(url, requestInit);
 }
