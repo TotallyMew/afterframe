@@ -1690,37 +1690,41 @@ describe('PlayerPage regressions', () => {
     });
 
     vi.useFakeTimers();
-    const sendResponse = (command: string, result: unknown) => act(() => {
-      window.dispatchEvent(new MessageEvent('message', {
-        origin: 'https://cinesrc.st',
-        source: frame.contentWindow,
-        data: { type: 'cinesrc:response', command, result },
-      }));
-    });
+    try {
+      const sendResponse = (command: string, result: unknown) => act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'https://cinesrc.st',
+          source: frame.contentWindow,
+          data: { type: 'cinesrc:response', command, result },
+        }));
+      });
 
-    act(() => {
-      window.dispatchEvent(new MessageEvent('message', {
-        origin: 'https://cinesrc.st',
-        source: frame.contentWindow,
-        data: { type: 'cinesrc:loadedmetadata', duration: 2800 },
-      }));
-    });
-    // Only getCurrentTime poll responses advance (even while pausedRef started true)
-    sendResponse('getCurrentTime', 1800);
-    act(() => vi.advanceTimersByTime(1000));
-    sendResponse('getCurrentTime', 1801);
-    act(() => vi.advanceTimersByTime(3000));
-    sendResponse('getCurrentTime', 1804);
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'https://cinesrc.st',
+          source: frame.contentWindow,
+          data: { type: 'cinesrc:loadedmetadata', duration: 2800 },
+        }));
+      });
+      // Only getCurrentTime poll responses advance (even while pausedRef started true)
+      sendResponse('getCurrentTime', 1800);
+      act(() => vi.advanceTimersByTime(1000));
+      sendResponse('getCurrentTime', 1801);
+      act(() => vi.advanceTimersByTime(3000));
+      sendResponse('getCurrentTime', 1804);
 
-    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
 
-    expect(controls.recordProgress).toHaveBeenLastCalledWith(
-      'tv-1396/cinesrc-s1e7',
-      expect.objectContaining({ time: 1804, duration: 2800 }),
-      { immediate: true },
-    );
-    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      expect(controls.recordProgress).toHaveBeenLastCalledWith(
+        'tv-1396/cinesrc-s1e7',
+        expect.objectContaining({ time: 1804, duration: 2800 }),
+        { immediate: true },
+      );
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    }
   });
 
   it('refreshes signed-in progress before mounting CineSrc iframe so latest cross-device timestamp applies', async () => {

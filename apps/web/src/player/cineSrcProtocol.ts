@@ -500,6 +500,8 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     setVolume, setMuted, setSpeed, setSegments, setCaptionStyle,
   } = opts;
 
+  const hasEpisode = Boolean(media.episode);
+
   // Listen to CineSrc postMessage events (stable deps — ONLY resets when embedSrc changes!)
   useEffect(() => {
     if (!isCineSrc || !embedSrc) return;
@@ -655,7 +657,7 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       adjacentRef,
       mediaItemKey: media.item.key,
       mediaItemType: media.item.type,
-      hasEpisode: Boolean(media.episode),
+      hasEpisode,
       epSeason,
       epNumber,
       controlsRef,
@@ -741,5 +743,5 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     };
   // Refs and state setters are stable across renders; only source/callback identity restarts CineSrc.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCineSrc, media.item.key, media.item.type, media.episode, media.progressKey, epSeason, epNumber, embedSrc, sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, onProviderFail, onProviderReady]);
+  }, [isCineSrc, media.item.key, media.item.type, hasEpisode, media.progressKey, epSeason, epNumber, embedSrc, sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, onProviderFail, onProviderReady]);
 }
