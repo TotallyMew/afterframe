@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider, useConfirm } from '../ConfirmDialog';
-import { clearGuestLibrary, guestSummary, titleCoverage, useLibrary, watchedEpisodeCount } from '../library';
+import { clearGuestLibrary, guestSummary, isWatchedKey, resumeEntries, resumeFor, titleCoverage, useLibrary, watchedEpisodeCount } from '../library';
 import { clearPendingPlayback, readOfflineReading, removeOfflineReading, saveOfflineReading } from '../offline-reading';
 import type { Title } from '../catalog';
 
@@ -489,5 +489,102 @@ describe('useLibrary and ConfirmProvider', () => {
     fireEvent.focus(window);
     await waitFor(() => expect(accountCalls).toBeGreaterThan(initialAccountCalls));
     nowSpy.mockRestore();
+  });
+
+  it('prevents earlier Season 1 progress from hijacking Continue Watching or unwatching legacy keys incorrectly', async () => {
+    const series = { ...sampleSeries, totalEpisodes: 30 };
+    const baseLibrary = {
+      saved: {},
+      watched: {
+        'tv-99/cinesrc-s3e8': { item: series, updated: 100 },
+        'tv-99/s1e1': { item: series, updated: 50 },
+      },
+      ratings: {},
+      progress: {
+        'tv-99/cinesrc-s1e1': {
+          item: series,
+          episode: { season: 1, number: 1 },
+          time: 120,
+          duration: 2400,
+          updated: 9000,
+          ranges: [[0, 120]] as [number, number][],
+        },
+        'tv-99/cinesrc-s1e2': {
+          item: series,
+          episode: { season: 1, number: 2 },
+          time: 150,
+          duration: 2400,
+          updated: 9500,
+          ranges: [[0, 150]] as [number, number][],
+        },
+        'tv-99/cinesrc-s3e9': {
+          item: series,
+          episode: { season: 3, number: 9 },
+          time: 600,
+          duration: 2400,
+          updated: 5000,
+          ranges: [[0, 600]] as [number, number][],
+        },
+      },
+      preferences: {},
+      reading: {},
+      history: {},
+      notifications: {},
+    };
+
+    // Unwatched S1 progress behind S3E8 watched must not replace S3E9 progress
+    expect(isWatchedKey(baseLibrary.watched, 'tv-99/cinesrc-s1e1')).toBe(true);
+    expect(resumeEntries(baseLibrary).map(([k]) => k)).toEqual(['tv-99/cinesrc-s3e9']);
+    expect(resumeFor(baseLibrary, series)?.episode).toEqual({ season: 3, number: 9 });
+
+    // Without S3 progress, opening an unwatched S1 episode still returns undefined instead of S1
+    const withoutS3Progress = {
+      ...baseLibrary,
+      progress: {
+        'tv-99/cinesrc-s1e2': baseLibrary.progress['tv-99/cinesrc-s1e2'],
+      },
+    };
+    expect(resumeEntries(withoutS3Progress)).toEqual([]);
+    expect(resumeFor(withoutS3Progress, series)).toBeUndefined();
+
+    // Even with zero watched episodes, regular TV entries deduplicate per show and keep furthest episode (S3E9 over newer S1E2)
+    const zeroWatchedBothProgress = {
+      ...baseLibrary,
+      watched: {},
+      progress: {
+        'tv-99/cinesrc-s1e2': baseLibrary.progress['tv-99/cinesrc-s1e2'],
+        'tv-99/cinesrc-s3e9': baseLibrary.progress['tv-99/cinesrc-s3e9'],
+      },
+    };
+    expect(resumeEntries(zeroWatchedBothProgress).map(([k]) => k)).toEqual(['tv-99/cinesrc-s3e9']);
+
+    // Active rewatch run allows earlier unwatched season progress
+    const activeRewatchLibrary = {
+      ...withoutS3Progress,
+      rewatches: {
+        [series.key]: {
+          itemKey: series.key,
+          title: series.title,
+          count: 1,
+          history: [],
+          activeRun: { runNumber: 2, startedAt: 1000, episodes: [] },
+          updated: 1000,
+        },
+      },
+    };
+    expect(resumeEntries(activeRewatchLibrary).map(([k]) => k)).toEqual(['tv-99/cinesrc-s1e2']);
+
+    // Legacy /s1e1 watched key is cleanly removed when toggling canonical cinesrc-s1e1 key
+    localStorage.setItem('afterframe.watched', JSON.stringify({ 'tv-99/s1e1': { item: series, updated: 100 } }));
+    localStorage.setItem('afterframe.preferences', JSON.stringify({ confirmRemoval: false }));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ account: null, library: null }));
+    render(<ConfirmProvider><Harness /></ConfirmProvider>);
+    await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('guest'));
+    fireEvent.click(screen.getByRole('button', { name: 'Watch ep 1' }));
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem('afterframe.watched') || '{}') as Record<string, unknown>;
+      expect(stored['tv-99/s1e1']).toBeUndefined();
+      expect(stored['tv-99/cinesrc-s1e1']).toBeUndefined();
+    });
   });
 });

@@ -5,7 +5,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { Artwork, Icon, Loading, SaveButton } from './components';
 import { episodeKey, normalizeTitle, request, webHref, type Details, type Episode, type Title } from './catalog';
 import type { AiringEntry } from './airing';
-import type { LibraryControls } from './library';
+import { isWatchedKey, type LibraryControls } from './library';
 
 export function ScheduleDetails({ entry, type, controls, href, returnFocus, onClose }: Readonly<{
   entry: AiringEntry; type: 'anime' | 'tv'; controls?: LibraryControls; href: string; returnFocus?: HTMLElement | null; onClose: () => void;
@@ -39,7 +39,7 @@ export function ScheduleDetails({ entry, type, controls, href, returnFocus, onCl
     return () => task.abort();
   }, [entry, type, attempt]);
   const key = item && episode ? episodeKey(item, episode) : '';
-  const watched = marked || Boolean(key && controls?.library.watched[key]);
+  const watched = marked || Boolean(key && isWatchedKey(controls?.library.watched, key));
   async function markWatched() {
     if (!item || !episode || !controls || marking) return;
     setMarking(true);

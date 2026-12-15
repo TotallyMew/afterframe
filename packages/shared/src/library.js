@@ -41,8 +41,18 @@ export function hasUnwatchedRelease(item, watched, lastEpisode, now = Date.now()
 
 export function titleProgress({ key, type, totalEpisodes }, progress, watched) {
   if (watched[key]) return 100;
-  const completed = Object.keys(watched).filter(id => id.startsWith(`${key}/`) && !isSpecialEpisodeKey(id)).length;
-  const entries = Object.entries(progress).filter(([id]) => !watched[id] && !isSpecialEpisodeKey(id) && (id === key || id.startsWith(`${key}/`)));
+  const prefix = `${key}/`;
+  const watchedRegular = new Set(
+    Object.keys(watched)
+      .filter(id => id.startsWith(prefix) && !isSpecialEpisodeKey(id))
+      .map(id => id.replace('/cinesrc-', '/')),
+  );
+  const completed = watchedRegular.size;
+  const isWatchedEntry = id => Boolean(
+    watched[id]
+    || (id.includes('/cinesrc-') ? watched[id.replace('/cinesrc-', '/')] : watched[`${key}/cinesrc-${id.slice(prefix.length)}`]),
+  );
+  const entries = Object.entries(progress).filter(([id]) => !isWatchedEntry(id) && !isSpecialEpisodeKey(id) && (id === key || id.startsWith(prefix)));
   const current = entries.toSorted(([, a], [, b]) => b.updated - a.updated)[0]?.[1];
   const ranges = Array.isArray(current?.ranges) ? current.ranges : [];
   const coverage = current?.duration > 0 ? Math.min(1, watchedSeconds(ranges, current.duration) / current.duration) : 0;

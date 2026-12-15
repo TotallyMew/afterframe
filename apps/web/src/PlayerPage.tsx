@@ -12,7 +12,7 @@ import {
 } from './catalog';
 import { ActionLink, Artwork, Icon, Loading, SaveButton } from './components';
 import { EmptyState } from './EmptyState';
-import { effectiveWatchStatus, getSeason, progressPercent, resumeFor, savedRating, watchStatuses, type LibraryControls, type WatchStatus } from './library';
+import { effectiveWatchStatus, getSeason, isWatchedKey, progressPercent, resumeFor, savedRating, watchStatuses, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
 import { ArchiveEditionView } from './player/ArchiveEditionView';
 import { PlayerEpisodeRow } from './player/PlayerEpisodeRow';
@@ -403,7 +403,7 @@ function DrawerCatalogEpisodeButton({
   const active = loadedEpisode?.season === ep.season_number && loadedEpisode?.number === ep.episode_number;
   const aired = isAired(ep);
   const epKey = episodeKey(hydratedItem, ep);
-  const marked = Boolean(controls.library.watched[epKey]);
+  const marked = isWatchedKey(controls.library.watched, epKey);
   const still = imagePath(ep.still_path, 'w300');
   const blur = !marked && controls.library.preferences.blur !== false;
   const stateLabel = drawerEpisodeStateLabel(active, marked, aired);
@@ -696,7 +696,7 @@ function CatalogEpisodesSection({
   if (loaded.archive || hydratedItem.type !== 'tv' || orderedSeasons.length === 0) return null;
 
   const airedInSeason = seasonEpisodes.filter(isAired);
-  const watchedInSeason = airedInSeason.filter(ep => controls.library.watched[episodeKey(hydratedItem, ep)]).length;
+  const watchedInSeason = airedInSeason.filter(ep => isWatchedKey(controls.library.watched, episodeKey(hydratedItem, ep))).length;
   const trimmedQuery = episodeQuery.trim();
   const visibleEpisodes = filteredEpisodes.slice(0, visibleEpisodeCount);
   const currentSeasonObj = orderedSeasons.find(s => s.season_number === seasonNumber);
@@ -854,7 +854,7 @@ function derivePlayerViewState(
   const drawerSubtitle = computeDrawerSubtitle(currentSeasonObj, loaded, hydratedItem.title, seasonNumber);
   const hasSeriesEpisodes = computeHasSeriesEpisodes(loaded, hydratedItem, orderedSeasons);
   const watchedKey = hydratedEpisode ? loaded.progressKey : hydratedItem.key;
-  const isCurrentWatched = Boolean(controls.library.watched[watchedKey]);
+  const isCurrentWatched = isWatchedKey(controls.library.watched, watchedKey);
   const currentSynopsis = hydratedEpisode ? currentEpisodeData?.overview : hydratedItem.description;
   const protectSynopsis = Boolean(hydratedEpisode && !isCurrentWatched && controls.library.preferences.hideSynopsis !== false);
   const currentMeta = formatCurrentMeta(hydratedItem, hydratedEpisode, currentEpisodeData);

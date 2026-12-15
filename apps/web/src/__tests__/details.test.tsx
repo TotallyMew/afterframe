@@ -861,4 +861,52 @@ describe('DetailsPage & ComicDetailsPage regressions', () => {
     expect(screen.getByRole('tab', { name: 'Season 2' }).getAttribute('aria-selected')).toBe('true');
     expect(container.querySelector('#episodes')?.textContent).toContain('S2 Ep 6');
   });
+
+  it('recommends Season 3 E9 and opens Season 3 even when Season 1 has an unwatched or legacy-keyed episode', async () => {
+    window.history.replaceState(null, '', '/tv/99906');
+    const item = { key: 'tv-99906', id: 99906, type: 'tv' as const, title: 'Frontier Series' };
+    const s1Episodes = [
+      { season_number: 1, episode_number: 1, name: 'S1 Legacy Watched', air_date: '2022-01-01' },
+      { season_number: 1, episode_number: 2, name: 'S1 Unwatched Gap', air_date: '2022-01-08' },
+    ];
+    const s3Episodes = [
+      { season_number: 3, episode_number: 8, name: 'S3 Ep 8', air_date: '2024-01-01' },
+      { season_number: 3, episode_number: 9, name: 'S3 Ep 9', air_date: '2024-01-08' },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input);
+      if (path === '/api/tv/99906') {
+        return Response.json({
+          id: 99906,
+          name: item.title,
+          first_air_date: '2022-01-01',
+          seasons: [
+            { season_number: 1, name: 'Season 1', episode_count: 2 },
+            { season_number: 3, name: 'Season 3', episode_count: 2 },
+          ],
+        });
+      }
+      if (path === '/api/tv/99906/season/1') return Response.json({ episodes: s1Episodes });
+      if (path === '/api/tv/99906/season/3') return Response.json({ episodes: s3Episodes });
+      return Response.json({ results: [], seasons: [] });
+    });
+
+    const controls = makeControls();
+    controls.library.watched[`${item.key}/s1e1`] = { item, updated: 1 };
+    controls.library.watched[`${item.key}/cinesrc-s3e8`] = { item, updated: 2 };
+
+    render(<DetailsPage type="tv" id={item.id} controls={controls} />);
+
+    // Hero CTA and initial season selection must prioritize S3 E9 after highest watched S3 E8
+    const playLink = await screen.findByRole('link', { name: 'Play S3 E9' });
+    expect(playLink.getAttribute('href')).toContain('/tv/99906/s3e9');
+    expect(screen.getByRole('tab', { name: 'Season 3' }).getAttribute('aria-selected')).toBe('true');
+
+    // Switching to Season 1 renders legacy /s1e1 as watched while S1 E2 remains unwatched
+    fireEvent.click(screen.getByRole('tab', { name: 'Season 1' }));
+    await screen.findByText('S1 Legacy Watched');
+    expect(screen.getByRole('button', { name: 'Mark S1 Legacy Watched as unwatched' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Mark S1 Unwatched Gap as watched' }).getAttribute('aria-pressed')).toBe('false');
+  });
 });

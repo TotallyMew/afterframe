@@ -4,7 +4,7 @@ import {
   type Episode, type Title,
 } from '../catalog';
 import { Artwork, Icon, MutationStatus } from '../components';
-import { progressPercent, type LibraryControls } from '../library';
+import { isWatchedKey, progressPercent, type LibraryControls } from '../library';
 
 function formatEpisodeRuntime(knownSec: number | undefined, runtime: number | undefined): string {
   if (knownSec && knownSec > 0) return `${Math.max(1, Math.round(knownSec / 60))} min`;
@@ -73,7 +73,7 @@ export function PlayerEpisodeRow({
   historyDurationSec?: number;
 }>) {
   const key = episodeKey(item, episode);
-  const marked = Boolean(controls.library.watched[key]);
+  const marked = isWatchedKey(controls.library.watched, key);
   const protect = !marked && controls.library.preferences.blur !== false;
   const [revealed, setRevealed] = useState(false);
   const [expanded, setExpanded] = useState(false);

@@ -4,7 +4,7 @@ import {
 } from '@afterframe/shared/playback';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { request, type EpisodePosition, type Title } from '../catalog';
-import type { LibraryControls } from '../library';
+import { isWatchedKey, type LibraryControls } from '../library';
 import { clampEmnexSegments } from './emnexController';
 import type { ActiveMedia, AnimeProvider } from './types';
 
@@ -102,8 +102,10 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     const item = displayItemRef.current;
     const episode = displayEpisodeRef.current;
 
+    const watchedKey = hasEpisode ? media.progressKey : media.item.key;
+    const alreadyWatched = isWatchedKey(lib.library.watched, watchedKey);
     const hasCoveredRange = trackingRef.current.ranges.some(([start, end]) => pos.currentTime >= start && pos.currentTime <= end + 2);
-    if (!completedRef.current && !endedRef.current && pos.currentTime >= 5 && pos.currentTime < pos.duration
+    if (!alreadyWatched && !completedRef.current && !endedRef.current && pos.currentTime >= 5 && pos.currentTime < pos.duration
       && (hasCoveredRange || hasObservedPlaybackRef.current)) {
       const shouldSaveProgress = force
         ? Math.abs(lastProgressTimeRef.current - pos.currentTime) >= 0.5

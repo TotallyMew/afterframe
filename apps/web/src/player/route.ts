@@ -54,6 +54,16 @@ export function formatClock(seconds: number) {
   return mins < 60 ? `${mins}:${tail}` : `${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, '0')}:${tail}`;
 }
 
+const CINESRC_DEMOTION_TTL_MS = 600_000;
+const demotedCineServers = new Map<string, number>();
+let lastFallbackCineServer: string | null = null;
+
+function pruneDemotedCineServers(now = Date.now()) {
+  for (const [serverId, expiresAt] of demotedCineServers) {
+    if (expiresAt <= now) demotedCineServers.delete(serverId);
+  }
+}
+
 export function rememberCineServer(itemKey: string, sourceId: string) {
   if (!sourceId || sourceId.length > 100 || cineSrcServers.get(itemKey) === sourceId) return;
   cineSrcServers.delete(itemKey);
@@ -62,4 +72,36 @@ export function rememberCineServer(itemKey: string, sourceId: string) {
     if (oldest) cineSrcServers.delete(oldest);
   }
   cineSrcServers.set(itemKey, sourceId);
+}
+
+export function markCineServerDeadlocked(serverId: string) {
+  if (!serverId || serverId.length > 100) return;
+  demotedCineServers.set(serverId, Date.now() + CINESRC_DEMOTION_TTL_MS);
+  if (lastFallbackCineServer === serverId) lastFallbackCineServer = null;
+}
+
+export function rememberHealthyCineServer(itemKey: string, sourceId: string) {
+  if (!sourceId || sourceId.length > 100) return;
+  rememberCineServer(itemKey, sourceId);
+  demotedCineServers.delete(sourceId);
+  pruneDemotedCineServers();
+  if (demotedCineServers.size > 0) {
+    lastFallbackCineServer = sourceId;
+  }
+}
+
+export function preferredCineServerFor(itemKey: string): string | undefined {
+  pruneDemotedCineServers();
+  const specific = cineSrcServers.get(itemKey);
+  if (specific && !demotedCineServers.has(specific)) return specific;
+  if (demotedCineServers.size > 0 && lastFallbackCineServer && !demotedCineServers.has(lastFallbackCineServer)) {
+    return lastFallbackCineServer;
+  }
+  return undefined;
+}
+
+export function resetCineServerMemory() {
+  cineSrcServers.clear();
+  demotedCineServers.clear();
+  lastFallbackCineServer = null;
 }

@@ -125,7 +125,7 @@ export function AniflowEmbed({
         && Number.isFinite(currentTime) && Number.isFinite(duration) && duration > 0
         && currentTime >= 0 && currentTime <= duration + 0.5;
       if (validPosition) lastDuration = duration;
-      if (validPosition || name === 'ready' || name === 'play') {
+      if (validPosition || name === 'ready' || name === 'play' || name === 'status') {
         clearTimeout(timeout);
         callbacks.current.onStatus({ message: '', canRetry: false });
       }

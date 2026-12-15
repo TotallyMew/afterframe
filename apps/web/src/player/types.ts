@@ -106,6 +106,7 @@ export function writeAnimeAudioPreference(showKey: string, audio: 'sub' | 'dub')
 }
 
 export const cineSrcServers = new Map<string, string>();
+export const CINESRC_BACKUP_SERVERS = ['light', 'erebus', 'comet', 'ember'] as const;
 export const segmentNames = { intro: 'Intro', recap: 'Recap', credits: 'Credits', preview: 'Preview' } as const;
 export const speedOptions = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 export const episodeRangeSize = 15;

@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlayerPage, parsePlayerRoute, playerTitleKey } from '../PlayerPage';
+import { CINESRC_SERVER_DEADLOCK_MS } from '../player/cineSrcProtocol';
 import { pickPreferredHlsLevel } from '../player/emnexController';
+import { resetCineServerMemory } from '../player/route';
 import { eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider } from '../player/types';
 import type { LibraryControls } from '../library';
 
@@ -63,7 +65,7 @@ function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls
 }
 
 describe('Filler episode navigation', () => {
-  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  afterEach(() => { cleanup(); resetCineServerMemory(); vi.restoreAllMocks(); });
   it('skips confirmed filler across seasons while keeping unknown episodes and manual playback', async () => {
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
@@ -98,6 +100,7 @@ describe('Filler episode navigation', () => {
 describe('PlayerPage regressions', () => {
   afterEach(() => {
     cleanup();
+    resetCineServerMemory();
     vi.useRealTimers();
     vi.restoreAllMocks();
     window.location.hash = '';
@@ -2013,5 +2016,189 @@ describe('PlayerPage regressions', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('does not record progress or restore stale progress when playing an already-watched episode (canonical or legacy key)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
+        return Response.json({
+          id: 1396,
+          name: 'Breaking Bad',
+          original_language: 'en',
+          genres: [{ id: 18, name: 'Drama' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 2 }],
+        });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return Response.json({
+          episodes: [
+            { season_number: 1, episode_number: 1, name: 'Pilot', air_date: '2008-01-20' },
+            { season_number: 1, episode_number: 2, name: 'Cat in the Bag', air_date: '2008-01-27' },
+          ],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const item = { key: 'tv-1396', id: 1396, type: 'tv' as const, title: 'Breaking Bad' };
+
+    for (const watchedKey of ['tv-1396/cinesrc-s1e1', 'tv-1396/s1e1'] as const) {
+      const controls = makeControls();
+      controls.library.watched[watchedKey] = { item, updated: 100 };
+      controls.library.progress['tv-1396/cinesrc-s1e1'] = {
+        item,
+        episode: { season: 1, number: 1, title: 'Pilot' },
+        time: 900,
+        duration: 2800,
+        updated: 200,
+        ranges: [[0, 900]],
+      };
+
+      const { container, unmount } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e1')!} controls={controls} />);
+      const frame = await waitFor(() => {
+        const node = container.querySelector('iframe');
+        expect(node).not.toBeNull();
+        return node!;
+      });
+
+      // Must NOT restore stale resume timestamp into the CineSrc embed URL when already watched
+      expect(frame.src).not.toContain('t=900');
+
+      vi.useFakeTimers();
+      try {
+        const sendMsg = (data: Record<string, unknown>) => act(() => {
+          window.dispatchEvent(new MessageEvent('message', {
+            origin: 'https://cinesrc.st',
+            source: frame.contentWindow,
+            data,
+          }));
+        });
+
+        sendMsg({ type: 'cinesrc:loadedmetadata', duration: 2800 });
+        sendMsg({ type: 'cinesrc:play' });
+        sendMsg({ type: 'cinesrc:timeupdate', currentTime: 10, duration: 2800 });
+        act(() => vi.advanceTimersByTime(6_000));
+        sendMsg({ type: 'cinesrc:timeupdate', currentTime: 16, duration: 2800 });
+        sendMsg({ type: 'cinesrc:pause' });
+
+        expect(controls.recordProgress).not.toHaveBeenCalled();
+        expect(controls.recordHistory).toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+      unmount();
+      cleanup();
+    }
+  });
+
+  it('rotates through CineSrc backup servers when the default server deadlocks and remembers the healthy backup server', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (/\/api\/(tv\/1396|movie\/550)/.test(url)) {
+        return url.includes('1396')
+          ? Response.json({ id: 1396, name: 'Breaking Bad', original_language: 'en', genres: [{ id: 18 }], seasons: [{ season_number: 1, name: 'Season 1', episode_count: 2 }] })
+          : Response.json({ id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return Response.json({ episodes: [{ season_number: 1, episode_number: 1, name: 'Pilot', air_date: '2008-01-20' }] });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    vi.useFakeTimers();
+    const { container, unmount } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e1')!} controls={makeControls()} />);
+    await act(async () => {});
+
+    let frame = container.querySelector('iframe')!;
+    expect(frame.src).toContain('cinesrc.st/embed/tv/1396');
+    const sendCine = (data: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data,
+      }));
+    });
+
+    // Default nebula server emits ready with null duration and stalls -> after 7s rotates to light
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
+    sendCine({ type: 'cinesrc:ready' });
+    await act(async () => { vi.advanceTimersByTime(CINESRC_SERVER_DEADLOCK_MS); });
+
+    frame = container.querySelector('iframe')!;
+    expect(frame.src).toContain('prioritize=true');
+    expect(frame.src).toContain('lastserver=light');
+
+    // If light falls back internally to deadlocked nebula, rotate immediately to erebus
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
+    frame = container.querySelector('iframe')!;
+    expect(frame.src).toContain('lastserver=erebus');
+
+    // Erebus succeeds with loadedmetadata -> stays on CineSrc and lifts loading overlay
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'erebus' });
+    sendCine({ type: 'cinesrc:loadedmetadata', duration: 2800 });
+    expect(container.querySelector('.af-embed-loading')).toBeNull();
+    expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
+
+    unmount();
+    cleanup();
+
+    // Subsequent title prioritizes healthy fallback server erebus instead of deadlocked nebula
+    const { container: movieContainer } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={makeControls()} />);
+    await act(async () => {});
+    const movieFrame = movieContainer.querySelector('iframe')!;
+    expect(movieFrame.src).toContain('prioritize=true');
+    expect(movieFrame.src).toContain('lastserver=erebus');
+  });
+
+  it('falls back to AniFlow after exhausting all CineSrc backup servers and clears AniFlow overlay on status events', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
+      String(input).startsWith('/api/movie/550')
+        ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
+        : { segments: [] },
+    ));
+
+    vi.useFakeTimers();
+    const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={makeControls()} />);
+    await act(async () => {});
+
+    let frame = container.querySelector('iframe')!;
+    const sendCine = (data: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data,
+      }));
+    });
+
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
+    sendCine({ type: 'cinesrc:ready' });
+    await act(async () => { vi.advanceTimersByTime(CINESRC_SERVER_DEADLOCK_MS); });
+
+    for (const expectedServer of ['light', 'erebus', 'comet', 'ember']) {
+      frame = container.querySelector('iframe')!;
+      expect(frame.src).toContain(`lastserver=${expectedServer}`);
+      sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
+    }
+
+    // All backup servers exhausted -> switches to AniFlow
+    frame = container.querySelector('iframe')!;
+    expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
+
+    // AniFlow replying with status clears loading overlay immediately and prevents 30s timeout
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://api.aniflow.cc',
+        source: frame.contentWindow,
+        data: {
+          type: 'PLAYER_EVENT',
+          data: { type: 'status', currentTime: 0, duration: 0, paused: true },
+        },
+      }));
+    });
+    expect(container.querySelector('.af-embed-loading')).toBeNull();
+
+    await act(async () => { vi.advanceTimersByTime(35_000); });
+    expect(container.querySelector('iframe')?.src).toContain('api.aniflow.cc/embed/movie/550');
   });
 });

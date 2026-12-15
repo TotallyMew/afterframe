@@ -11,7 +11,7 @@ import {
 } from '@afterframe/shared/subtitles';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { EpisodePosition, Title } from '../catalog';
-import type { LibraryControls } from '../library';
+import { isWatchedKey, type LibraryControls } from '../library';
 import { useMediaQuery } from '../UiControls';
 import { BingeEmbed } from './BingeEmbed';
 import { AniflowEmbed } from './AniflowEmbed';
@@ -35,8 +35,9 @@ import {
   type CaptionStyle, type TrackTimingComparison,
 } from './SubtitleMenu';
 import { MobileTrackCaptions, SubtitleOverlay } from './SubtitleOverlay';
+import { markCineServerDeadlocked } from './route';
 import {
-  aniflowOrigin, animePlayers, bingeOrigin, cineSrcOrigin,
+  aniflowOrigin, animePlayers, bingeOrigin, CINESRC_BACKUP_SERVERS, cineSrcOrigin, cineSrcServers,
   eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider, segmentNames,
   type ActiveMedia, type AnimeProvider, type CineRestoreState, type VideoWithAudioTracks,
 } from './types';
@@ -207,6 +208,7 @@ export function VideoStage({
 
   const [provider, setProvider] = useState<AnimeProvider>(initialSelectedProvider);
   const [allSourcesFailed, setAllSourcesFailed] = useState(false);
+  const [cineServerOverride, setCineServerOverride] = useState<string | null>(null);
   const { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay } = deriveStageMode(media, provider, providerControls);
 
   const videoBoxRef = useRef<HTMLDivElement>(null);
@@ -219,7 +221,10 @@ export function VideoStage({
   const settingsMenuRef = useRef<HTMLDetailsElement>(null);
 
   // Snapshot initial saved progress once for this session so live saves never recompute embedSrc
-  const initialProgressRef = useRef(controls.library.progress[media.progressKey]);
+  const initialWatchedKey = media.episode ? media.progressKey : media.item.key;
+  const initialProgressRef = useRef(
+    isWatchedKey(controls.library.watched, initialWatchedKey) ? undefined : controls.library.progress[media.progressKey],
+  );
   const initialPrefsRef = useRef(prefs);
   const restoreStateRef = useRef<CineRestoreState | null>(null);
 
@@ -338,6 +343,9 @@ export function VideoStage({
   const providerControlsRef = useRef(false);
   providerControlsRef.current = isCineSrc && providerControls;
   const failedProvidersRef = useRef(new Set<AnimeProvider>());
+  const cineServerOverrideRef = useRef<string | null>(null);
+  const triedCineServersRef = useRef(new Set<string>());
+  const failedCineServersRef = useRef(new Set<string>());
   const allSourcesFailedRef = useRef(false);
   const resetEmnexForSwitchRef = useRef<() => void>(() => {});
   const adjacentRef = useRef(adjacent);
@@ -369,6 +377,29 @@ export function VideoStage({
   const partyRoomPaused = Boolean(watchParty?.active && watchParty.roomPaused);
   const remoteSyncGuardRef = useRef<{ until: number; expectedPaused?: boolean } | null>(null);
   const lastUserCommandAtRef = useRef(0);
+
+  const rotateCineServer = useCallback((failedServerId: string | null): boolean => {
+    if (failedServerId) {
+      failedCineServersRef.current.add(failedServerId);
+      triedCineServersRef.current.add(failedServerId);
+      if (cineSrcServers.get(media.item.key) === failedServerId) {
+        cineSrcServers.delete(media.item.key);
+      }
+      markCineServerDeadlocked(failedServerId);
+    }
+    if (cineServerOverrideRef.current) {
+      triedCineServersRef.current.add(cineServerOverrideRef.current);
+    }
+    const candidate = CINESRC_BACKUP_SERVERS.find(
+      server => !triedCineServersRef.current.has(server) && !failedCineServersRef.current.has(server),
+    );
+    if (!candidate) return false;
+    triedCineServersRef.current.add(candidate);
+    cineServerOverrideRef.current = candidate;
+    setCineServerOverride(candidate);
+    setEmbedStatus({ message: 'Trying another CineSrc server…', canRetry: false });
+    return true;
+  }, [media.item.key]);
 
   const confirmProviderWorking = useCallback((working: AnimeProvider) => {
     if (providerRef.current === working && !allSourcesFailedRef.current) {
@@ -768,11 +799,12 @@ export function VideoStage({
       autoPlayEpisode,
       suppressAutoplay: partyRoomPaused,
       disableResume: initialPartyRef.current,
+      serverOverride: cineServerOverride,
       restore: restoreStateRef.current,
       saved: initialProgressRef.current,
       initPrefs: initialPrefsRef.current,
     });
-  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, providerControls, autoPlayEpisode, partyRoomPaused]);
+  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, providerControls, autoPlayEpisode, partyRoomPaused, cineServerOverride]);
 
   const reloadCineWithControls = useCallback((nextProviderControls: boolean) => {
     const pos = positionRef.current;
@@ -845,12 +877,14 @@ export function VideoStage({
     onNavigateEpisodeRef,
     backHrefRef,
     activeCuesRef,
+    failedCineServersRef,
     sendCommand: sendRawCommand,
     persistPlayback,
     handleSample,
     checkForCompletion,
     revealControls,
     rememberAudioPref,
+    onRotateCineServer: rotateCineServer,
     onProviderFail: failCurrentProvider,
     onProviderReady: confirmProviderWorking,
     setPictureVisible,
@@ -1975,7 +2009,7 @@ export function VideoStage({
       />
 
       {isCineSrc && !allSourcesFailed && embedSrc && <iframe
-        key={`${provider}:${providerControls}:${dubFallback}`}
+        key={`${provider}:${providerControls}:${dubFallback}:${cineServerOverride ?? ''}`}
         ref={frameRef}
         src={embedSrc}
         title={`${titleText} video player`}

@@ -13,7 +13,7 @@ import {
 } from './catalog';
 import { Artwork, HeroBackdrop, Icon, Loading, MediaCard, MutationStatus, RatingProblem, ReleaseStatus, SaveButton, Score, Shelf, useOptionalRating } from './components';
 import { EmptyState } from './EmptyState';
-import { effectiveWatchStatus, getSeason, progressPercent, resumeFor, savedRating, watchStatuses, type Library, type LibraryControls, type WatchStatus } from './library';
+import { effectiveWatchStatus, getSeason, highestWatchedRegularEpisode, isWatchedKey, progressPercent, resumeFor, savedRating, watchStatuses, type Library, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
 import { buildRatingComparisonCandidates, HeadToHeadModal } from './library/HeadToHeadModal';
 import { PersonalNoteCard } from './library/PersonalNoteCard';
@@ -409,7 +409,7 @@ function EpisodeRow({
   blurSpoilers: boolean;
 }>) {
   const key = episodeKey(item, episode);
-  const marked = Boolean(controls.library.watched[key]);
+  const marked = isWatchedKey(controls.library.watched, key);
   const protect = !marked && blurSpoilers;
   const [revealed, setRevealed] = useState(false);
   useEffect(() => { setRevealed(false); }, [protect]);
@@ -652,8 +652,8 @@ function Episodes({ item, seasons, season, onSelectSeason, resumeEpisode, contro
   const effectiveAudio = resolveEffectiveAudio(isAnimeTitle, dubAvailable, audioMode);
   const isDubView = effectiveAudio === 'dub';
   const aired = isDubView ? episodes.filter(ep => ep.dub_aired === true) : episodes.filter(isAired);
-  const watched = aired.filter(episode => controls.library.watched[episodeKey(item, episode)]).length;
-  const unwatchedAired = aired.filter(episode => !controls.library.watched[episodeKey(item, episode)]);
+  const watched = aired.filter(episode => isWatchedKey(controls.library.watched, episodeKey(item, episode))).length;
+  const unwatchedAired = aired.filter(episode => !isWatchedKey(controls.library.watched, episodeKey(item, episode)));
   const trimmedQuery = episodeQuery.trim();
   const filteredEpisodes = useMemo(() => filterEpisodes(episodes, episodeQuery), [episodes, episodeQuery]);
   const visibleEpisodes = filteredEpisodes.slice(0, visibleCount);
@@ -1025,12 +1025,35 @@ function useInitialEpisodeSelection(options: {
     let active = true;
     setSelectionResolved(false);
     async function chooseEpisode() {
+      const highestWatched = highestWatchedRegularEpisode(title.key, watched);
+      const cachedSeasons = new Map<number, Episode[]>();
+      const loadSeasonEpisodes = async (seasonNumber: number) => {
+        const cachedSeason = cachedSeasons.get(seasonNumber);
+        if (cachedSeason) return cachedSeason;
+        const episodes = (await readSeason(seasonNumber)).filter(episode => isAired(episode) && (!skipFiller || episode.filler !== true));
+        cachedSeasons.set(seasonNumber, episodes);
+        return episodes;
+      };
+
+      if (highestWatched) {
+        for (const season of regular) {
+          if (season.season_number < highestWatched.season) continue;
+          const episodes = await loadSeasonEpisodes(season.season_number);
+          if (!active) return;
+          const next = episodes.find(episode =>
+            !isWatchedKey(watched, episodeKey(title, episode))
+            && (season.season_number > highestWatched.season || episode.episode_number > highestWatched.number),
+          );
+          if (next) { setSelection({ episode: next, replay: false }); setSelectionResolved(true); return; }
+        }
+      }
+
       let first: Episode | undefined;
       for (const season of regular) {
-        const episodes = (await readSeason(season.season_number)).filter(episode => isAired(episode) && (!skipFiller || episode.filler !== true));
+        const episodes = await loadSeasonEpisodes(season.season_number);
         if (!active) return;
         first ??= episodes[0];
-        const next = episodes.find(episode => !watched[episodeKey(title, episode)]);
+        const next = episodes.find(episode => !isWatchedKey(watched, episodeKey(title, episode)));
         if (next) { setSelection({ episode: next, replay: false }); setSelectionResolved(true); return; }
       }
       if (active) {

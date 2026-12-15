@@ -50,7 +50,7 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
     const timer = window.setTimeout(() => {
       clearStallTimer();
       callbacks.current.onStatus({ message: 'BingeAPI timed out.', canRetry: true });
-    }, 30_000);
+    }, 12_000);
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== bingeOrigin || !initial.frameRef.current || event.source !== initial.frameRef.current.contentWindow) return;
       const data = event.data;

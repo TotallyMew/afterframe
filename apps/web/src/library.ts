@@ -411,11 +411,105 @@ export function savedRating(entry?: PersonalRating) {
   return entry.score * (entry.scale === 10 ? 1 : 2);
 }
 
+export function parseRegularEpisodeKey(key: string): { season: number; number: number } | undefined {
+  const match = /(?:^|\/)(?:cinesrc-)?s([1-9]\d*)e([1-9]\d*)$/i.exec(key);
+  if (!match) return undefined;
+  const season = Number(match[1]);
+  const number = Number(match[2]);
+  if (!Number.isSafeInteger(season) || season < 1 || !Number.isSafeInteger(number) || number < 1) return undefined;
+  return { season, number };
+}
+
+export function compareEpisodePosition(a: { season: number; number: number }, b: { season: number; number: number }): number {
+  return a.season !== b.season ? a.season - b.season : a.number - b.number;
+}
+
+export function alternateEpisodeKey(key: string): string | undefined {
+  if (/\/cinesrc-s\d+e\d+$/i.test(key)) return key.replace('/cinesrc-', '/');
+  const slashIdx = key.indexOf('/');
+  if (slashIdx > 0 && /^s\d+e\d+$/i.test(key.slice(slashIdx + 1))) {
+    return `${key.slice(0, slashIdx)}/cinesrc-${key.slice(slashIdx + 1)}`;
+  }
+  return undefined;
+}
+
+export function isWatchedKey(watched: Library['watched'] | undefined, key: string): boolean {
+  if (!watched || !key) return false;
+  if (watched[key]) return true;
+  const altKey = alternateEpisodeKey(key);
+  return Boolean(altKey && watched[altKey]);
+}
+
+export function highestWatchedRegularEpisode(
+  itemKey: string,
+  watched: Library['watched'] | undefined,
+): { season: number; number: number } | undefined {
+  if (!watched || !itemKey) return undefined;
+  const prefix = `${itemKey}/`;
+  let highest: { season: number; number: number } | undefined;
+  for (const key of Object.keys(watched)) {
+    if (!key.startsWith(prefix)) continue;
+    const pos = parseRegularEpisodeKey(key);
+    if (pos && (!highest || compareEpisodePosition(pos, highest) > 0)) {
+      highest = pos;
+    }
+  }
+  return highest;
+}
+
+function resolveRegularEpisodePosition(key: string, entry: Progress): { season: number; number: number } | undefined {
+  const ep = entry.episode;
+  if (ep && Number.isInteger(ep.season) && ep.season >= 1 && Number.isInteger(ep.number) && ep.number >= 1) {
+    return { season: ep.season, number: ep.number };
+  }
+  return parseRegularEpisodeKey(key);
+}
+
 export function resumeEntries(library: Library) {
   if (library.preferences.resume === false) return [];
-  return Object.entries(library.progress)
-    .filter(([key, entry]) => entry.item?.key && entry.time > 5 && entry.duration - entry.time > 2 &&
-      !library.watched[key] && !library.watched[entry.item.key])
+  const highestWatchedByItem = new Map<string, { season: number; number: number }>();
+  for (const key of Object.keys(library.watched)) {
+    const slashIdx = key.indexOf('/');
+    if (slashIdx <= 0) continue;
+    const pos = parseRegularEpisodeKey(key);
+    if (!pos) continue;
+    const itemKey = key.slice(0, slashIdx);
+    const prev = highestWatchedByItem.get(itemKey);
+    if (!prev || compareEpisodePosition(pos, prev) > 0) {
+      highestWatchedByItem.set(itemKey, pos);
+    }
+  }
+
+  const kept: [string, Progress][] = [];
+  const tvBest = new Map<string, { pos: { season: number; number: number }; entry: [string, Progress] }>();
+
+  for (const pair of Object.entries(library.progress)) {
+    const [key, entry] = pair;
+    if (!entry.item?.key || entry.time <= 5 || entry.duration - entry.time <= 2) continue;
+    if (isWatchedKey(library.watched, key) || library.watched[entry.item.key]) continue;
+
+    const itemKey = entry.item.key;
+    const activeRewatch = Boolean(library.rewatches?.[itemKey]?.activeRun);
+    if (entry.item.type === 'tv' && !activeRewatch) {
+      const epPos = resolveRegularEpisodePosition(key, entry);
+      if (epPos) {
+        const frontier = highestWatchedByItem.get(itemKey);
+        if (frontier && compareEpisodePosition(epPos, frontier) < 0) continue;
+        const currentBest = tvBest.get(itemKey);
+        if (
+          !currentBest
+          || compareEpisodePosition(epPos, currentBest.pos) > 0
+          || (compareEpisodePosition(epPos, currentBest.pos) === 0 && entry.updated > currentBest.entry[1].updated)
+        ) {
+          tvBest.set(itemKey, { pos: epPos, entry: pair });
+        }
+        continue;
+      }
+    }
+    kept.push(pair);
+  }
+
+  return [...kept, ...Array.from(tvBest.values(), value => value.entry)]
     .sort(([, a], [, b]) => b.updated - a.updated);
 }
 
@@ -657,8 +751,8 @@ export function computeLibraryStats(
 export function titleCoverage(item: Title, library: Library) {
   if (library.watched[item.key] || library.saved[item.key]?.watchStatus === 'completed') return 100;
   const prefix = `${item.key}/`;
-  const completeEpisodes = Object.keys(library.watched).filter(key => key.startsWith(prefix) && !isSpecialEpisodeKey(key)).length;
-  const latest = Object.entries(library.progress).filter(([key]) => !library.watched[key] && !isSpecialEpisodeKey(key) && (key === item.key || key.startsWith(prefix)))
+  const completeEpisodes = countUniqueRegularWatchedEpisodes(item.key, library.watched);
+  const latest = Object.entries(library.progress).filter(([key]) => !isWatchedKey(library.watched, key) && !isSpecialEpisodeKey(key) && (key === item.key || key.startsWith(prefix)))
     .sort(([, a], [, b]) => b.updated - a.updated)[0]?.[1];
   const partial = latest ? progressPercent(latest) : 0;
   const total = item.totalEpisodes;
@@ -1845,20 +1939,51 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   }
 
   async function toggleWatched(item: Title, key = item.key, options?: { force?: boolean; skipConfirm?: boolean }) {
-    const currentlyWatched = Boolean(sessionRef.current.library.watched[key]);
+    const watchedMap = sessionRef.current.library.watched;
+    const altKey = alternateEpisodeKey(key);
+    const hasPrimary = Boolean(watchedMap[key]);
+    const hasAlt = Boolean(altKey && watchedMap[altKey]);
+    const isCanonicalEpisodeKey = key.includes('/cinesrc-');
+    const currentlyWatched = options?.force !== undefined
+      ? isWatchedKey(watchedMap, key)
+      : (hasPrimary || (isCanonicalEpisodeKey && hasAlt));
     const nextMarked = options?.force ?? !currentlyWatched;
     if (nextMarked === currentlyWatched) return;
     const needsConfirm = !nextMarked && !options?.skipConfirm && sessionRef.current.library.preferences.confirmRemoval !== false;
     if (needsConfirm && !(await confirmAction(unwatchConfirmPrompt(item, key)))) return;
     const label = watchedLabel(item, key, nextMarked);
-    const firstOk = await edit('watched', key, nextMarked ? { item, updated: Date.now() } : null, label);
+    if (nextMarked) {
+      const firstOk = await edit('watched', key, { item, updated: Date.now() }, label);
+      if (!firstOk) return;
+      if (item.type === 'movie' && key === item.key) {
+        await syncMovieSavedOnWatched(item, true, lastUndoableRef.current);
+      } else if (item.type === 'tv' && key !== item.key) {
+        await syncTvSavedOnEpisodeChange(item, {
+          addedKeys: [key],
+          firstUndo: lastUndoableRef.current,
+        });
+      }
+      return;
+    }
+
+    const removedKeys: string[] = [];
+    if (hasPrimary) removedKeys.push(key);
+    if (isCanonicalEpisodeKey && hasAlt && altKey) removedKeys.push(altKey);
+    const [primaryTarget, secondaryTarget] = removedKeys;
+    if (!primaryTarget) return;
+    const firstOk = await edit('watched', primaryTarget, null, label);
     if (!firstOk) return;
+    const primaryUndo = lastUndoableRef.current;
+    if (secondaryTarget) {
+      const secondOk = await edit('watched', secondaryTarget, null, label);
+      attachCompanionUndo(secondOk, primaryUndo);
+    }
     if (item.type === 'movie' && key === item.key) {
-      await syncMovieSavedOnWatched(item, nextMarked, lastUndoableRef.current);
+      await syncMovieSavedOnWatched(item, false, primaryUndo);
     } else if (item.type === 'tv' && key !== item.key) {
       await syncTvSavedOnEpisodeChange(item, {
-        ...(nextMarked ? { addedKeys: [key] } : { removedKeys: [key] }),
-        firstUndo: lastUndoableRef.current,
+        removedKeys,
+        firstUndo: primaryUndo,
       });
     }
   }
@@ -1916,7 +2041,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       const mediaKeys = await resolveSeriesMediaKeys(item, details, archiveEpisodeKeys);
       if (!mediaKeys.length) throw new Error('No aired episodes are available to mark watched.');
       const currentLibrary = sessionRef.current.library;
-      const isAlreadyWatched = (key: string) => Boolean(currentLibrary.watched[key] || currentLibrary.watched[key.replace('/cinesrc-', '/')]);
+      const isAlreadyWatched = (key: string) => isWatchedKey(currentLibrary.watched, key);
       const unwatchedKeys = mediaKeys.filter(key => !isAlreadyWatched(key));
       const positions = mediaKeys.filter(key => currentLibrary.progress[key]).length;
       if (unwatchedKeys.length > 0 || positions > 0) {
