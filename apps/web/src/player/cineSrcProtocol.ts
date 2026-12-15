@@ -107,6 +107,7 @@ interface CineMessageContext {
   providerControlsRef: RefObject<boolean>;
   onNavigateEpisodeRef: RefObject<(target: EpisodePosition & { key?: string }) => void>;
   backHrefRef: RefObject<string>;
+  lastPauseAtRef: { current: number };
   clearTimers: () => void;
   onSourceFailure: (reason?: string) => void;
   onSourceReady?: () => void;
@@ -165,6 +166,7 @@ function handleCinePlay(_data: Record<string, unknown>, ctx: CineMessageContext)
     ctx.historyRef.current = null;
   }
   ctx.pausedRef.current = false;
+  ctx.lastPauseAtRef.current = -Infinity;
   ctx.setPictureVisible(true);
   ctx.setHasPlayed(true);
   ctx.setPosition(prev => {
@@ -195,7 +197,10 @@ function handleCineTimeUpdate(data: Record<string, unknown>, ctx: CineMessageCon
   const isSeeked = data.type === 'cinesrc:seeked';
   if (!isSeeked && ctx.resumeTimeRef.current !== null) ctx.resumeAfterSourceChange(dur);
   const seeking = isSeeked || performance.now() - ctx.seekStartedRef.current < 1800;
-  if (!seeking && ctx.positionRef.current.duration > 0 && ct > ctx.positionRef.current.currentTime + 0.05) {
+  const prevTime = ctx.positionRef.current.currentTime;
+  const delta = ct - prevTime;
+  const recentlyPaused = performance.now() - ctx.lastPauseAtRef.current < 2000;
+  if (!seeking && !recentlyPaused && ctx.positionRef.current.duration > 0 && prevTime > 0 && delta > 0.05 && delta <= 10) {
     ctx.pausedRef.current = false;
     ctx.setHasPlayed(true);
     if (ctx.sourceIdRef.current) rememberCineServer(ctx.mediaItemKey, ctx.sourceIdRef.current);
@@ -210,6 +215,7 @@ function handleCineTimeUpdate(data: Record<string, unknown>, ctx: CineMessageCon
 
 function handleCinePause(_data: Record<string, unknown>, ctx: CineMessageContext) {
   ctx.pausedRef.current = true;
+  ctx.lastPauseAtRef.current = performance.now();
   if (ctx.positionRef.current.duration > 0) ctx.clearTimers();
   ctx.trackingRef.current.sample = null;
   ctx.setPosition(prev => {
@@ -319,6 +325,7 @@ const cineResponseHandlers: Record<string, (result: unknown, ctx: CineMessageCon
     if (typeof result !== 'boolean') return;
     if (result && !ctx.pausedRef.current && ctx.positionRef.current.duration > 0) ctx.clearTimers();
     ctx.pausedRef.current = result;
+    ctx.lastPauseAtRef.current = result ? performance.now() : -Infinity;
     ctx.setPosition(prev => {
       const next = { ...prev, paused: result };
       ctx.positionRef.current = next;
@@ -340,7 +347,10 @@ const cineResponseHandlers: Record<string, (result: unknown, ctx: CineMessageCon
       if (!seeking && !ctx.pausedRef.current && ctx.positionRef.current.duration > 0 && cur < ctx.positionRef.current.currentTime - 0.05) {
         return;
       }
-      if (!seeking && ctx.positionRef.current.duration > 0 && cur > ctx.positionRef.current.currentTime + 0.05) {
+      const prevTime = ctx.positionRef.current.currentTime;
+      const delta = cur - prevTime;
+      const recentlyPaused = performance.now() - ctx.lastPauseAtRef.current < 2000;
+      if (!seeking && !recentlyPaused && ctx.positionRef.current.duration > 0 && prevTime > 0 && delta >= 0.25 && delta <= 10) {
         ctx.pausedRef.current = false;
         ctx.setPictureVisible(true);
         ctx.setHasPlayed(true);
@@ -377,6 +387,7 @@ function handleCineError(_data: Record<string, unknown>, ctx: CineMessageContext
   if (ctx.positionRef.current.duration > 0) ctx.persistPlayback(ctx.positionRef.current, true);
   ctx.trackingRef.current.sample = null;
   ctx.pausedRef.current = true;
+  ctx.lastPauseAtRef.current = performance.now();
   ctx.setPosition(prev => ({ ...prev, paused: true }));
   ctx.onSourceFailure('CineSrc could not play this source.');
 }
@@ -515,6 +526,7 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     unidentifiedEpisodeRef.current = false;
     restoreVolumeRef.current = true;
     lastUpdateRef.current = 0;
+    const lastPauseAtRef = { current: -Infinity };
     cineDurationRef.current = null;
     relativeJumpRef.current = undefined;
     seekTargetRef.current = null;
@@ -674,6 +686,7 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       restoreVolumeRef,
       cineDurationRef,
       lastUpdateRef,
+      lastPauseAtRef,
       seekTargetRef,
       seekStartedRef,
       relativeJumpRef,

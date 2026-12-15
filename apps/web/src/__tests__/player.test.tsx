@@ -1957,4 +1957,61 @@ describe('PlayerPage regressions', () => {
     expect(nativeIntroSkip.hasAttribute('data-cinesrc-cover')).toBe(false);
     expect(nativeIntroSkip.closest('.af-player-lower')).not.toBeNull();
   });
+
+  it('does not unpause or trigger stall failover on paused resume jump or pause-time drift polls', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
+        return Response.json({
+          id: 1396, name: 'Breaking Bad', original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 7 }],
+        });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return Response.json({
+          episodes: [{ season_number: 1, episode_number: 7, name: 'Ep 7', air_date: '2008-03-09' }],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e7')!} controls={makeControls()} />);
+    const frame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+
+    vi.useFakeTimers();
+    try {
+      const sendMsg = (data: Record<string, unknown>) => act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'https://cinesrc.st',
+          source: frame.contentWindow,
+          data,
+        }));
+      });
+
+      // 1. Initial resume jump from 0 -> 1200 while paused must keep player paused and not trigger 20s stall failover
+      sendMsg({ type: 'cinesrc:loadedmetadata', duration: 2800 });
+      sendMsg({ type: 'cinesrc:response', command: 'getCurrentTime', result: 1200 });
+      act(() => vi.advanceTimersByTime(25_000));
+
+      const box = container.querySelector('.af-video-box')!;
+      expect(box.classList.contains('is-paused')).toBe(true);
+      expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
+
+      // 2. Playing then pausing with small drift on getCurrentTime poll must stay paused and not trigger 20s stall failover
+      sendMsg({ type: 'cinesrc:play' });
+      sendMsg({ type: 'cinesrc:timeupdate', currentTime: 1200, duration: 2800 });
+      sendMsg({ type: 'cinesrc:pause' });
+      sendMsg({ type: 'cinesrc:response', command: 'getCurrentTime', result: 1200.12 });
+      act(() => vi.advanceTimersByTime(25_000));
+
+      expect(box.classList.contains('is-paused')).toBe(true);
+      expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
