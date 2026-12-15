@@ -3,7 +3,7 @@ import {
   type PlaybackPosition, type SkipSegment, type ViewingSession,
 } from '@afterframe/shared/playback';
 import {
-  findSubtitles, isClosedCaptionSubtitle, isDubScriptSubtitle, isForcedSubtitle,
+  extractSubtitleReleaseGroup, findSubtitles, isClosedCaptionSubtitle, isDubScriptSubtitle, isForcedSubtitle,
   isHearingImpairedSubtitle, loadSubtitle, orderTracksForAudio, playbackLanguage, samePlaybackLanguage,
   type SubtitleCue, type SubtitleTrack,
 } from '@afterframe/shared/subtitles';
@@ -11,7 +11,10 @@ import type Hls from 'hls.js';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { request, type Title } from '../catalog';
 import type { LibraryControls } from '../library';
-import { readCaptionTiming, type CaptionStyle } from './SubtitleMenu';
+import {
+  prioritizeRememberedTracks, readSeriesReleaseGroup, readSubtitleChoice,
+  resolveSubtitleTiming, type CaptionStyle,
+} from './SubtitleMenu';
 import {
   readAnimeAudioPreference, writeAnimeAudioPreference,
   type ActiveMedia, type AnimeProvider, type EmnexAvailableTypes,
@@ -382,7 +385,11 @@ export function useEmnexController(opts: EmnexControllerOptions) {
         const cues = await loadSubtitle(match, subTimeout.signal);
         if (!subCtrl.signal.aborted && subDownloadRef.current === subCtrl) {
           setActiveCues({ url: match.url, cues });
-          const timing = readCaptionTiming(JSON.stringify([media.progressKey, 'emnex', source, match.url]));
+          const timing = resolveSubtitleTiming(
+            JSON.stringify([media.progressKey, 'emnex', source, match.url]),
+            controlsRef.current.library.subtitles?.[media.progressKey],
+            match,
+          );
           setCaptionStyle(prev => ({ ...prev, ...timing }));
           setSubStatus('');
         }
@@ -441,16 +448,60 @@ export function useEmnexController(opts: EmnexControllerOptions) {
       setSubLang(pickInitialSubLang(tracks, wantedLang));
       setSubStatus('');
 
+      const pickRememberedEmnexTrack = (pool: SubtitleTrack[], lang: string): SubtitleTrack | undefined => {
+        if (!lang || !pool.length) return undefined;
+        const localUrl = readSubtitleChoice(JSON.stringify([media.progressKey, 'emnex', data.provider]));
+        const syncedEpisode = controlsRef.current.library.subtitles?.[media.progressKey];
+        const normalizedLang = playbackLanguage(lang).toLowerCase();
+        const localGroup = media.item.type === 'tv'
+          ? readSeriesReleaseGroup(JSON.stringify([media.item.key, 'emnex', data.provider, normalizedLang]))
+          : null;
+        const syncedSeries = media.item.type === 'tv'
+          ? controlsRef.current.library.subtitles?.[media.item.key]
+          : undefined;
+        const prioritized = prioritizeRememberedTracks(pool, {
+          localUrl,
+          syncedEpisode,
+          localGroup,
+          syncedSeries,
+          provider: 'emnex',
+          lang,
+          extractGroup: extractSubtitleReleaseGroup,
+        });
+        const first = prioritized[0];
+        if (!first) return undefined;
+        const matchesUrl = first.url === localUrl || (syncedEpisode && (!syncedEpisode.provider || syncedEpisode.provider === 'emnex') && first.url === syncedEpisode.url);
+        const matchesRelease = Boolean(syncedEpisode && (!syncedEpisode.provider || syncedEpisode.provider === 'emnex') && syncedEpisode.release && first.release === syncedEpisode.release);
+        const group = first.releaseGroup || extractSubtitleReleaseGroup(first.release);
+        const matchesGroup = Boolean(group && (group === localGroup || (syncedSeries && (!syncedSeries.provider || syncedSeries.provider === 'emnex') && group === syncedSeries.releaseGroup)));
+        return (matchesUrl || matchesRelease || matchesGroup) ? first : undefined;
+      };
+
       if (!isDub) {
         if (wantedLang && tracks.length) {
           const langTracks = tracks.filter(t => samePlaybackLanguage(t.language, wantedLang));
-          const match = langTracks.find(t => !t.forced) ?? langTracks[0] ?? (defaultEntry?.url ? tracks.find(t => t.url === defaultEntry.url) : undefined);
+          const remembered = pickRememberedEmnexTrack(langTracks, wantedLang);
+          const match = remembered ?? langTracks.find(t => !t.forced) ?? langTracks[0] ?? (defaultEntry?.url ? tracks.find(t => t.url === defaultEntry.url) : undefined);
           if (match) void loadInitialEmnexSubtitle(match, data.provider);
         }
         return;
       }
 
-      const directDubTrack = wantedLang ? pickAutoDubSubtitleTrack(tracks, wantedLang) : undefined;
+      const rememberedBuiltin = wantedLang ? pickRememberedEmnexTrack(tracks.filter(t => samePlaybackLanguage(t.language, wantedLang)), wantedLang) : undefined;
+      if (rememberedBuiltin) {
+        void loadInitialEmnexSubtitle(rememberedBuiltin, data.provider);
+        return;
+      }
+
+      const syncedEpisode = controlsRef.current.library.subtitles?.[media.progressKey];
+      const localUrl = readSubtitleChoice(JSON.stringify([media.progressKey, 'emnex', data.provider]));
+      const needsExternalLookupForRemembered = Boolean(
+        wantedLang && (
+          localUrl
+          || (syncedEpisode && (!syncedEpisode.provider || syncedEpisode.provider === 'emnex') && (!syncedEpisode.language || samePlaybackLanguage(syncedEpisode.language, wantedLang)))
+        ),
+      );
+      const directDubTrack = !needsExternalLookupForRemembered && wantedLang ? pickAutoDubSubtitleTrack(tracks, wantedLang) : undefined;
       if (directDubTrack) {
         void loadInitialEmnexSubtitle(directDubTrack, data.provider);
         return;
@@ -470,7 +521,8 @@ export function useEmnexController(opts: EmnexControllerOptions) {
             setSubLang(pickInitialSubLang(merged, wantedLang || 'English'));
           }
           if (!wantedLang) return;
-          const match = pickAutoDubSubtitleTrack(merged, wantedLang);
+          const remembered = pickRememberedEmnexTrack(merged.filter(t => samePlaybackLanguage(t.language, wantedLang)), wantedLang);
+          const match = remembered ?? pickAutoDubSubtitleTrack(merged, wantedLang);
           if (match) {
             void loadInitialEmnexSubtitle(match, data.provider);
           } else if (merged.some(t => samePlaybackLanguage(t.language, wantedLang) && t.subScript)) {

@@ -206,6 +206,11 @@
   height: 100%;
   border: 0;
 }
+/* Keep CineSrc's viewport landscape (innerWidth > innerHeight) so its portrait "Rotate Your Phone" modal never opens. */
+.af-video-box iframe {
+  margin: auto;
+  height: min(100%, 98cqw);
+}
 .af-video-box video { object-fit: contain; }
 
 .af-video-picture {
@@ -1519,7 +1524,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   width: 100%;
   min-height: 240px;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(114px, 1fr) auto auto;
+  grid-template-rows: minmax(114px, 1fr) auto auto auto;
   --hud-left: max(10px, env(safe-area-inset-left));
   --hud-right: max(10px, env(safe-area-inset-right));
   --hud-top: 6px;
@@ -1559,7 +1564,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
 .af-video-box[data-mobile-controls] .af-player-controls {
   position: relative;
   z-index: 3;
-  grid-area: 3 / 1;
+  grid-area: 4 / 1;
   justify-self: stretch;
   margin: 0;
   padding: 0 var(--hud-right) var(--hud-bottom) var(--hud-left);
@@ -1593,20 +1598,41 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
 .af-video-box[data-mobile-controls]:is(.controls-active, .is-paused) .af-player-caption:not(.af-player-caption-top, .af-player-caption-positioned) {
   margin-bottom: -4px;
 }
-.af-video-box[data-mobile-controls] :is(.af-player-skip, .af-player-undo-skip) {
+.af-video-box[data-mobile-controls]:is(.controls-active, .is-paused):has(.af-player-skip:not([data-cinesrc-cover]), .af-player-undo-skip) .af-player-caption:not(.af-player-caption-top, .af-player-caption-positioned) {
+  margin-bottom: 4px;
+}
+.af-video-box[data-mobile-controls] :is(.af-player-skip:not([data-cinesrc-cover]), .af-player-undo-skip) {
+  position: relative;
+  z-index: 4;
+  grid-area: 3 / 1;
+  justify-self: end;
+  align-self: end;
+  margin: 4px var(--hud-right) 4px 0;
+  min-height: 44px;
+}
+.af-video-box[data-mobile-controls]:not(.controls-active, .is-paused) :is(.af-player-skip:not([data-cinesrc-cover]), .af-player-undo-skip) {
+  margin-bottom: max(10px, var(--hud-bottom));
+}
+/* Align Afterframe's Skip intro button directly over CineSrc's unhideable Skip Intro overlay. */
+.af-video-box .af-player-skip[data-cinesrc-cover] {
   position: absolute;
   z-index: 4;
-  top: var(--hud-top);
-  right: var(--hud-right);
+  right: 12px;
+  bottom: calc(max(0px, 50% - 49cqw) + 88px);
   margin: 0;
+  min-width: 148px;
   min-height: 44px;
+  justify-content: center;
+  backdrop-filter: none;
+  animation: none;
+}
+@container (min-width: 640px) {
+  .af-video-box .af-player-skip[data-cinesrc-cover] {
+    bottom: calc(max(0px, 50% - 49cqw) + 104px);
+  }
 }
 .af-video-box[data-mobile-controls] .af-player-undo-skip { padding: 0 0 0 12px; gap: 2px; }
 .af-video-box[data-mobile-controls] .af-player-undo-skip .af-text-link { min-height: 44px; padding-inline: 12px; }
-.af-video-box[data-mobile-controls]:has(.af-player-skip, .af-player-undo-skip) .af-mobile-transport {
-  margin-top: calc(var(--hud-top) + 52px);
-}
-.af-video-box[data-mobile-controls]:has(.af-player-skip, .af-player-undo-skip) .af-player-context { display: none; }
 .af-video-box[data-mobile-controls] .af-player-header {
   padding: var(--hud-top) var(--hud-right) 12px var(--hud-left);
 }
@@ -1653,11 +1679,6 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
 .af-player-sheet .af-subtitle-filter button,
 .af-player-sheet .af-subtitle-quick-sync-actions button,
 .af-player-sheet .af-subtitle-compare-btn { min-height: var(--af-touch-control); }
-@container (max-width: 480px) {
-  .af-player-lower { top: 0; align-content: end; }
-  .af-player-skip { position: absolute; top: 8px; right: 12px; margin: 0; }
-  .af-video-box:has(.af-player-skip) .af-player-context { display: none; }
-}
 @container (max-width: 340px) {
   .af-player-transport { grid-template-columns: minmax(0, 1fr) auto; gap: 2px; }
   .af-player-time { display: flex; gap: 3px; font-size: var(--af-type-caption); }

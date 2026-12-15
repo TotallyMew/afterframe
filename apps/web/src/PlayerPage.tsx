@@ -142,8 +142,9 @@ async function resolveEditionEntry(
   routeEditionKey: string,
   routeWatch: boolean,
   routeEditionEp: string | undefined,
-  lib: LibraryControls['library'],
+  getLibrary: () => LibraryControls['library'],
   signal: AbortSignal,
+  beforeResume?: Promise<void>,
 ): Promise<{ loaded: ActiveMedia | null; editionDetails: ArchiveTitle | null; title: string } | null> {
   let entry = archiveMap.get(routeEditionKey);
   if (!entry && routeEditionKey.startsWith('archive-')) {
@@ -155,6 +156,9 @@ async function resolveEditionEntry(
   if (!routeWatch) {
     return { loaded: null, editionDetails: entry, title: `${entry.title} · Afterframe` };
   }
+  if (beforeResume) await beforeResume;
+  if (signal.aborted) return null;
+  const lib = getLibrary();
   const resumed = lib.preferences.resume !== false ? resumeFor(lib, item) : undefined;
   const resumedKey = resumed ? Object.keys(lib.progress).find(k => lib.progress[k] === resumed)?.split('/')[1] : undefined;
   const archiveEp: ArchiveEpisode | undefined = entry.episodes
@@ -963,6 +967,10 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
   const seasonCacheRef = useRef(new Map<number, Promise<Episode[]>>());
   const libraryRef = useRef(controls.library);
   libraryRef.current = controls.library;
+  const controlsAccountRef = useRef(controls.account);
+  controlsAccountRef.current = controls.account;
+  const controlsRefreshRef = useRef(controls.refresh);
+  controlsRefreshRef.current = controls.refresh;
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
 
@@ -1006,6 +1014,25 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
     setNextEpisodeStill(null);
     setSynopsisExpanded(false);
 
+    async function refreshBeforeMount() {
+      if (!controlsAccountRef.current) return;
+      let timer: number | undefined;
+      let onAbort: (() => void) | undefined;
+      try {
+        await Promise.race([
+          controlsRefreshRef.current().catch(() => {}),
+          new Promise<void>(resolve => {
+            timer = window.setTimeout(resolve, 2000);
+            onAbort = () => resolve();
+            signal.addEventListener('abort', onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      }
+    }
+
     async function resolveCatalog(type: 'movie' | 'tv', id: number) {
       const episode = type === 'tv' && routeSeason !== undefined && routeEpisode !== undefined
         ? { season: routeSeason, number: routeEpisode, title: `Episode ${routeEpisode}` }
@@ -1015,6 +1042,7 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
       const existing = loadedRef.current;
 
       if (existing?.embed && existing.item.key === itemKey) {
+        if (controlsAccountRef.current) void controlsRefreshRef.current();
         document.title = formatWatchDocTitle(existing.item.title, episode);
         setLoaded({ ...existing, episode, progressKey });
         if (episode) setSeasonNumber(episode.season);
@@ -1023,7 +1051,10 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
 
       setLoaded(null);
       setEditionDetails(null);
-      const raw = await request<Details>(`/api/${type}/${id}/playback`, { signal });
+      const [raw] = await Promise.all([
+        request<Details>(`/api/${type}/${id}/playback`, { signal }),
+        refreshBeforeMount(),
+      ]);
       if (signal.aborted) return;
       const item = normalizeTitle(raw, type);
       document.title = formatWatchDocTitle(item.title, episode);
@@ -1041,7 +1072,14 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
         return;
       }
       if (routeKind === 'edition' && routeEditionKey) {
-        const resolved = await resolveEditionEntry(routeEditionKey, routeWatch, routeEditionEp, libraryRef.current, signal);
+        const resolved = await resolveEditionEntry(
+          routeEditionKey,
+          routeWatch,
+          routeEditionEp,
+          () => libraryRef.current,
+          signal,
+          routeWatch ? refreshBeforeMount() : undefined,
+        );
         if (!resolved) return;
         document.title = resolved.title;
         setEditionDetails(resolved.editionDetails);

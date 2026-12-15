@@ -400,3 +400,57 @@ test('conflicting TV cuts demote autoSkip to manual while keeping unconflicted c
   assert.equal(agreed.length, 1);
   assert.equal(agreed[0].autoSkip, true);
 });
+
+test('a new signed-in session receives synced subtitle track, series release group, and timing', async () => {
+  const oldDatabase = process.env.AFTERFRAME_DB;
+  const oldPostgres = process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
+  process.env.AFTERFRAME_DB = ':memory:';
+  delete process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
+  let accountApi;
+  try {
+    ({ accountApi } = await import('../accounts/accounts.mjs'));
+  } finally {
+    if (oldDatabase === undefined) delete process.env.AFTERFRAME_DB;
+    else process.env.AFTERFRAME_DB = oldDatabase;
+    if (oldPostgres === undefined) delete process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
+    else process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL = oldPostgres;
+  }
+  let session;
+  const response = { setHeader: (_, value) => { session = value.split(';')[0]; } };
+  const post = (action, body, cookie) => accountApi({ method: 'POST', headers: { cookie } }, response, `/api/account/${action}`, body);
+  const credentials = { username: 'subtitle-sync-test', password: 'fixture-only-password' };
+  const registration = await post('create', credentials);
+  assert.equal(registration.code, 201);
+  const accountId = registration.body.account.id;
+  const now = Date.now();
+
+  const epChoice = {
+    url: 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1001',
+    language: 'English',
+    release: 'From.S01E07.1080p.WEB-DL-ION10',
+    releaseGroup: 'ion10',
+    provider: 'cinesrc',
+    source: 'server-a',
+    offset: -1.5,
+    timingRate: 1.002,
+    updated: now,
+  };
+  const seriesChoice = {
+    language: 'English',
+    releaseGroup: 'ion10',
+    provider: 'cinesrc',
+    source: 'server-a',
+    updated: now,
+  };
+  assert.equal((await post('library', { accountId, kind: 'subtitles', key: 'tv-124364/cinesrc-s1e7', value: epChoice, at: now }, session)).code, 200);
+  assert.equal((await post('library', { accountId, kind: 'subtitles', key: 'tv-124364', value: seriesChoice, at: now }, session)).code, 200);
+
+  // Rejects invalid URLs and out-of-range timing offsets
+  assert.equal((await post('library', { accountId, kind: 'subtitles', key: 'tv-124364/cinesrc-s1e7', value: { ...epChoice, url: 'javascript:alert(1)' }, at: now + 1 }, session)).code, 400);
+  assert.equal((await post('library', { accountId, kind: 'subtitles', key: 'tv-124364/cinesrc-s1e7', value: { ...epChoice, offset: 45 }, at: now + 1 }, session)).code, 400);
+
+  const otherDevice = await post('signin', credentials);
+  assert.equal(otherDevice.code, 200);
+  assert.deepEqual({ ...otherDevice.body.library.subtitles['tv-124364/cinesrc-s1e7'] }, epChoice);
+  assert.deepEqual({ ...otherDevice.body.library.subtitles['tv-124364'] }, seriesChoice);
+});

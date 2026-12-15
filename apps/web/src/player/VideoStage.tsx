@@ -29,8 +29,9 @@ import {
   type KeyboardShortcutContext,
 } from './stageShortcuts';
 import {
-  readCaptionStyle, readCaptionTiming, readSeriesReleaseGroup, readSubtitleChoice,
-  SUBTITLE_OFFSET_LIMIT, writeCaptionStyle, writeCaptionTiming, writeSeriesReleaseGroup, writeSubtitleChoice,
+  prioritizeRememberedTracks, readCaptionStyle, readSeriesReleaseGroup, readSubtitleChoice,
+  resolveSubtitleTiming, SUBTITLE_OFFSET_LIMIT, writeCaptionStyle, writeCaptionTiming,
+  writeSeriesReleaseGroup, writeSubtitleChoice,
   type CaptionStyle, type TrackTimingComparison,
 } from './SubtitleMenu';
 import { MobileTrackCaptions, SubtitleOverlay } from './SubtitleOverlay';
@@ -717,7 +718,31 @@ export function VideoStage({
     }
     const track = activeCues?.url;
     const source = provider === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
-    if (track) writeCaptionTiming(JSON.stringify([media.progressKey, provider, source, track]), next);
+    if (track) {
+      writeCaptionTiming(JSON.stringify([media.progressKey, provider, source, track]), next);
+      const timingChanged = next.offset !== captionStyleRef.current.offset
+        || (next.timingRate ?? 1) !== (captionStyleRef.current.timingRate ?? 1);
+      if (timingChanged) {
+        const activeTrack = subTracksRef.current?.find(entry => entry.url === track);
+        const existingSynced = controlsRef.current.library.subtitles?.[media.progressKey];
+        const group = activeTrack?.releaseGroup
+          || (activeTrack?.release ? extractSubtitleReleaseGroup(activeTrack.release) : '')
+          || existingSynced?.releaseGroup;
+        const language = activeTrack?.language || existingSynced?.language;
+        const release = activeTrack?.release || existingSynced?.release;
+        controlsRef.current.recordSubtitle?.(media.progressKey, {
+          url: track,
+          ...(language ? { language } : {}),
+          ...(release ? { release } : {}),
+          ...(group ? { releaseGroup: group } : {}),
+          provider,
+          ...(source ? { source } : {}),
+          offset: next.offset,
+          timingRate: next.timingRate ?? 1,
+          updated: Date.now(),
+        });
+      }
+    }
   }, [activeCues?.url, media.progressKey, provider, emnexStream?.provider, controls]);
 
   const nudgeSubtitleOffset = useCallback((delta: number) => {
@@ -993,18 +1018,40 @@ export function VideoStage({
       if (subDownloadRef.current !== controller || controller.signal.aborted) return false;
       setActiveCues({ url: track.url, cues });
       const source = providerRef.current === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
-      const timing = readCaptionTiming(JSON.stringify([media.progressKey, providerRef.current, source, track.url]));
+      const timing = resolveSubtitleTiming(
+        JSON.stringify([media.progressKey, providerRef.current, source, track.url]),
+        controlsRef.current.library.subtitles?.[media.progressKey],
+        track,
+      );
       setCaptionStyle(prev => ({ ...prev, ...timing }));
       if (remember) {
         writeSubtitleChoice(JSON.stringify([media.progressKey, providerRef.current, source]), track.url);
-        if (media.item.type === 'tv') {
-          const group = track.releaseGroup || extractSubtitleReleaseGroup(track.release);
-          if (group) {
-            writeSeriesReleaseGroup(
-              JSON.stringify([media.item.key, providerRef.current, source, track.language.toLowerCase()]),
-              group,
-            );
-          }
+        const group = track.releaseGroup || extractSubtitleReleaseGroup(track.release);
+        if (media.item.type === 'tv' && group) {
+          writeSeriesReleaseGroup(
+            JSON.stringify([media.item.key, providerRef.current, source, track.language.toLowerCase()]),
+            group,
+          );
+        }
+        controlsRef.current.recordSubtitle?.(media.progressKey, {
+          url: track.url,
+          language: track.language,
+          ...(track.release ? { release: track.release } : {}),
+          ...(group ? { releaseGroup: group } : {}),
+          provider: providerRef.current,
+          ...(source ? { source } : {}),
+          ...(timing.offset ? { offset: timing.offset } : {}),
+          ...(timing.timingRate && timing.timingRate !== 1 ? { timingRate: timing.timingRate } : {}),
+          updated: Date.now(),
+        });
+        if (media.item.type === 'tv' && group) {
+          controlsRef.current.recordSubtitle?.(media.item.key, {
+            language: track.language,
+            releaseGroup: group,
+            provider: providerRef.current,
+            ...(source ? { source } : {}),
+            updated: Date.now(),
+          });
         }
       }
       if (remember && (controlsRef.current.library.preferences.subtitles ?? preferenceDefaults.subtitles)) {
@@ -1063,18 +1110,20 @@ export function VideoStage({
   const autoSelectSubtitlesFromTracks = useCallback(async (tracks: SubtitleTrack[], lang: string) => {
     const candidates = orderAutoSubtitleCandidates(tracks, lang, preferDubCaptions);
     const source = providerRef.current === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
-    const remembered = readSubtitleChoice(JSON.stringify([media.progressKey, providerRef.current, source]));
+    const localUrl = readSubtitleChoice(JSON.stringify([media.progressKey, providerRef.current, source]));
     const normalizedLang = playbackLanguage(lang).toLowerCase();
-    const rememberedGroup = media.item.type === 'tv'
+    const localGroup = media.item.type === 'tv'
       ? readSeriesReleaseGroup(JSON.stringify([media.item.key, providerRef.current, source, normalizedLang]))
       : null;
-    const trackGroup = (track: SubtitleTrack) => track.releaseGroup || extractSubtitleReleaseGroup(track.release);
-    const exact = candidates.filter(track => track.url === remembered);
-    const byGroup = rememberedGroup
-      ? candidates.filter(track => track.url !== remembered && trackGroup(track) === rememberedGroup)
-      : [];
-    const rest = candidates.filter(track => track.url !== remembered && (!rememberedGroup || trackGroup(track) !== rememberedGroup));
-    const ordered = [...exact, ...byGroup, ...rest];
+    const ordered = prioritizeRememberedTracks(candidates, {
+      localUrl,
+      syncedEpisode: controlsRef.current.library.subtitles?.[media.progressKey],
+      localGroup,
+      syncedSeries: media.item.type === 'tv' ? controlsRef.current.library.subtitles?.[media.item.key] : undefined,
+      provider: providerRef.current,
+      lang,
+      extractGroup: extractSubtitleReleaseGroup,
+    });
     const loaded = await trySubtitleCandidates(ordered, 0, (track) => chooseSubtitleTrack(track, false));
     if (!loaded && tracks.length && !candidates.length) {
       setSubStatus(`${lang} subtitles are unavailable for this video.`);
@@ -2059,6 +2108,7 @@ export function VideoStage({
         blurNextStill={blurNextStill}
         activeSegment={activeSegment}
         undoSkip={undoSkip}
+        coverCineSrcIntro={isCineSrc && !providerControls}
         onPlay={handleOverlayPlay}
         onTogglePlay={() => sendCommand(ended || position.paused ? 'play' : 'pause')}
         onJumpPlayback={jumpPlayback}

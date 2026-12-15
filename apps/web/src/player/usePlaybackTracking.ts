@@ -80,11 +80,13 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   const [countdownCancelled, setCountdownCancelled] = useState(false);
   const [endingZoneStart, setEndingZoneStart] = useState<number | null>(null);
   const endingSeekPendingRef = useRef<number | null>(null);
+  const hasObservedPlaybackRef = useRef(false);
 
   useEffect(() => () => clearTimeout(undoSkipTimerRef.current), []);
 
   useEffect(() => {
     endingSeekPendingRef.current = null;
+    hasObservedPlaybackRef.current = false;
     setEndingZoneStart(null);
     setCountdownCancelled(false);
   }, [media.progressKey, provider]);
@@ -96,13 +98,37 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     const item = displayItemRef.current;
     const episode = displayEpisodeRef.current;
 
+    const hasCoveredRange = trackingRef.current.ranges.some(([start, end]) => pos.currentTime >= start && pos.currentTime <= end + 2);
+    if (!completedRef.current && !endedRef.current && pos.currentTime >= 5 && pos.currentTime < pos.duration
+      && (hasCoveredRange || hasObservedPlaybackRef.current)) {
+      const shouldSaveProgress = force
+        ? Math.abs(lastProgressTimeRef.current - pos.currentTime) >= 0.5
+        : now - lastProgressSavedRef.current >= 8000;
+      if (shouldSaveProgress) {
+        lastProgressSavedRef.current = now;
+        lastProgressTimeRef.current = pos.currentTime;
+        const payload = {
+          item,
+          episode,
+          time: pos.currentTime,
+          duration: pos.duration,
+          updated: now,
+          ranges: trackingRef.current.ranges.slice(-40),
+          skipped: trackingRef.current.skipped.slice(-20),
+          ...(media.embed && providerRef.current !== 'cinesrc' ? { provider: providerRef.current } : {}),
+        };
+        if (force) lib.recordProgress(media.progressKey, payload, { immediate: true });
+        else lib.recordProgress(media.progressKey, payload);
+      }
+    }
+
     if (historyRef.current) {
       const cov = Math.min(pos.duration, watchedSeconds(historyRef.current.tracking.ranges, pos.duration));
       const historyChanged = markCompleted || (force ? cov > historyRef.current.lastCoverage : now - historyRef.current.lastSaved >= 8000);
       if (cov >= Math.min(5, pos.duration / 2) && historyChanged) {
         historyRef.current.lastSaved = now;
         historyRef.current.lastCoverage = cov;
-        lib.recordHistory(historyRef.current.id, {
+        const historyPayload = {
           item,
           mediaKey: media.progressKey,
           episode,
@@ -112,26 +138,11 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
           time: Math.max(0, Math.min(pos.duration, pos.currentTime)),
           coverage: cov,
           completed: markCompleted || completedRef.current,
-        });
+        };
+        if (force) lib.recordHistory(historyRef.current.id, historyPayload, now, { immediate: true });
+        else lib.recordHistory(historyRef.current.id, historyPayload, now);
       }
     }
-
-    if (completedRef.current || endedRef.current || pos.currentTime < 5 || pos.currentTime >= pos.duration) return;
-    if (!trackingRef.current.ranges.some(([start, end]) => pos.currentTime >= start && pos.currentTime <= end + 0.5)) return;
-    if (!force && now - lastProgressSavedRef.current < 8000) return;
-    if (force && Math.abs(lastProgressTimeRef.current - pos.currentTime) < 0.5) return;
-    lastProgressSavedRef.current = now;
-    lastProgressTimeRef.current = pos.currentTime;
-    lib.recordProgress(media.progressKey, {
-      item,
-      episode,
-      time: pos.currentTime,
-      duration: pos.duration,
-      updated: now,
-      ranges: trackingRef.current.ranges.slice(-40),
-      skipped: trackingRef.current.skipped.slice(-20),
-      ...(media.embed && providerRef.current !== 'cinesrc' ? { provider: providerRef.current } : {}),
-    });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [media.progressKey, media.embed]);
 
@@ -208,6 +219,7 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     if (seeking) trackingRef.current.sample = null;
     const now = performance.now();
     const advanced = samplePlayback(trackingRef.current, pos, now);
+    if (advanced) hasObservedPlaybackRef.current = true;
     if (!advanced && !seeking && externalControls && prevSampleTime !== undefined && pos.currentTime > prevSampleTime + 15) {
       const skippedSeg = segmentsRef.current.find(seg =>
         ['intro', 'recap', 'credits'].includes(seg.kind)
@@ -229,12 +241,17 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalControls, loadSegmentsForDuration, checkForCompletion, persistPlayback]);
 
-  // Save on unmount / pagehide
+  // Save on unmount / pagehide / visibilitychange
   useEffect(() => {
     const saveNow = () => persistPlayback(positionRef.current, true);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') saveNow();
+    };
     window.addEventListener('pagehide', saveNow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('pagehide', saveNow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       saveNow();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps

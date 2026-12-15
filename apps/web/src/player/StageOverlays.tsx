@@ -404,6 +404,7 @@ export function StagePlayerOverlay({
   blurNextStill,
   activeSegment,
   undoSkip,
+  coverCineSrcIntro,
   onPlay,
   onTogglePlay,
   onJumpPlayback,
@@ -433,6 +434,7 @@ export function StagePlayerOverlay({
   blurNextStill: boolean;
   activeSegment: SkipSegment | undefined;
   undoSkip: { from: number; kind: SkipSegment['kind'] } | null;
+  coverCineSrcIntro?: boolean;
   onPlay: () => void;
   onTogglePlay: () => void;
   onJumpPlayback: (delta: number) => void;
@@ -456,6 +458,21 @@ export function StagePlayerOverlay({
       />
     </div>;
   }
+
+  const coverCineSrcSkip = Boolean(coverCineSrcIntro && !partyLocked && activeSegment?.kind === 'intro');
+  const skipButton = !partyLocked && activeSegment ? (
+    <button
+      type="button"
+      className="af-player-skip"
+      data-kind={activeSegment.kind}
+      data-cinesrc-cover={coverCineSrcSkip ? '' : undefined}
+      onClick={() => onSkipSegment(activeSegment)}
+    >
+      <PlayerGlyph name="next" />
+      <span>Skip {segmentNames[activeSegment.kind].toLowerCase()}</span>
+      <kbd className="af-kbd af-skip-kbd">S</kbd>
+    </button>
+  ) : null;
 
   return <>
     <PlayerPauseOverlay
@@ -493,6 +510,8 @@ export function StagePlayerOverlay({
 
     {captions}
 
+    {coverCineSrcSkip && skipButton}
+
     <div className="af-player-lower">
       {!partyLocked && countdown !== null && adjacent.next && <NextEpisodeCountdownCard
         nextEpisode={adjacent.next}
@@ -503,11 +522,7 @@ export function StagePlayerOverlay({
         onCancel={onCancelCountdown}
       />}
 
-      {!partyLocked && activeSegment && <button type="button" className="af-player-skip" data-kind={activeSegment.kind} onClick={() => onSkipSegment(activeSegment)}>
-        <PlayerGlyph name="next" />
-        <span>Skip {segmentNames[activeSegment.kind].toLowerCase()}</span>
-        <kbd className="af-kbd af-skip-kbd">S</kbd>
-      </button>}
+      {!coverCineSrcSkip && skipButton}
 
       {!partyLocked && !activeSegment && undoSkip && <output className="af-player-undo-skip">
         <span>Skipped {segmentNames[undoSkip.kind].toLowerCase()}</span>

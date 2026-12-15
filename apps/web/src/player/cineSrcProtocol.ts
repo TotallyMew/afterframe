@@ -335,8 +335,19 @@ const cineResponseHandlers: Record<string, (result: unknown, ctx: CineMessageCon
     if (jump !== undefined && Number.isFinite(cur) && ctx.positionRef.current.duration > 0) {
       ctx.relativeJumpRef.current = undefined;
       if (jump) ctx.sendCommand('seek', Math.max(0, Math.min(ctx.positionRef.current.duration, cur + jump)));
-    } else if ((ctx.pausedRef.current || performance.now() - ctx.lastUpdateRef.current >= 200) && ctx.cineDurationRef.current) {
-      ctx.readCinePosition(cur, ctx.cineDurationRef.current, performance.now() - ctx.seekStartedRef.current < 1800);
+    } else if ((ctx.pausedRef.current || performance.now() - ctx.lastUpdateRef.current >= 200) && ctx.cineDurationRef.current && Number.isFinite(cur) && cur >= 0) {
+      const seeking = performance.now() - ctx.seekStartedRef.current < 1800;
+      if (!seeking && !ctx.pausedRef.current && ctx.positionRef.current.duration > 0 && cur < ctx.positionRef.current.currentTime - 0.05) {
+        return;
+      }
+      if (!seeking && ctx.positionRef.current.duration > 0 && cur > ctx.positionRef.current.currentTime + 0.05) {
+        ctx.pausedRef.current = false;
+        ctx.setPictureVisible(true);
+        ctx.setHasPlayed(true);
+        ctx.lastUpdateRef.current = performance.now();
+        if (ctx.sourceIdRef.current) rememberCineServer(ctx.mediaItemKey, ctx.sourceIdRef.current);
+      }
+      ctx.readCinePosition(cur, ctx.cineDurationRef.current, seeking);
     }
   },
   getVolume(result, ctx) {
@@ -626,7 +637,17 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     const cineCtx: CineMessageContext = {
       restoreSubtitleTiming: () => {
         const url = activeCuesRef.current?.url;
-        const timing = url ? readCaptionTiming(JSON.stringify([media.progressKey, 'cinesrc', sourceIdRef.current, url])) : { offset: 0, timingRate: 1 };
+        const localTiming = url ? readCaptionTiming(JSON.stringify([media.progressKey, 'cinesrc', sourceIdRef.current, url])) : { offset: 0, timingRate: 1 };
+        let timing = localTiming;
+        if (url && localTiming.offset === 0 && (localTiming.timingRate ?? 1) === 1) {
+          const synced = controlsRef.current.library.subtitles?.[media.progressKey];
+          if (synced && synced.url === url) {
+            timing = {
+              offset: typeof synced.offset === 'number' ? synced.offset : 0,
+              timingRate: typeof synced.timingRate === 'number' ? synced.timingRate : 1,
+            };
+          }
+        }
         setCaptionStyle(prev => ({ ...prev, ...timing }));
       },
       onSourceFailure: reason => onProviderFail('cinesrc', reason),

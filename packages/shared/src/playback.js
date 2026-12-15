@@ -32,7 +32,7 @@ export function samplePlayback(tracking, position, now) {
   if (!previous || position.paused || position.seeking) return false;
   const elapsed = (now - previous.now) / 1000;
   const advanced = position.currentTime - previous.time;
-  if (elapsed <= 0 || advanced <= 0 || advanced > elapsed * 3 + .45) return false;
+  if (elapsed <= 0 || advanced <= 0 || advanced > elapsed * 3 + 1.0) return false;
   tracking.ranges = mergeRanges(tracking.ranges, previous.time, position.currentTime);
   return true;
 }

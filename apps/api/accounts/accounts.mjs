@@ -318,7 +318,7 @@ async function buildAccountPayload(accountRow) {
 }
 
 export async function readLibrary(id) {
-  const result = Object.fromEntries(['saved', 'progress', 'reading', 'ratings', 'skips', 'watched', 'preferences', 'history', 'notifications', 'folders', 'notes', 'rewatches', 'smartFolders'].map(kind => [kind, Object.create(null)]));
+  const result = Object.fromEntries(['saved', 'progress', 'reading', 'ratings', 'skips', 'subtitles', 'watched', 'preferences', 'history', 'notifications', 'folders', 'notes', 'rewatches', 'smartFolders'].map(kind => [kind, Object.create(null)]));
   for (const row of await listLibrary.all(id)) {
     if (Object.hasOwn(result, row.kind)) result[row.kind][row.key] = JSON.parse(row.value);
   }
@@ -918,6 +918,39 @@ function sanitizeSkipValue(value) {
   return clean;
 }
 
+function isSafeSubtitleString(value, maxLen) {
+  return typeof value === 'string' && value.length <= maxLen && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+function sanitizeSubtitleValue(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isFinite(value.updated)) return undefined;
+  let url;
+  if (value.url !== undefined) {
+    if (!isSafeSubtitleString(value.url, 1024) || !/^https?:\/\//i.test(value.url)) return undefined;
+    url = value.url;
+  }
+  const strFields = [['language', 60], ['release', 240], ['releaseGroup', 60], ['provider', 32], ['source', 100]];
+  /** @type {Record<string, string | number>} */
+  const out = { updated: value.updated };
+  if (url) out.url = url;
+  for (const [field, maxLen] of strFields) {
+    if (value[field] !== undefined) {
+      if (!isSafeSubtitleString(value[field], maxLen)) return undefined;
+      if (value[field]) out[field] = value[field];
+    }
+  }
+  if (value.offset !== undefined) {
+    if (typeof value.offset !== 'number' || !Number.isFinite(value.offset) || value.offset < -30 || value.offset > 30) return undefined;
+    out.offset = value.offset;
+  }
+  if (value.timingRate !== undefined) {
+    if (typeof value.timingRate !== 'number' || !Number.isFinite(value.timingRate) || value.timingRate < 0.9 || value.timingRate > 1.1) return undefined;
+    out.timingRate = value.timingRate;
+  }
+  const hasMeaningfulField = Boolean(out.url || out.release || out.releaseGroup || out.language || out.offset !== undefined || out.timingRate !== undefined);
+  return hasMeaningfulField ? out : undefined;
+}
+
 const LIBRARY_VALUE_SANITIZERS = {
   preferences: sanitizePreferenceValue,
   saved: sanitizeSavedValue,
@@ -931,6 +964,7 @@ const LIBRARY_VALUE_SANITIZERS = {
   rewatches: sanitizeRewatchValue,
   smartFolders: sanitizeSmartFolderValue,
   skips: sanitizeSkipValue,
+  subtitles: sanitizeSubtitleValue,
 };
 
 function libraryValue(kind, value, key) {
@@ -1384,7 +1418,7 @@ function applyLibraryEntryChange({ accountId, kind, key, entry, timestamp, expec
   });
 }
 
-const VALID_LIBRARY_KINDS = new Set(['saved', 'ratings', 'progress', 'reading', 'skips', 'watched', 'preferences', 'history', 'folders', 'notes', 'rewatches', 'smartFolders']);
+const VALID_LIBRARY_KINDS = new Set(['saved', 'ratings', 'progress', 'reading', 'skips', 'subtitles', 'watched', 'preferences', 'history', 'folders', 'notes', 'rewatches', 'smartFolders']);
 
 async function handleLibraryUpdate(account, body) {
   if (!account) return status(401, 'Sign in to update this library.');
@@ -1401,7 +1435,7 @@ async function handleLibraryUpdate(account, body) {
   return applyLibraryEntryChange({ accountId: account.id, kind, key, entry, timestamp, expectedAt });
 }
 
-const IMPORT_ALLOWED_KINDS = ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'preferences', 'folders', 'notes', 'rewatches', 'smartFolders'];
+const IMPORT_ALLOWED_KINDS = ['saved', 'watched', 'ratings', 'progress', 'reading', 'subtitles', 'history', 'preferences', 'folders', 'notes', 'rewatches', 'smartFolders'];
 const LIBRARY_KEY_PATTERN = /^[a-z0-9][\w.-]*(?:\/[\w-]+)?$/i;
 
 function collectImportBucketOps(kind, bucket, validOps, state) {

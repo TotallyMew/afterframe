@@ -246,7 +246,26 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
   return result as T;
 }
 
-export function post<T>(path: string, data: unknown) {
+export async function post<T>(path: string, data: unknown, options?: { keepaliveImmediate?: boolean }): Promise<T> {
+  if (options?.keepaliveImmediate) {
+    const safePath = sanitizeApiPath(path);
+    let response: Response;
+    try {
+      response = await fetch(safePath, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+        keepalive: true,
+      });
+    } catch {
+      throw new Error('Could not connect to Afterframe. Try again.');
+    }
+    const result = await response.json().catch(() => null);
+    if (!response.ok || result === null) {
+      throw new RequestError(result?.error || `Afterframe returned an unexpected response (${response.status}).`, response.status);
+    }
+    return result as T;
+  }
   return request<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

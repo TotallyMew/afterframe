@@ -92,9 +92,10 @@ test('phone player keeps navigation, undo, subtitles and seek targets separate',
     const seek = await box(page.getByRole('slider', { name: 'Seek' }));
     expect(Math.abs(play.x + play.width / 2 - video.x - video.width / 2)).toBeLessThan(1);
     expect(undo.height).toBeGreaterThanOrEqual(44);
-    expect(undo.y + undo.height).toBeLessThanOrEqual(play.y);
+    expect(undo.x + undo.width / 2).toBeGreaterThan(video.x + video.width / 2);
     expect(play.y + play.height).toBeLessThanOrEqual(cue.y);
-    expect(cue.y + cue.height).toBeLessThan(seek.y + seek.height / 2);
+    expect(cue.y + cue.height).toBeLessThanOrEqual(undo.y);
+    expect(undo.y + undo.height).toBeLessThanOrEqual(seek.y + seek.height / 2);
     expect(seek.height).toBeGreaterThanOrEqual(44);
     expect(seek.y + seek.height + 44).toBeLessThanOrEqual(video.y + video.height);
   }

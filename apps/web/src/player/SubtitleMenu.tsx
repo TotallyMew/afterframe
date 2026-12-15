@@ -3,7 +3,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { playbackLanguage, samePlaybackLanguage, type SubtitleCue, type SubtitleTrack } from '@afterframe/shared/subtitles';
 import { useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { Icon } from '../components';
-import type { LibraryControls } from '../library';
+import type { LibraryControls, SubtitleChoice } from '../library';
 import { PlayerGlyph } from './PlayerGlyph';
 import { PlayerPortal, PlayerScrollArea } from './PlayerViewport';
 import type { VideoWithAudioTracks } from './types';
@@ -100,6 +100,66 @@ export function writeCaptionTiming(key: string, style: CaptionStyle) {
     entries.push([key, { offset: style.offset, timingRate: style.timingRate ?? 1 }]);
     localStorage.setItem(captionTimingKey, JSON.stringify(Object.fromEntries(entries.slice(-100))));
   } catch { /* Storage unavailable */ }
+}
+
+export function resolveSubtitleTiming(
+  localKey: string,
+  synced: SubtitleChoice | undefined,
+  track: { url: string; release?: string },
+): Pick<CaptionStyle, 'offset' | 'timingRate'> {
+  const local = readCaptionTiming(localKey);
+  if (local.offset !== 0 || (local.timingRate ?? 1) !== 1) return local;
+  if (!synced) return local;
+  const matchesTrack = synced.url === track.url || Boolean(synced.release && track.release && synced.release === track.release);
+  if (!matchesTrack) return local;
+  return {
+    offset: typeof synced.offset === 'number' && Number.isFinite(synced.offset)
+      ? Math.max(-SUBTITLE_OFFSET_LIMIT, Math.min(SUBTITLE_OFFSET_LIMIT, synced.offset))
+      : 0,
+    timingRate: typeof synced.timingRate === 'number' && Number.isFinite(synced.timingRate)
+      ? Math.max(0.9, Math.min(1.1, synced.timingRate))
+      : 1,
+  };
+}
+
+export function prioritizeRememberedTracks(
+  candidates: SubtitleTrack[],
+  opts: {
+    localUrl: string | null;
+    syncedEpisode?: SubtitleChoice;
+    localGroup: string | null;
+    syncedSeries?: SubtitleChoice;
+    provider: string;
+    lang: string;
+    extractGroup: (release?: string) => string;
+  },
+): SubtitleTrack[] {
+  const syncedEpMatches = opts.syncedEpisode && (!opts.syncedEpisode.provider || opts.syncedEpisode.provider === opts.provider)
+    ? opts.syncedEpisode
+    : undefined;
+  const syncedEpLangMatches = Boolean(syncedEpMatches && (!syncedEpMatches.language || samePlaybackLanguage(syncedEpMatches.language, opts.lang)));
+  const targetUrl = (syncedEpLangMatches ? syncedEpMatches?.url : undefined) || opts.localUrl;
+  const targetRelease = syncedEpLangMatches ? syncedEpMatches?.release : undefined;
+  const syncedSeriesMatches = opts.syncedSeries
+    && (!opts.syncedSeries.provider || opts.syncedSeries.provider === opts.provider)
+    && (!opts.syncedSeries.language || samePlaybackLanguage(opts.syncedSeries.language, opts.lang))
+    ? opts.syncedSeries.releaseGroup || null
+    : null;
+  const targetGroup = syncedSeriesMatches || opts.localGroup;
+  const trackGroup = (track: SubtitleTrack) => track.releaseGroup || opts.extractGroup(track.release);
+
+  const exactUrl = targetUrl ? candidates.filter(track => track.url === targetUrl) : [];
+  const exactUrlSet = new Set(exactUrl);
+  const exactRelease = targetRelease
+    ? candidates.filter(track => !exactUrlSet.has(track) && track.release === targetRelease)
+    : [];
+  const exactReleaseSet = new Set(exactRelease);
+  const byGroup = targetGroup
+    ? candidates.filter(track => !exactUrlSet.has(track) && !exactReleaseSet.has(track) && trackGroup(track) === targetGroup)
+    : [];
+  const byGroupSet = new Set(byGroup);
+  const rest = candidates.filter(track => !exactUrlSet.has(track) && !exactReleaseSet.has(track) && !byGroupSet.has(track));
+  return [...exactUrl, ...exactRelease, ...byGroup, ...rest];
 }
 
 function languagePriority(lang: string, preferredLanguage?: string): number {

@@ -160,6 +160,18 @@ export type Notification = {
   read: boolean;
   created: number;
 };
+export type SubtitleChoice = {
+  url?: string;
+  language?: string;
+  release?: string;
+  releaseGroup?: string;
+  provider?: string;
+  source?: string;
+  offset?: number;
+  timingRate?: number;
+  updated: number;
+};
+
 export type Library = {
   saved: Record<string, SavedTitle>;
   watched: Record<string, WatchedEntry>;
@@ -169,6 +181,7 @@ export type Library = {
   reading: Record<string, Reading>;
   history: Record<string, History>;
   notifications: Record<string, Notification>;
+  subtitles?: Record<string, SubtitleChoice>;
   folders?: Record<string, Folder>;
   notes?: Record<string, PersonalNote>;
   rewatches?: Record<string, RewatchRecord>;
@@ -212,6 +225,8 @@ export function clearAccountLocalData(previousId?: number | null) {
       'afterframe.animeShowAudio',
       'afterframe.captionStyle',
       'afterframe.captionTiming',
+      'afterframe.subtitleChoices',
+      'afterframe.subtitleSeriesGroup',
       'afterframe.library.viewMode',
       'afterframe.pacing.series',
       'afterframe.pacing.manga',
@@ -245,7 +260,7 @@ export function guestLibrary(): Library {
     ratings: readGuest('ratings', {}), progress: readGuest('progress', {}),
     preferences: readGuest('preferences', {}),
     reading: readGuest('reading', {}), history: readGuest('history', {}),
-    notifications: {}, folders: readGuest('folders', {}),
+    notifications: {}, subtitles: readGuest('subtitles', {}), folders: readGuest('folders', {}),
     notes: readGuest('notes', {}),
     rewatches: readGuest('rewatches', {}),
     smartFolders: readGuest('smartFolders', {}),
@@ -297,6 +312,7 @@ export function clearGuestLibrary() {
       ['progress', {}],
       ['reading', {}],
       ['history', {}],
+      ['subtitles', {}],
       ['folders', {}],
       ['notes', {}],
       ['rewatches', {}],
@@ -326,6 +342,7 @@ export function buildLibraryExport(library: Library): LibraryExportBundle {
       preferences: library.preferences,
       reading: library.reading,
       history: library.history,
+      subtitles: library.subtitles ?? {},
       folders: library.folders ?? {},
       notes: library.notes ?? {},
       rewatches: library.rewatches ?? {},
@@ -339,7 +356,7 @@ export function parseLibraryImport(raw: unknown): Partial<Library> | null {
   const candidate = (raw as { library?: unknown }).library && typeof (raw as { library?: unknown }).library === 'object'
     ? (raw as { library: Record<string, unknown> }).library
     : (raw as Record<string, unknown>);
-  const kinds = ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'preferences', 'folders', 'notes', 'rewatches', 'smartFolders'] as const;
+  const kinds = ['saved', 'watched', 'ratings', 'progress', 'reading', 'subtitles', 'history', 'preferences', 'folders', 'notes', 'rewatches', 'smartFolders'] as const;
   const out: Partial<Library> = {};
   let hasBucket = false;
   for (const kind of kinds) {
@@ -689,7 +706,7 @@ function replaceEntry<T>(records: Record<string, T>, key: string, value: T | nul
   return next;
 }
 
-type MutationKind = 'saved' | 'watched' | 'ratings' | 'preferences' | 'reading' | 'progress' | 'history' | 'folders' | 'notes' | 'rewatches' | 'smartFolders' | 'complete-series' | 'notification' | 'notifications-read-all' | 'notification-dismiss' | 'notifications-clear-read';
+type MutationKind = 'saved' | 'watched' | 'ratings' | 'preferences' | 'reading' | 'progress' | 'history' | 'subtitles' | 'folders' | 'notes' | 'rewatches' | 'smartFolders' | 'complete-series' | 'notification' | 'notifications-read-all' | 'notification-dismiss' | 'notifications-clear-read';
 type DeferredEdit = {
   accountId: number;
   key: string;
@@ -750,8 +767,8 @@ function pendingServerTimestamp(fullLibrary: Library, kind: string, key: string)
   if (kind === 'saved') {
     return (fullLibrary.saved[key]?.completedAt ?? fullLibrary.saved[key]?.added) || 0;
   }
-  if (kind === 'progress' || kind === 'history' || kind === 'reading') {
-    return fullLibrary[kind][key]?.updated || 0;
+  if (kind === 'progress' || kind === 'history' || kind === 'reading' || kind === 'subtitles') {
+    return fullLibrary[kind]?.[key]?.updated || 0;
   }
   return Infinity;
 }
@@ -816,7 +833,7 @@ function applyCompletedSeries(library: Library, item: Title, completed: SavedTit
 }
 
 const forbiddenImportKeys = new Set(['__proto__', 'constructor', 'prototype']);
-const importBucketKinds = ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'folders', 'notes', 'rewatches', 'smartFolders'] as const;
+const importBucketKinds = ['saved', 'watched', 'ratings', 'progress', 'reading', 'subtitles', 'history', 'folders', 'notes', 'rewatches', 'smartFolders'] as const;
 
 function mergeImportBucket(
   target: Record<string, { updated?: number; added?: number }>,
@@ -863,6 +880,7 @@ function mergeGuestLibraryImport(current: Library, incoming: Partial<Library>) {
     progress: { ...current.progress },
     reading: { ...current.reading },
     history: { ...current.history },
+    subtitles: { ...current.subtitles },
     folders: { ...current.folders },
     notes: { ...current.notes },
     rewatches: { ...current.rewatches },
@@ -899,6 +917,11 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   const tvStatusSyncQueue = useRef(new Map<string, Promise<void>>());
   const queuedReading = useRef(new Map<string, { accountId: number | null; entry: Reading }>());
   const playbackQueue = useRef(Promise.resolve());
+  const pendingPlaybackMapRef = useRef(new Map<string, { account: Account; kind: 'progress' | 'history' | 'saved' | 'subtitles'; key: string; value: unknown; at: number }>());
+  const drainingPlaybackRef = useRef(false);
+  const pendingRetryTimerRef = useRef<number | undefined>(undefined);
+  const inflightRefreshRef = useRef<{ revision: number; promise: Promise<void> } | null>(null);
+  const lastRefreshAtRef = useRef(0);
   const revision = useRef(0);
   const identity = useRef<number | null>(null);
   const expiredIdentity = useRef<number | null>(null);
@@ -908,16 +931,20 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   const readyRef = useRef(ready);
   readyRef.current = ready;
 
+  useEffect(() => () => {
+    clearTimeout(pendingRetryTimerRef.current);
+  }, []);
+
   const flushPendingPlayback = useCallback((account: Account, fullLibrary: Library) => {
     const pendingKey = `pendingPlayback.${account.id}`;
     const queued = readGuest<Record<string, { value: unknown; at: number }>>(pendingKey, {});
-    const retries: [kind: 'progress' | 'history' | 'saved' | 'reading', key: string, value: unknown, at: number][] = [];
+    const retries: [kind: 'progress' | 'history' | 'saved' | 'reading' | 'subtitles', key: string, value: unknown, at: number][] = [];
     for (const [recordKey, entry] of Object.entries(queued)) {
       const separator = recordKey.indexOf('/');
       const kind = recordKey.slice(0, separator);
       const key = recordKey.slice(separator + 1);
       const serverTs = pendingServerTimestamp(fullLibrary, kind, key);
-      if ((kind === 'progress' || kind === 'history' || kind === 'saved' || kind === 'reading') && entry?.at >= serverTs) {
+      if ((kind === 'progress' || kind === 'history' || kind === 'saved' || kind === 'reading' || kind === 'subtitles') && entry?.at >= serverTs) {
         retries.push([kind, key, entry.value, entry.at]);
       } else {
         delete queued[recordKey];
@@ -940,7 +967,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
               ...stateNow,
               library: {
                 ...stateNow.library,
-                [kind]: replaceEntry(stateNow.library[kind] as Record<string, unknown>, key, value),
+                [kind]: replaceEntry((stateNow.library[kind] ?? {}) as Record<string, unknown>, key, value),
               },
             }));
           }
@@ -953,7 +980,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     identity.current = account?.id ?? null;
     expiredIdentity.current = null;
     const fullLibrary: Library = account
-      ? { saved: {}, watched: {}, ratings: {}, progress: {}, preferences: {}, reading: {}, history: {}, notifications: {}, folders: {}, notes: {}, rewatches: {}, smartFolders: {}, ...library }
+      ? { saved: {}, watched: {}, ratings: {}, progress: {}, preferences: {}, reading: {}, history: {}, notifications: {}, subtitles: {}, folders: {}, notes: {}, rewatches: {}, smartFolders: {}, ...library }
       : guestLibrary();
     rememberReadingOwner(account?.id ?? null);
     for (const entry of Object.values(fullLibrary.reading)) saveOfflineReading(entry, account?.id ?? null, false);
@@ -989,29 +1016,44 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
 
   const refresh = useCallback(async () => {
     if (running.current.size || replayingRef.current) return;
-    const current = ++revision.current;
-    try {
-      const { account, library } = await request<ApiAccount>('/api/account');
-      if (current !== revision.current || running.current.size) return;
-      if (!account && expiredIdentity.current !== null) return;
-      applyAccount(account, library);
-      if (!account) {
-        const canApply = () => current === revision.current && identity.current === null && !running.current.size;
-        await reconcileGuestCompletedSeries(guestLibrary(), canApply).catch(() => {});
-        if (canApply()) setSession(stateNow => ({ ...stateNow, library: guestLibrary() }));
-      }
-    } catch {
-      if (current === revision.current) {
-        setState(currentState => currentState === 'expired' ? currentState : 'unavailable');
-        setError('Could not verify your session. Your library is read-only until it reconnects.');
-      }
+    if (inflightRefreshRef.current && inflightRefreshRef.current.revision === revision.current) {
+      return inflightRefreshRef.current.promise;
     }
+    const current = ++revision.current;
+    const entry = {
+      revision: current,
+      promise: Promise.resolve(),
+    };
+    entry.promise = (async () => {
+      try {
+        lastRefreshAtRef.current = Date.now();
+        const { account, library } = await request<ApiAccount>('/api/account');
+        if (current !== revision.current || running.current.size) return;
+        if (!account && expiredIdentity.current !== null) return;
+        applyAccount(account, library);
+        if (!account) {
+          const canApply = () => current === revision.current && identity.current === null && !running.current.size;
+          await reconcileGuestCompletedSeries(guestLibrary(), canApply).catch(() => {});
+          if (canApply()) setSession(stateNow => ({ ...stateNow, library: guestLibrary() }));
+        }
+      } catch {
+        if (current === revision.current) {
+          setState(currentState => currentState === 'expired' ? currentState : 'unavailable');
+          setError('Could not verify your session. Your library is read-only until it reconnects.');
+        }
+      } finally {
+        if (inflightRefreshRef.current === entry) inflightRefreshRef.current = null;
+      }
+    })();
+    inflightRefreshRef.current = entry;
+    return entry.promise;
   }, [applyAccount]);
 
   useEffect(() => {
     void refresh();
     const restore = (event: Event) => {
       if (event.type === 'pageshow' && !(event as PageTransitionEvent).persisted) return;
+      if (event.type === 'focus' && Date.now() - lastRefreshAtRef.current < 5_000) return;
       if (!document.hidden) void refresh();
     };
     const storage = (event: StorageEvent) => {
@@ -1030,6 +1072,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     };
     window.addEventListener('pageshow', restore);
     window.addEventListener('online', restore);
+    window.addEventListener('focus', restore);
     document.addEventListener('visibilitychange', restore);
     window.addEventListener('storage', storage);
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 5 * 60000);
@@ -1037,6 +1080,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       clearInterval(timer);
       window.removeEventListener('pageshow', restore);
       window.removeEventListener('online', restore);
+      window.removeEventListener('focus', restore);
       document.removeEventListener('visibilitychange', restore);
       window.removeEventListener('storage', storage);
     };
@@ -1188,44 +1232,132 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     });
   }
 
-  function recordPlaybackEntry<K extends 'progress' | 'history' | 'saved'>(kind: K, key: string, value: Library[K][string] | null, at = Date.now()) {
+  function schedulePendingRetry(accountId: number) {
+    if (pendingRetryTimerRef.current !== undefined || identity.current !== accountId) return;
+    pendingRetryTimerRef.current = window.setTimeout(() => {
+      pendingRetryTimerRef.current = undefined;
+      const activeAccount = sessionRef.current.account;
+      if (
+        activeAccount
+        && activeAccount.id === accountId
+        && identity.current === accountId
+        && !document.hidden
+        && (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        flushPendingPlayback(activeAccount, sessionRef.current.library);
+      }
+    }, 10_000);
+  }
+
+  async function sendPlaybackMutation(
+    account: Account,
+    kind: 'progress' | 'history' | 'saved' | 'subtitles',
+    key: string,
+    value: unknown,
+    at: number,
+    immediate: boolean,
+  ) {
+    if (identity.current !== account.id) return;
+    const pendingKey = `pendingPlayback.${account.id}`;
+    const recordKey = `${kind}/${key}`;
+    try {
+      const result = await post<MutationResponse>(
+        '/api/account/library',
+        { accountId: account.id, kind, key, value, at },
+        immediate ? { keepaliveImmediate: true } : undefined,
+      );
+      const queued = readGuest<Record<string, { value: unknown; at: number }>>(pendingKey, {});
+      if (queued[recordKey]?.at === at) {
+        delete queued[recordKey];
+        writeRaw(pendingKey, queued);
+      }
+      if (result.stale && identity.current === account.id) {
+        void refresh();
+      }
+    } catch (error_) {
+      if (error_ instanceof RequestError && error_.status === 401) {
+        expiredIdentity.current = account.id;
+        setState('expired');
+        setError(`Your session expired. Sign back in as ${account.username} to keep saving progress.`);
+        setSession(current => ({ ...current, account: null }));
+        return;
+      }
+      if (!(error_ instanceof RequestError) || error_.status >= 500 || error_.status === 429) {
+        schedulePendingRetry(account.id);
+      }
+    }
+  }
+
+  async function drainPlaybackQueue() {
+    if (drainingPlaybackRef.current) return;
+    drainingPlaybackRef.current = true;
+    try {
+      while (pendingPlaybackMapRef.current.size > 0) {
+        const nextEntry = pendingPlaybackMapRef.current.entries().next().value;
+        if (!nextEntry) break;
+        const [recordKey, payload] = nextEntry;
+        pendingPlaybackMapRef.current.delete(recordKey);
+        await sendPlaybackMutation(payload.account, payload.kind, payload.key, payload.value, payload.at, false);
+      }
+    } finally {
+      drainingPlaybackRef.current = false;
+      if (pendingPlaybackMapRef.current.size > 0) {
+        void drainPlaybackQueue();
+      }
+    }
+  }
+
+  function recordPlaybackEntry<K extends 'progress' | 'history' | 'saved' | 'subtitles'>(
+    kind: K,
+    key: string,
+    value: NonNullable<Library[K]>[string] | null,
+    at = Date.now(),
+    options?: { immediate?: boolean },
+  ) {
     if (!readyRef.current || replayingRef.current) return;
     const owner = sessionRef.current.account;
     const ownerId = owner?.id ?? null;
+    const currentBucket = (sessionRef.current.library[kind] ?? {}) as Record<string, { updated?: number }>;
+    const existingUpdated = currentBucket[key]?.updated ?? 0;
+    const effectiveAt = kind === 'saved'
+      ? at
+      : Math.max(at, Number.isFinite(existingUpdated) ? existingUpdated + 1 : at);
+    const effectiveValue = value && typeof value === 'object' && kind !== 'saved' && effectiveAt !== at
+      ? { ...value, updated: effectiveAt }
+      : value;
+
     revision.current++;
+    const updateBucket = (records: Record<string, NonNullable<Library[K]>[string]>) =>
+      replaceEntry(records, key, effectiveValue as NonNullable<Library[K]>[string] | null);
+    sessionRef.current = {
+      ...sessionRef.current,
+      library: {
+        ...sessionRef.current.library,
+        [kind]: updateBucket((sessionRef.current.library[kind] ?? {}) as Record<string, NonNullable<Library[K]>[string]>),
+      },
+    };
     setSession(current => {
       if ((current.account?.id ?? null) !== ownerId) return current;
-      const records = current.library[kind] as Record<string, Library[K][string]>;
-      return { ...current, library: { ...current.library, [kind]: replaceEntry(records, key, value) } };
+      const records = (current.library[kind] ?? {}) as Record<string, NonNullable<Library[K]>[string]>;
+      return { ...current, library: { ...current.library, [kind]: updateBucket(records) } };
     });
     if (!owner) {
       void guestChange(library => {
-        const records = library[kind] as Record<string, Library[K][string]>;
-        return { ...library, [kind]: replaceEntry(records, key, value) };
+        const records = (library[kind] ?? {}) as Record<string, NonNullable<Library[K]>[string]>;
+        return { ...library, [kind]: updateBucket(records) };
       }, [kind]).catch(() => {});
       return;
     }
     const pendingKey = `pendingPlayback.${owner.id}`;
     const recordKey = `${kind}/${key}`;
-    writeRaw(pendingKey, { ...readGuest<Record<string, unknown>>(pendingKey, {}), [recordKey]: { value, at } });
-    playbackQueue.current = playbackQueue.current.catch(() => {}).then(async () => {
-      if (identity.current !== owner.id) return;
-      try {
-        await post<MutationResponse>('/api/account/library', { accountId: owner.id, kind, key, value, at });
-        const queued = readGuest<Record<string, { value: unknown; at: number }>>(pendingKey, {});
-        if (queued[recordKey]?.at === at) {
-          delete queued[recordKey];
-          writeRaw(pendingKey, queued);
-        }
-      } catch (error_) {
-        if (error_ instanceof RequestError && error_.status === 401) {
-          expiredIdentity.current = owner.id;
-          setState('expired');
-          setError(`Your session expired. Sign back in as ${owner.username} to keep saving progress.`);
-          setSession(current => ({ ...current, account: null }));
-        }
-      }
-    });
+    writeRaw(pendingKey, { ...readGuest<Record<string, unknown>>(pendingKey, {}), [recordKey]: { value: effectiveValue, at: effectiveAt } });
+    if (options?.immediate) {
+      pendingPlaybackMapRef.current.delete(recordKey);
+      void sendPlaybackMutation(owner, kind, key, effectiveValue, effectiveAt, true);
+      return;
+    }
+    pendingPlaybackMapRef.current.set(recordKey, { account: owner, kind, key, value: effectiveValue, at: effectiveAt });
+    void drainPlaybackQueue();
   }
 
   function maybeAutoAddWatching(item: Title, at = Date.now()) {
@@ -1239,9 +1371,9 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     }
   }
 
-  function recordProgress(key: string, value: Progress | null) {
+  function recordProgress(key: string, value: Progress | null, options?: { immediate?: boolean }) {
     const at = value?.updated ?? Date.now();
-    recordPlaybackEntry('progress', key, value, at);
+    recordPlaybackEntry('progress', key, value, at, options);
     if (value && Number.isFinite(value.duration) && value.duration > 0) {
       const covered = value.ranges?.length ? watchedSeconds(value.ranges, value.duration) : value.time;
       const meaningful = value.item.type === 'tv'
@@ -1251,8 +1383,13 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     }
   }
 
-  function recordHistory(id: string, value: History, at = value.updated) {
-    recordPlaybackEntry('history', id, value, at);
+  function recordHistory(id: string, value: History, at = value.updated, options?: { immediate?: boolean }) {
+    recordPlaybackEntry('history', id, value, at, options);
+  }
+
+  function recordSubtitle(key: string, value: SubtitleChoice | null) {
+    const at = value?.updated ?? Date.now();
+    recordPlaybackEntry('subtitles', key, value, at);
   }
 
   async function persistReadingStep(
@@ -1959,7 +2096,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       totalImported = merged.totalImported;
       skipped = merged.skipped;
       return merged.next;
-    }, ['saved', 'watched', 'ratings', 'progress', 'reading', 'history', 'folders', 'notes', 'rewatches', 'smartFolders', 'preferences']);
+    }, ['saved', 'watched', 'ratings', 'progress', 'reading', 'subtitles', 'history', 'folders', 'notes', 'rewatches', 'smartFolders', 'preferences']);
     if (identity.current === null) {
       setSession(current => ({ ...current, library: guestLibrary() }));
     }
@@ -1969,7 +2106,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   const isPending = (key: string) => pending.includes(key);
   return {
     ...session, ready, state, isPending, completing, problems, error, refresh, toggleSaved, toggleWatched, markEpisodesWatched, rate, rateEpisode, setStatus, setComicStatus, setPreference,
-    recordReading, removeReading, recordProgress, recordHistory, removeHistory, clearHistory,
+    recordReading, removeReading, recordProgress, recordHistory, recordSubtitle, removeHistory, clearHistory,
     markNotification, markAllNotificationsRead, dismissNotification, clearReadNotifications,
     createFolder, renameFolder, deleteFolder, toggleFolderItem, toggleFolderRanked, reorderFolderItems,
     saveNote, startRewatch, toggleRewatchEpisode, finishRewatch, saveSmartFolder,
@@ -1982,6 +2119,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
 }
 
 type RawLibraryControls = ReturnType<typeof useLibrary>;
-export type LibraryControls = Omit<RawLibraryControls, 'updateAccountProfile'> & {
+export type LibraryControls = Omit<RawLibraryControls, 'updateAccountProfile' | 'recordSubtitle'> & {
   updateAccountProfile?: RawLibraryControls['updateAccountProfile'];
+  recordSubtitle?: RawLibraryControls['recordSubtitle'];
 };

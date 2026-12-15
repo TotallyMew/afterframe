@@ -1665,4 +1665,292 @@ describe('PlayerPage regressions', () => {
       { index: 0, height: 720 },
     ], '480')).toBe(0);
   });
+
+  it('persists CineSrc progress via getCurrentTime polling and flushes on visibilitychange hidden', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
+        return Response.json({
+          id: 1396, name: 'Breaking Bad', original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 7 }],
+        });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return Response.json({ episodes: [{ season_number: 1, episode_number: 7, name: 'No Rough Stuff', air_date: '2008-03-09' }] });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const controls = makeControls();
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e7')!} controls={controls} />);
+    const frame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+
+    vi.useFakeTimers();
+    const sendResponse = (command: string, result: unknown) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data: { type: 'cinesrc:response', command, result },
+      }));
+    });
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data: { type: 'cinesrc:loadedmetadata', duration: 2800 },
+      }));
+    });
+    // Only getCurrentTime poll responses advance (even while pausedRef started true)
+    sendResponse('getCurrentTime', 1800);
+    act(() => vi.advanceTimersByTime(1000));
+    sendResponse('getCurrentTime', 1801);
+    act(() => vi.advanceTimersByTime(3000));
+    sendResponse('getCurrentTime', 1804);
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+
+    expect(controls.recordProgress).toHaveBeenLastCalledWith(
+      'tv-1396/cinesrc-s1e7',
+      expect.objectContaining({ time: 1804, duration: 2800 }),
+      { immediate: true },
+    );
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+  });
+
+  it('refreshes signed-in progress before mounting CineSrc iframe so latest cross-device timestamp applies', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
+        return Response.json({
+          id: 1396, name: 'Breaking Bad', original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 7 }],
+        });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return Response.json({ episodes: [{ season_number: 1, episode_number: 7, name: 'Ep 7', air_date: '2008-03-09' }] });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const controls = makeControls({
+      account: { id: 5, username: 'viewer' },
+      state: 'account',
+      ready: true,
+      library: {
+        saved: {}, watched: {}, ratings: {}, preferences: {}, reading: {}, history: {}, notifications: {},
+        progress: {
+          'tv-1396/cinesrc-s1e7': {
+            item: { key: 'tv-1396', id: 1396, type: 'tv', title: 'Breaking Bad' },
+            episode: { season: 1, number: 7 },
+            time: 600,
+            duration: 2800,
+            updated: 1000,
+          },
+        },
+      },
+      refresh: async () => {
+        controls.library.progress['tv-1396/cinesrc-s1e7'] = {
+          item: { key: 'tv-1396', id: 1396, type: 'tv', title: 'Breaking Bad' },
+          episode: { season: 1, number: 7 },
+          time: 1825,
+          duration: 2800,
+          updated: 2000,
+        };
+      },
+    });
+
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e7')!} controls={controls} />);
+    const frame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(new URL(frame.src).searchParams.get('t')).toBe('1825');
+  });
+
+  it('restores synced subtitle track and timing on mount and carries series release group across episodes', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
+        return Response.json({
+          id: 1396, name: 'Breaking Bad', imdb_id: 'tt0903747', original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 8 }],
+        });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return Response.json({
+          episodes: [
+            { season_number: 1, episode_number: 7, name: 'Ep 7', air_date: '2008-03-09' },
+            { season_number: 1, episode_number: 8, name: 'Ep 8', air_date: '2008-03-16' },
+          ],
+        });
+      }
+      if (url.startsWith('https://opensubtitles-v3.strem.io/')) {
+        return Response.json({
+          subtitles: [
+            { id: '1', url: 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1001', lang: 'eng', subtitleFileName: 'Breaking.Bad.S01E07.WEB-DL-GROUPA.srt' },
+            { id: '2', url: 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1002', lang: 'eng', subtitleFileName: 'Breaking.Bad.S01E07.WEB-DL-ION10.srt' },
+          ],
+        });
+      }
+      if (url.startsWith('https://subs.bright67.online/')) return Response.json([]);
+      if (url === 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1001') {
+        return new Response('1\n00:00:01,000 --> 00:00:05,000\nWrong Track');
+      }
+      if (url === 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1002') {
+        return new Response('1\n00:00:05,000 --> 00:00:10,000\nSynced ION10 Track');
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const controls = makeControls({
+      library: {
+        saved: {}, watched: {}, ratings: {},
+        preferences: { subtitles: true, subtitleLanguage: 'English' },
+        reading: {}, history: {}, notifications: {}, progress: {},
+        subtitles: {
+          'tv-1396/cinesrc-s1e7': {
+            url: 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1002',
+            language: 'English',
+            release: 'Breaking.Bad.S01E07.WEB-DL-ION10.srt',
+            releaseGroup: 'ion10',
+            provider: 'cinesrc',
+            source: 'server-from-phone',
+            offset: -2,
+            updated: 5000,
+          },
+          'tv-1396': {
+            language: 'English',
+            releaseGroup: 'ion10',
+            provider: 'cinesrc',
+            source: 'server-from-phone',
+            updated: 5000,
+          },
+        },
+      },
+    });
+
+    const { container, rerender } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e7')!} controls={controls} />);
+    const frame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+
+    // With synced offset -2s, cue at 5s..10s appears at video time 3.5s (3.5 - (-2) = 5.5)
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data: { type: 'cinesrc:timeupdate', currentTime: 3.5, duration: 2800 },
+      }));
+    });
+    await waitFor(() => expect(container.querySelector('.af-player-caption')?.textContent).toBe('Synced ION10 Track'));
+
+    // Switching to E8 carries over the synced series release group (ion10)
+    rerender(<PlayerPage route={parsePlayerRoute('tv/1396/s1e8')!} controls={controls} />);
+    await waitFor(() => expect(container.querySelector('iframe')?.src).toContain('e=8'));
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: container.querySelector('iframe')!.contentWindow,
+        data: { type: 'cinesrc:timeupdate', currentTime: 6, duration: 2800 },
+      }));
+    });
+    await waitFor(() => expect(container.querySelector('.af-player-caption')?.textContent).toBe('Synced ION10 Track'));
+  });
+
+  it('positions CineSrc Skip intro directly over the embed lane while leaving credits and native intro skips in .af-player-lower', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/tv/1396/playback' || url === '/api/tv/1396') {
+        return Response.json({
+          id: 1396, name: 'Breaking Bad', original_language: 'en', genres: [{ id: 18, name: 'Drama' }],
+          seasons: [{ season_number: 1, name: 'Season 1', episode_count: 1 }],
+        });
+      }
+      if (url === '/api/tv/1396/season/1') {
+        return Response.json({
+          episodes: [{ season_number: 1, episode_number: 1, name: 'Pilot', air_date: '2008-01-20' }],
+        });
+      }
+      if (url.startsWith('/api/segments')) {
+        return Response.json({
+          segments: [
+            { kind: 'intro', start: 30, end: 90, autoSkip: false },
+            { kind: 'credits', start: 2600, end: 2800, autoSkip: false },
+          ],
+        });
+      }
+      return Response.json({});
+    });
+
+    const controls = makeControls();
+    controls.library.preferences.intro = false;
+    controls.library.preferences.credits = false;
+    const { container, rerender } = render(<PlayerPage route={parsePlayerRoute('tv/1396/s1e1')!} controls={controls} />);
+    const frame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data: { type: 'cinesrc:loadedmetadata', duration: 2800 },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data: { type: 'cinesrc:timeupdate', currentTime: 40, duration: 2800 },
+      }));
+    });
+
+    const introSkip = await screen.findByRole('button', { name: /Skip intro/i });
+    expect(introSkip.hasAttribute('data-cinesrc-cover')).toBe(true);
+    expect(introSkip.parentElement?.classList.contains('af-video-box')).toBe(true);
+    expect(introSkip.closest('.af-player-lower')).toBeNull();
+
+    // Credits segment on CineSrc remains inside .af-player-lower without data-cinesrc-cover
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data: { type: 'cinesrc:timeupdate', currentTime: 2610, duration: 2800 },
+      }));
+    });
+
+    const creditsSkip = await screen.findByRole('button', { name: /Skip credits/i });
+    expect(creditsSkip.hasAttribute('data-cinesrc-cover')).toBe(false);
+    expect(creditsSkip.closest('.af-player-lower')).not.toBeNull();
+
+    // Non-CineSrc native video intro remains inside .af-player-lower without data-cinesrc-cover
+    rerender(<PlayerPage route={parsePlayerRoute('edition/night/watch')!} controls={controls} />);
+    const video = await waitFor(() => {
+      const node = container.querySelector('video');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    let currentTime = 40;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 300 });
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => currentTime, set: (v: number) => { currentTime = v; } });
+    fireEvent.loadedMetadata(video);
+    fireEvent.timeUpdate(video);
+
+    const nativeIntroSkip = await screen.findByRole('button', { name: /Skip intro/i });
+    expect(nativeIntroSkip.hasAttribute('data-cinesrc-cover')).toBe(false);
+    expect(nativeIntroSkip.closest('.af-player-lower')).not.toBeNull();
+  });
 });

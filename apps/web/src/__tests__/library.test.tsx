@@ -381,4 +381,113 @@ describe('useLibrary and ConfirmProvider', () => {
     clearPendingPlayback(42);
     expect(localStorage.getItem('afterframe.pendingPlayback.42')).toBeNull();
   });
+
+  it('flushes immediate progress ahead of queued history, coalesces progress updates, refreshes on focus, and syncs subtitles', async () => {
+    let resolveHistory!: (res: Response) => void;
+    const posted: Array<{ kind: string; key: string; value: Record<string, unknown>; keepalive?: boolean }> = [];
+    let accountCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/account') {
+        accountCalls += 1;
+        return Response.json({ account: { id: 12, username: 'syncer' }, library: {} });
+      }
+      if (url === '/api/account/library') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        posted.push({ kind: body.kind, key: body.key, value: body.value, keepalive: init?.keepalive });
+        if (body.kind === 'history') {
+          return new Promise<Response>(resolve => { resolveHistory = resolve; });
+        }
+        return Response.json({ ok: true, revision: Date.now() });
+      }
+      return Response.json({});
+    });
+
+    function SyncHarness() {
+      const confirm = useConfirm();
+      const controls = useLibrary(confirm);
+      return <div>
+        <p data-testid="sync-state">{controls.state}</p>
+        <p data-testid="sub-url">{controls.library.subtitles?.['tv-99/cinesrc-s1e7']?.url ?? ''}</p>
+        <button type="button" onClick={() => controls.recordHistory('h-1', {
+          item: sampleSeries,
+          mediaKey: 'tv-99/cinesrc-s1e7',
+          episode: { season: 1, number: 7 },
+          started: 1000,
+          updated: 2000,
+          duration: 2400,
+          time: 600,
+          coverage: 600,
+          completed: false,
+        })}>Queue history</button>
+        <button type="button" onClick={() => controls.recordProgress('tv-99/cinesrc-s1e7', {
+          item: sampleSeries,
+          episode: { season: 1, number: 7 },
+          time: 700,
+          duration: 2400,
+          updated: 2100,
+          ranges: [[0, 700]],
+        })}>Queue p1</button>
+        <button type="button" onClick={() => controls.recordProgress('tv-99/cinesrc-s1e7', {
+          item: sampleSeries,
+          episode: { season: 1, number: 7 },
+          time: 800,
+          duration: 2400,
+          updated: 2200,
+          ranges: [[0, 800]],
+        })}>Queue p2</button>
+        <button type="button" onClick={() => controls.recordProgress('tv-99/cinesrc-s1e7', {
+          item: sampleSeries,
+          episode: { season: 1, number: 7 },
+          time: 1800,
+          duration: 2400,
+          updated: 2300,
+          ranges: [[0, 1800]],
+        }, { immediate: true })}>Flush immediate</button>
+        <button type="button" onClick={() => controls.recordSubtitle('tv-99/cinesrc-s1e7', {
+          url: 'https://subs.example.com/ep7.srt',
+          language: 'English',
+          releaseGroup: 'ion10',
+          provider: 'cinesrc',
+          updated: 2400,
+        })}>Save sub</button>
+      </div>;
+    }
+
+    render(<ConfirmProvider><SyncHarness /></ConfirmProvider>);
+    await waitFor(() => expect(screen.getByTestId('sync-state').textContent).toBe('account'));
+    const initialAccountCalls = accountCalls;
+
+    // Start an in-flight history request, queue two progress updates (coalesced), then flush immediate progress
+    fireEvent.click(screen.getByRole('button', { name: 'Queue history' }));
+    await waitFor(() => expect(posted.some(entry => entry.kind === 'history')).toBe(true));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Queue p1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Queue p2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flush immediate' }));
+
+    // Immediate progress POST fires even while history POST is still pending
+    await waitFor(() => expect(posted.some(entry => entry.kind === 'progress' && entry.value.time === 1800)).toBe(true));
+    const immediateCall = posted.find(entry => entry.kind === 'progress' && entry.value.time === 1800);
+    expect(immediateCall?.keepalive).toBe(true);
+    // Coalesced p1/p2 were superseded by the immediate flush and never posted
+    expect(posted.some(entry => entry.kind === 'progress' && entry.value.time === 700)).toBe(false);
+    expect(posted.some(entry => entry.kind === 'progress' && entry.value.time === 800)).toBe(false);
+
+    await act(async () => {
+      resolveHistory(Response.json({ ok: true, revision: Date.now() }));
+    });
+
+    // Synced subtitle choice updates library state and posts kind: 'subtitles'
+    fireEvent.click(screen.getByRole('button', { name: 'Save sub' }));
+    await waitFor(() => expect(screen.getByTestId('sub-url').textContent).toBe('https://subs.example.com/ep7.srt'));
+    await waitFor(() => expect(posted.some(entry => entry.kind === 'subtitles' && entry.key === 'tv-99/cinesrc-s1e7')).toBe(true));
+
+    // Focus refresh is throttled at 5s and triggers after threshold passes
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+    fireEvent.focus(window);
+    await waitFor(() => expect(accountCalls).toBeGreaterThan(initialAccountCalls));
+    nowSpy.mockRestore();
+  });
 });
