@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlayerPage, parsePlayerRoute, playerTitleKey } from '../PlayerPage';
-import { CINESRC_SERVER_DEADLOCK_MS } from '../player/cineSrcProtocol';
+import { CINESRC_SERVER_DEADLOCK_MS, CINESRC_STALL_TIMEOUT_MS } from '../player/cineSrcProtocol';
 import { pickPreferredHlsLevel } from '../player/emnexController';
-import { resetCineServerMemory } from '../player/route';
-import { eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider } from '../player/types';
+import { preferredCineServerFor, resetCineServerMemory } from '../player/route';
+import { CINESRC_BACKUP_SERVERS, eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider } from '../player/types';
 import type { LibraryControls } from '../library';
 
 function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls {
@@ -2129,26 +2129,153 @@ describe('PlayerPage regressions', () => {
     expect(frame.src).toContain('prioritize=true');
     expect(frame.src).toContain('lastserver=light');
 
-    // If light falls back internally to deadlocked nebula, rotate immediately to erebus
+    // If light falls back internally to deadlocked nebula, rotate immediately to flux
     sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
     frame = container.querySelector('iframe')!;
-    expect(frame.src).toContain('lastserver=erebus');
+    expect(frame.src).toContain('lastserver=flux');
 
-    // Erebus succeeds with loadedmetadata -> stays on CineSrc and lifts loading overlay
-    sendCine({ type: 'cinesrc:sourceused', sourceId: 'erebus' });
+    // Flux succeeds with loadedmetadata -> stays on CineSrc and lifts loading overlay
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'flux' });
     sendCine({ type: 'cinesrc:loadedmetadata', duration: 2800 });
     expect(container.querySelector('.af-embed-loading')).toBeNull();
     expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
 
+    // Actual playback advancement confirms flux is healthy
+    sendCine({ type: 'cinesrc:timeupdate', currentTime: 1, duration: 2800 });
+    sendCine({ type: 'cinesrc:timeupdate', currentTime: 2, duration: 2800 });
+
     unmount();
     cleanup();
 
-    // Subsequent title prioritizes healthy fallback server erebus instead of deadlocked nebula
+    // Subsequent title prioritizes healthy fallback server flux instead of deadlocked nebula
     const { container: movieContainer } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={makeControls()} />);
     await act(async () => {});
     const movieFrame = movieContainer.querySelector('iframe')!;
     expect(movieFrame.src).toContain('prioritize=true');
-    expect(movieFrame.src).toContain('lastserver=erebus');
+    expect(movieFrame.src).toContain('lastserver=flux');
+  });
+
+  it('rotates through CineSrc backup servers on mid-playback stalls and source errors while preserving playback position', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (/^\/api\/tv\/124364(?:\/playback)?$/.test(url)) {
+        return Response.json({
+          id: 124364, name: 'From', original_language: 'en', genres: [{ id: 18 }],
+          seasons: [{ season_number: 4, name: 'Season 4', episode_count: 1 }],
+        });
+      }
+      if (url === '/api/tv/124364/season/4') {
+        return Response.json({ episodes: [{ season_number: 4, episode_number: 1, name: 'The Arrival', air_date: '2026-04-19' }] });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    vi.useFakeTimers();
+    const controls = makeControls();
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/124364/s4e1')!} controls={controls} />);
+    await act(async () => {});
+
+    let frame = container.querySelector('iframe')!;
+    const sendCine = (data: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data,
+      }));
+    });
+
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
+    sendCine({ type: 'cinesrc:loadedmetadata', duration: 3238 });
+    sendCine({ type: 'cinesrc:play' });
+    sendCine({ type: 'cinesrc:timeupdate', currentTime: 899, duration: 3238 });
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    sendCine({ type: 'cinesrc:timeupdate', currentTime: 900, duration: 3238 });
+
+    // Nebula stalls mid-playback -> persists progress and rotates to light at t=900 with autoplay=true
+    await act(async () => { vi.advanceTimersByTime(CINESRC_STALL_TIMEOUT_MS); });
+    expect(controls.recordProgress).toHaveBeenCalledWith(
+      'tv-124364/cinesrc-s4e1',
+      expect.objectContaining({ time: 900 }),
+    );
+
+    frame = container.querySelector('iframe')!;
+    expect(frame.src).toContain('https://cinesrc.st/embed/tv/124364');
+    expect(frame.src).toContain('prioritize=true');
+    expect(frame.src).toContain('lastserver=light');
+    expect(frame.src).toContain('t=900');
+    expect(frame.src).toContain('autoplay=true');
+
+    // If light emits cinesrc:error, rotates to flux still preserving t=900 and autoplay=true
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'light' });
+    sendCine({ type: 'cinesrc:error' });
+    frame = container.querySelector('iframe')!;
+    expect(frame.src).toContain('https://cinesrc.st/embed/tv/124364');
+    expect(frame.src).toContain('lastserver=flux');
+    expect(frame.src).toContain('t=900');
+    expect(frame.src).toContain('autoplay=true');
+  });
+
+  it('does not clear demotion on loadedmetadata alone and persists demoted CineSrc servers in sessionStorage across reloads', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (/^\/api\/tv\/124364(?:\/playback)?$/.test(url)) {
+        return Response.json({
+          id: 124364, name: 'From', original_language: 'en', genres: [{ id: 18 }],
+          seasons: [{ season_number: 4, name: 'Season 4', episode_count: 1 }],
+        });
+      }
+      if (url === '/api/tv/124364/season/4') {
+        return Response.json({ episodes: [{ season_number: 4, episode_number: 1, name: 'The Arrival', air_date: '2026-04-19' }] });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    vi.useFakeTimers();
+    const { container, unmount } = render(<PlayerPage route={parsePlayerRoute('tv/124364/s4e1')!} controls={makeControls()} />);
+    await act(async () => {});
+
+    let frame = container.querySelector('iframe')!;
+    const sendCine = (data: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: frame.contentWindow,
+        data,
+      }));
+    });
+
+    // Simulate cached master.m3u8 sending loadedmetadata, then stalling without advancing playback
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
+    sendCine({ type: 'cinesrc:loadedmetadata', duration: 3238 });
+    sendCine({ type: 'cinesrc:play' });
+    await act(async () => { vi.advanceTimersByTime(CINESRC_STALL_TIMEOUT_MS); });
+
+    const stored = JSON.parse(sessionStorage.getItem('afterframe:cinesrc-health') || '{}') as { demoted?: Record<string, number> };
+    expect(stored.demoted?.nebula).toBeGreaterThan(Date.now());
+    expect(preferredCineServerFor('tv/124364')).toBe('light');
+
+    // Re-emitting loadedmetadata on nebula without real playback must NOT un-demote nebula
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
+    sendCine({ type: 'cinesrc:loadedmetadata', duration: 3238 });
+    expect(preferredCineServerFor('tv/124364')).toBe('light');
+
+    unmount();
+    cleanup();
+
+    // Simulate a fresh page reload: preserve sessionStorage while resetting in-memory module cache
+    const savedRaw = sessionStorage.getItem('afterframe:cinesrc-health')!;
+    resetCineServerMemory();
+    sessionStorage.setItem('afterframe:cinesrc-health', savedRaw);
+
+    const { container: reloadedContainer } = render(<PlayerPage route={parsePlayerRoute('tv/124364/s4e1')!} controls={makeControls()} />);
+    await act(async () => {});
+    frame = reloadedContainer.querySelector('iframe')!;
+    expect(frame.src).toContain('prioritize=true');
+    expect(frame.src).toContain('lastserver=light');
+
+    // If light falls back internally to previously demoted nebula after reload, skip straight to flux
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
+    frame = reloadedContainer.querySelector('iframe')!;
+    expect(frame.src).toContain('lastserver=flux');
   });
 
   it('falls back to AniFlow after exhausting all CineSrc backup servers and clears AniFlow overlay on status events', async () => {
@@ -2175,7 +2302,7 @@ describe('PlayerPage regressions', () => {
     sendCine({ type: 'cinesrc:ready' });
     await act(async () => { vi.advanceTimersByTime(CINESRC_SERVER_DEADLOCK_MS); });
 
-    for (const expectedServer of ['light', 'erebus', 'comet', 'ember']) {
+    for (const expectedServer of CINESRC_BACKUP_SERVERS) {
       frame = container.querySelector('iframe')!;
       expect(frame.src).toContain(`lastserver=${expectedServer}`);
       sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });

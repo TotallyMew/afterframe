@@ -1,6 +1,6 @@
 import { archiveCatalog, type ArchiveTitle } from '@afterframe/shared/catalog';
 import type { Title } from '../catalog';
-import { cineSrcServers, type PlayerRoute } from './types';
+import { CINESRC_BACKUP_SERVERS, cineSrcServers, type PlayerRoute } from './types';
 
 export const archiveMap = new Map(archiveCatalog.map(entry => [entry.key, entry]));
 
@@ -55,12 +55,58 @@ export function formatClock(seconds: number) {
 }
 
 const CINESRC_DEMOTION_TTL_MS = 600_000;
+const CINESRC_HEALTH_STORAGE_KEY = 'afterframe:cinesrc-health';
 const demotedCineServers = new Map<string, number>();
 let lastFallbackCineServer: string | null = null;
+let hydrated = false;
 
 function pruneDemotedCineServers(now = Date.now()) {
   for (const [serverId, expiresAt] of demotedCineServers) {
     if (expiresAt <= now) demotedCineServers.delete(serverId);
+  }
+}
+
+function hydrateCineServerMemory(now = Date.now()) {
+  if (hydrated || typeof sessionStorage === 'undefined') return;
+  hydrated = true;
+  try {
+    const raw = sessionStorage.getItem(CINESRC_HEALTH_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const record = parsed as Record<string, unknown>;
+    if (record.demoted && typeof record.demoted === 'object' && !Array.isArray(record.demoted)) {
+      for (const [serverId, expiresAt] of Object.entries(record.demoted as Record<string, unknown>)) {
+        if (typeof serverId === 'string' && serverId.length > 0 && serverId.length <= 100
+          && typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > now) {
+          demotedCineServers.set(serverId, expiresAt);
+        }
+      }
+    }
+    if (typeof record.fallback === 'string' && record.fallback.length > 0 && record.fallback.length <= 100
+      && !demotedCineServers.has(record.fallback)) {
+      lastFallbackCineServer = record.fallback;
+    }
+  } catch {
+    // Ignore malformed or restricted sessionStorage
+  }
+}
+
+function persistCineServerMemory(now = Date.now()) {
+  pruneDemotedCineServers(now);
+  if (demotedCineServers.size === 0) lastFallbackCineServer = null;
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    if (demotedCineServers.size === 0 && !lastFallbackCineServer) {
+      sessionStorage.removeItem(CINESRC_HEALTH_STORAGE_KEY);
+      return;
+    }
+    sessionStorage.setItem(CINESRC_HEALTH_STORAGE_KEY, JSON.stringify({
+      demoted: Object.fromEntries(demotedCineServers),
+      fallback: lastFallbackCineServer,
+    }));
+  } catch {
+    // Ignore storage quota or security errors
   }
 }
 
@@ -76,26 +122,42 @@ export function rememberCineServer(itemKey: string, sourceId: string) {
 
 export function markCineServerDeadlocked(serverId: string) {
   if (!serverId || serverId.length > 100) return;
+  hydrateCineServerMemory();
   demotedCineServers.set(serverId, Date.now() + CINESRC_DEMOTION_TTL_MS);
   if (lastFallbackCineServer === serverId) lastFallbackCineServer = null;
+  persistCineServerMemory();
 }
 
 export function rememberHealthyCineServer(itemKey: string, sourceId: string) {
   if (!sourceId || sourceId.length > 100) return;
+  hydrateCineServerMemory();
   rememberCineServer(itemKey, sourceId);
   demotedCineServers.delete(sourceId);
   pruneDemotedCineServers();
   if (demotedCineServers.size > 0) {
     lastFallbackCineServer = sourceId;
+  } else {
+    lastFallbackCineServer = null;
   }
+  persistCineServerMemory();
+}
+
+export function getDemotedCineServers(): string[] {
+  hydrateCineServerMemory();
+  pruneDemotedCineServers();
+  return [...demotedCineServers.keys()];
 }
 
 export function preferredCineServerFor(itemKey: string): string | undefined {
+  hydrateCineServerMemory();
   pruneDemotedCineServers();
   const specific = cineSrcServers.get(itemKey);
   if (specific && !demotedCineServers.has(specific)) return specific;
-  if (demotedCineServers.size > 0 && lastFallbackCineServer && !demotedCineServers.has(lastFallbackCineServer)) {
-    return lastFallbackCineServer;
+  if (demotedCineServers.size > 0) {
+    if (lastFallbackCineServer && !demotedCineServers.has(lastFallbackCineServer)) {
+      return lastFallbackCineServer;
+    }
+    return CINESRC_BACKUP_SERVERS.find(server => !demotedCineServers.has(server));
   }
   return undefined;
 }
@@ -104,4 +166,12 @@ export function resetCineServerMemory() {
   cineSrcServers.clear();
   demotedCineServers.clear();
   lastFallbackCineServer = null;
+  hydrated = false;
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      sessionStorage.removeItem(CINESRC_HEALTH_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
 }

@@ -15,6 +15,7 @@ import {
 } from './types';
 
 export const CINESRC_SERVER_DEADLOCK_MS = 7_000;
+export const CINESRC_STALL_TIMEOUT_MS = 20_000;
 
 function resolveCineResumeTime(
   restore: CineRestoreState | null,
@@ -144,7 +145,6 @@ interface CineMessageContext {
 function handleCineLoadedMetadata(data: Record<string, unknown>, ctx: CineMessageContext) {
   const dur = Number(data.duration);
   if (!Number.isFinite(dur) || dur <= 0 || !ctx.checkMovieDuration(dur)) return;
-  if (ctx.sourceIdRef.current) rememberHealthyCineServer(ctx.mediaItemKey, ctx.sourceIdRef.current);
   ctx.cineDurationRef.current = dur;
   ctx.trackingRef.current.sample = null;
   ctx.seekStartedRef.current = -Infinity;
@@ -340,6 +340,9 @@ const cineResponseHandlers: Record<string, (result: unknown, ctx: CineMessageCon
   getPaused(result, ctx) {
     if (typeof result !== 'boolean') return;
     if (result && !ctx.pausedRef.current && ctx.positionRef.current.duration > 0) ctx.clearTimers();
+    else if (!result && ctx.pausedRef.current && ctx.positionRef.current.duration > 0 && !ctx.endedRef.current && !ctx.unidentifiedEpisodeRef.current) {
+      ctx.startStallTimeout();
+    }
     ctx.pausedRef.current = result;
     ctx.lastPauseAtRef.current = result ? performance.now() : -Infinity;
     ctx.setPosition(prev => {
@@ -399,9 +402,11 @@ function handleCineError(_data: Record<string, unknown>, ctx: CineMessageContext
   if (ctx.durationMismatchRef.current) return;
   ctx.clearTimers();
   ctx.setPictureVisible(false);
-  cineSrcServers.delete(ctx.mediaItemKey);
   if (ctx.positionRef.current.duration > 0) ctx.persistPlayback(ctx.positionRef.current, true);
   ctx.trackingRef.current.sample = null;
+  const failedServer = ctx.sourceIdRef.current;
+  if (failedServer && ctx.onRotateCineServer(failedServer)) return;
+  cineSrcServers.delete(ctx.mediaItemKey);
   ctx.pausedRef.current = true;
   ctx.lastPauseAtRef.current = performance.now();
   ctx.setPosition(prev => ({ ...prev, paused: true }));
@@ -430,6 +435,9 @@ const cineMessageHandlers: Record<string, (data: Record<string, unknown>, ctx: C
     ctx.seekStartedRef.current = performance.now();
     ctx.trackingRef.current.sample = null;
     ctx.setPosition(prev => ({ ...prev, seeking: true }));
+    if (!ctx.pausedRef.current && ctx.positionRef.current.duration > 0 && !ctx.endedRef.current && !ctx.unidentifiedEpisodeRef.current) {
+      ctx.startStallTimeout();
+    }
   },
   'cinesrc:skipintro': handleCineSkipIntro,
   'cinesrc:volumechange': handleCineVolumeChange,
@@ -587,9 +595,12 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       clearTimeout(failTimer);
       slowTimer = undefined;
       failTimer = window.setTimeout(() => {
+        if (positionRef.current.duration > 0) persistPlayback(positionRef.current, true);
+        const failedServer = sourceIdRef.current;
+        if (failedServer && onRotateCineServer(failedServer)) return;
         cineSrcServers.delete(media.item.key);
         onProviderFail('cinesrc', 'CineSrc stalled during playback.');
-      }, 20000);
+      }, CINESRC_STALL_TIMEOUT_MS);
     };
 
     const waitForCineStream = (message = 'Loading player…', restart = true) => {
@@ -605,6 +616,8 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
         setEmbedStatus({ message: 'Still connecting to CineSrc…', canRetry: false });
       }, 8000);
       failTimer = window.setTimeout(() => {
+        const failedServer = sourceIdRef.current;
+        if (failedServer && onRotateCineServer(failedServer)) return;
         cineSrcServers.delete(media.item.key);
         onProviderFail('cinesrc', 'CineSrc timed out.');
       }, 20000);

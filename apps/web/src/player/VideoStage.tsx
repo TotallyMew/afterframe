@@ -35,7 +35,7 @@ import {
   type CaptionStyle, type TrackTimingComparison,
 } from './SubtitleMenu';
 import { MobileTrackCaptions, SubtitleOverlay } from './SubtitleOverlay';
-import { markCineServerDeadlocked } from './route';
+import { getDemotedCineServers, markCineServerDeadlocked, preferredCineServerFor } from './route';
 import {
   aniflowOrigin, animePlayers, bingeOrigin, CINESRC_BACKUP_SERVERS, cineSrcOrigin, cineSrcServers,
   eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider, segmentNames,
@@ -344,8 +344,17 @@ export function VideoStage({
   providerControlsRef.current = isCineSrc && providerControls;
   const failedProvidersRef = useRef(new Set<AnimeProvider>());
   const cineServerOverrideRef = useRef<string | null>(null);
-  const triedCineServersRef = useRef(new Set<string>());
-  const failedCineServersRef = useRef(new Set<string>());
+  const [initialCineState] = useState(() => {
+    const preferred = preferredCineServerFor(media.item.key);
+    const demoted = getDemotedCineServers();
+    const hasHealthyBackup = CINESRC_BACKUP_SERVERS.some(server => !demoted.includes(server));
+    return {
+      tried: new Set<string>(preferred ? [preferred] : []),
+      failed: new Set<string>(hasHealthyBackup ? demoted : []),
+    };
+  });
+  const triedCineServersRef = useRef(initialCineState.tried);
+  const failedCineServersRef = useRef(initialCineState.failed);
   const allSourcesFailedRef = useRef(false);
   const resetEmnexForSwitchRef = useRef<() => void>(() => {});
   const adjacentRef = useRef(adjacent);
@@ -379,6 +388,18 @@ export function VideoStage({
   const lastUserCommandAtRef = useRef(0);
 
   const rotateCineServer = useCallback((failedServerId: string | null): boolean => {
+    const pos = positionRef.current;
+    if (pos.duration > 0 && !endedRef.current) {
+      const pending = seekTargetRef.current !== null && performance.now() - seekStartedRef.current < 1800
+        ? seekTargetRef.current : undefined;
+      restoreStateRef.current = {
+        time: pending ?? pos.currentTime,
+        paused: false,
+        volume: volumeRef.current,
+        muted: mutedRef.current,
+        playbackRate: speedRef.current,
+      };
+    }
     if (failedServerId) {
       failedCineServersRef.current.add(failedServerId);
       triedCineServersRef.current.add(failedServerId);
@@ -397,7 +418,8 @@ export function VideoStage({
     triedCineServersRef.current.add(candidate);
     cineServerOverrideRef.current = candidate;
     setCineServerOverride(candidate);
-    setEmbedStatus({ message: 'Trying another CineSrc server…', canRetry: false });
+    const serverLabel = candidate.charAt(0).toUpperCase() + candidate.slice(1);
+    setEmbedStatus({ message: `Trying CineSrc server ${serverLabel}…`, canRetry: false });
     return true;
   }, [media.item.key]);
 
