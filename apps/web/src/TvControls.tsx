@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { navigate, playHref, post, request, RequestError, titleHref, webHref, type Title } from './catalog';
+import { isMoviePlayable, navigate, playHref, post, request, RequestError, titleHref, webHref, type Title } from './catalog';
 import { PageHeading } from './DirectoryChrome';
 import { Artwork, Icon } from './components';
 import { effectiveWatchStatus, savedRating, type Library, type LibraryControls, type SavedTitle } from './library';
@@ -357,7 +357,8 @@ export function AmbientScreensaver({
       if (event.key === 'Enter' && activeSlide) {
         event.preventDefault();
         onDismiss();
-        navigate(activeSlide.type === 'tv' ? playHref(activeSlide, { season: 1, number: 1 }) : playHref(activeSlide));
+        const unplayableMovie = activeSlide.type === 'movie' && !isMoviePlayable(activeSlide);
+        navigate(unplayableMovie ? titleHref(activeSlide) : (activeSlide.type === 'tv' ? playHref(activeSlide, { season: 1, number: 1 }) : playHref(activeSlide)));
         return;
       }
       onDismiss();
@@ -389,11 +390,13 @@ export function AmbientScreensaver({
             <div className="af-actions">
               <a
                 className="af-button af-primary"
-                href={current.type === 'tv' ? playHref(current, { season: 1, number: 1 }) : playHref(current)}
+                href={current.type === 'movie' && !isMoviePlayable(current)
+                  ? titleHref(current)
+                  : (current.type === 'tv' ? playHref(current, { season: 1, number: 1 }) : playHref(current))}
                 onClick={onDismiss}
               >
-                <Icon name="play" size="sm" />
-                <span>Press Enter to Watch</span>
+                <Icon name={current.type === 'movie' && !isMoviePlayable(current) ? 'right' : 'play'} size="sm" />
+                <span>{current.type === 'movie' && !isMoviePlayable(current) ? 'Press Enter for Details' : 'Press Enter to Watch'}</span>
               </a>
               <button type="button" className="af-button af-secondary" onClick={onDismiss}>
                 Dismiss

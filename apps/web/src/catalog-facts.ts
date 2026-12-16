@@ -1,6 +1,6 @@
 import { isAnimeTitle } from '@afterframe/shared/discover';
 import { useEffect, useRef, useState } from 'react';
-import { request, today, type CatalogFact, type CatalogRating, type Title } from './catalog';
+import { movieAvailability, request, today, type CatalogFact, type CatalogRating, type Title } from './catalog';
 
 const factCacheLimit = 500;
 const factCache = new Map<string, CatalogFact>();
@@ -33,19 +33,21 @@ export function applyCatalogFact(item: Title, fact?: CatalogFact): Title {
   return {
     ...item,
     status: fact.status ?? item.status,
+    homeReleaseDate: fact.homeReleaseDate !== undefined ? fact.homeReleaseDate : item.homeReleaseDate,
     rating: fact.rating ?? item.rating,
     ratingStatus: fact.ratingStatus ?? item.ratingStatus,
     mal: fact.mal ?? item.mal,
   };
 }
 
-type FactCandidate = Pick<Title, 'key' | 'type' | 'date' | 'status' | 'genreIds' | 'originalLanguage' | 'originCountries' | 'mal'>;
+type FactCandidate = Pick<Title, 'key' | 'type' | 'date' | 'status' | 'homeReleaseDate' | 'genreIds' | 'originalLanguage' | 'originCountries' | 'mal'>;
 
 export function needsLiveCatalogFact(item: FactCandidate | undefined, cached?: CatalogFact): boolean {
   if (!cached?.rating && cached?.ratingStatus !== 'unrated') return true;
   if (!item) return false;
   if (isAnimeTitle(item) && cached.mal == null && item.mal == null) return true;
   if (item.type === 'movie' && !cached.status && !item.status && (!item.date || item.date > today())) return true;
+  if (item.type === 'movie' && cached.homeReleaseDate === undefined && item.homeReleaseDate === undefined && movieAvailability(item) === 'theatrical') return true;
   return false;
 }
 

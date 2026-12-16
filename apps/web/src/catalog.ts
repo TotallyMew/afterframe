@@ -13,6 +13,7 @@ export interface CatalogFact {
   ratingStatus?: 'rated' | 'unrated' | 'unavailable';
   mal?: number | null;
   status?: string;
+  homeReleaseDate?: string | null;
 }
 
 export interface RawTitle {
@@ -34,6 +35,13 @@ export interface RawTitle {
   imdb_id?: string;
   external_ids?: { imdb_id?: string };
   status?: string;
+  home_release_date?: string | null;
+  release_dates?: {
+    results?: {
+      iso_3166_1?: string;
+      release_dates?: { type?: number; release_date?: string }[];
+    }[];
+  };
   catalog_facts?: CatalogFact;
 }
 
@@ -45,6 +53,7 @@ export interface Title {
   year?: string;
   date?: string;
   status?: string;
+  homeReleaseDate?: string | null;
   description?: string;
   poster?: string;
   backdrop?: string;
@@ -282,13 +291,34 @@ export function animeCoverImage(cover?: { extraLarge?: string; large?: string })
   return [cover?.extraLarge, cover?.large].find(url => url?.startsWith('https://s4.anilist.co/'));
 }
 
+export function extractHomeReleaseDate(releaseDates?: RawTitle['release_dates']): string | null | undefined {
+  if (!releaseDates) return undefined;
+  let earliest: string | null = null;
+  for (const region of Array.isArray(releaseDates.results) ? releaseDates.results : []) {
+    for (const entry of Array.isArray(region?.release_dates) ? region.release_dates : []) {
+      if (entry?.type !== 4 && entry?.type !== 5 && entry?.type !== 6) continue;
+      if (typeof entry.release_date !== 'string') continue;
+      const date = entry.release_date.slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(date) && (earliest === null || date < earliest)) {
+        earliest = date;
+      }
+    }
+  }
+  return earliest;
+}
+
 export function normalizeTitle(raw: RawTitle, type = raw.media_type): Title {
   const mediaType = type ?? (raw.first_air_date || raw.name ? 'tv' : 'movie');
   const date = raw.release_date || raw.first_air_date || undefined;
   const genreIds = raw.genre_ids ?? raw.genres?.map(({ id }) => id);
+  const homeReleaseDate = raw.catalog_facts?.homeReleaseDate !== undefined
+    ? raw.catalog_facts.homeReleaseDate
+    : (raw.home_release_date !== undefined ? raw.home_release_date : extractHomeReleaseDate(raw.release_dates));
   return {
     key: `${mediaType}-${raw.id}`, type: mediaType, id: raw.id, title: raw.title || raw.name || 'Untitled',
-    year: date?.slice(0, 4), date, status: raw.catalog_facts?.status ?? raw.status, description: raw.overview,
+    year: date?.slice(0, 4), date, status: raw.catalog_facts?.status ?? raw.status,
+    ...(homeReleaseDate !== undefined ? { homeReleaseDate } : {}),
+    description: raw.overview,
     poster: imagePath(raw.poster_path), backdrop: imagePath(raw.backdrop_path, 'w1280'),
     genre: raw.genres?.[0]?.name || genres[genreIds?.[0] ?? 0], genreIds,
     originalLanguage: raw.original_language,
@@ -457,10 +487,45 @@ export function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
+export const MOVIE_THEATRICAL_WINDOW_DAYS = 45;
+export type MovieAvailability = 'playable' | 'theatrical' | 'unreleased';
+
+function daysBetweenIsoDates(fromDate: string, toDate: string): number | null {
+  const fromMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromDate);
+  const toMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toDate);
+  if (!fromMatch || !toMatch) return null;
+  const fromMs = Date.UTC(Number(fromMatch[1]), Number(fromMatch[2]) - 1, Number(fromMatch[3]));
+  const toMs = Date.UTC(Number(toMatch[1]), Number(toMatch[2]) - 1, Number(toMatch[3]));
+  return (toMs - fromMs) / 86_400_000;
+}
+
 export function isUnreleased(item: Pick<Title, 'type' | 'date' | 'status'>) {
   if (item.type !== 'movie') return false;
   if (item.date && item.date > today()) return true;
   return ['Rumored', 'Planned', 'In Production', 'Post Production'].includes(item.status ?? '');
+}
+
+export function movieAvailability(
+  item: Pick<Title, 'type' | 'date' | 'status' | 'archiveId' | 'homeReleaseDate'>,
+  referenceDate = today(),
+): MovieAvailability {
+  if (item.type !== 'movie' || item.archiveId) return 'playable';
+  if (isUnreleased(item)) return 'unreleased';
+  if (typeof item.homeReleaseDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.homeReleaseDate)) {
+    return item.homeReleaseDate <= referenceDate ? 'playable' : 'theatrical';
+  }
+  if (item.date) {
+    const ageDays = daysBetweenIsoDates(item.date, referenceDate);
+    if (ageDays !== null && ageDays >= 0 && ageDays < MOVIE_THEATRICAL_WINDOW_DAYS) return 'theatrical';
+  }
+  return 'playable';
+}
+
+export function isMoviePlayable(
+  item: Pick<Title, 'type' | 'date' | 'status' | 'archiveId' | 'homeReleaseDate'>,
+  referenceDate = today(),
+): boolean {
+  return movieAvailability(item, referenceDate) === 'playable';
 }
 
 export function isAired(episode: Pick<Episode, 'air_date'>) {

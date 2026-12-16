@@ -1,7 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { isAnimeTitle, matchesVideoCategory, videoKindLabel } from '@afterframe/shared/discover';
 import { useMemo, useRef, useState } from 'react';
-import { comicCover, libraryItemHref, playHref, type Comic, type Title } from '../catalog';
+import { comicCover, isMoviePlayable, libraryItemHref, playHref, type Comic, type Title } from '../catalog';
 import { Artwork, Icon, tmdbImageSet } from '../components';
 import {
   effectiveWatchStatus, readingStatuses, resumeFor, savedRating, watchStatuses,
@@ -116,6 +116,9 @@ function buildPrimaryActionHref(item: SavedTitle, library: Library): { href: str
   if (video.type === 'tv') {
     const ep = resumeFor(library, video)?.episode ?? { season: 1, number: 1 };
     return { href: playHref(video, ep), label: `Watch S${ep.season} E${ep.number}` };
+  }
+  if (video.type === 'movie' && !isMoviePlayable(video) && !resumeFor(library, video)) {
+    return { href: libraryItemHref(video), label: 'View details' };
   }
   return { href: playHref(video), label: 'Watch movie' };
 }

@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { isUnreleased, normalizeTitle, today, type CatalogFact } from '../catalog';
+import { isMoviePlayable, isUnreleased, movieAvailability, normalizeTitle, today, type CatalogFact } from '../catalog';
 import { applyCatalogFact, clearCatalogFactsCache, loadCatalogFacts } from '../catalog-facts';
 import { ReleaseStatus, Score } from '../components';
 
@@ -119,4 +119,60 @@ it('links IMDb and MAL ratings to external pages in a new tab when valid IDs are
   // Invalid IDs stay plain non-link spans
   rerender(<Score rating={{ score: 7.5 }} mal={7.2} imdbId="javascript:alert(1)" malId={-5} />);
   expect(screen.queryByRole('link')).toBeNull();
+});
+
+it('distinguishes theatrical-only movies from digital/home releases and shows In theaters status', () => {
+  const isoAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  const isoAhead = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+  const recentTheatrical = normalizeTitle({
+    id: 1170608,
+    title: 'Dune: Part Three',
+    release_date: isoAgo(1),
+    status: 'Released',
+    release_dates: { results: [{ iso_3166_1: 'US', release_dates: [{ type: 3, release_date: `${isoAgo(1)}T00:00:00.000Z` }] }] },
+  }, 'movie');
+  expect(movieAvailability(recentTheatrical)).toBe('theatrical');
+  expect(isMoviePlayable(recentTheatrical)).toBe(false);
+  render(<ReleaseStatus item={recentTheatrical} />);
+  expect(screen.getByText('In theaters')).toBeTruthy();
+  cleanup();
+
+  const futureDigital = normalizeTitle({
+    id: 1170609,
+    title: 'Scheduled Digital',
+    release_date: isoAgo(10),
+    status: 'Released',
+    release_dates: {
+      results: [{ iso_3166_1: 'US', release_dates: [{ type: 3, release_date: `${isoAgo(10)}T00:00:00.000Z` }, { type: 4, release_date: `${isoAhead(20)}T00:00:00.000Z` }] }],
+    },
+  }, 'movie');
+  expect(movieAvailability(futureDigital)).toBe('theatrical');
+  expect(isMoviePlayable(futureDigital)).toBe(false);
+  render(<ReleaseStatus item={futureDigital} />);
+  expect(screen.getByText(/In theaters · Digital/)).toBeTruthy();
+  cleanup();
+
+  const dayOneStreaming = normalizeTitle({
+    id: 1170610,
+    title: 'Streaming Release',
+    release_date: isoAgo(1),
+    status: 'Released',
+    release_dates: { results: [{ iso_3166_1: 'US', release_dates: [{ type: 4, release_date: `${isoAgo(1)}T00:00:00.000Z` }] }] },
+  }, 'movie');
+  expect(movieAvailability(dayOneStreaming)).toBe('playable');
+  expect(isMoviePlayable(dayOneStreaming)).toBe(true);
+
+  const olderMovieWithoutDates = normalizeTitle({
+    id: 550,
+    title: 'Fight Club',
+    release_date: isoAgo(60),
+    status: 'Released',
+  }, 'movie');
+  expect(movieAvailability(olderMovieWithoutDates)).toBe('playable');
+  expect(isMoviePlayable(olderMovieWithoutDates)).toBe(true);
+
+  const inProduction = normalizeTitle({ id: 2, status: 'In Production' }, 'movie');
+  expect(movieAvailability(inProduction)).toBe('unreleased');
+  expect(isMoviePlayable(inProduction)).toBe(false);
 });

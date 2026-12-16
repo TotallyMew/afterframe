@@ -6,7 +6,7 @@ import { samePlaybackLanguage } from '@afterframe/shared/subtitles';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DetailsSynopsis } from './DetailsSynopsis';
 import {
-  episodeKey, episodeLabel, episodePosition, filterEpisodes, formatDate, imagePath, isAired, normalizeTitle,
+  episodeKey, episodeLabel, episodePosition, filterEpisodes, formatDate, imagePath, isAired, isMoviePlayable, normalizeTitle,
   normalizeTitles, playHref, previousBrowse, request, timeCode, today, webHref,
   type CatalogRating, type Details as TitleDetails, type DetailsImage, type DetailsVideo,
   type Episode, type MediaType, type Season, type Title, type TitleResults,
@@ -888,7 +888,7 @@ function DetailsHeroSection({
 }>) {
   const saved = controls.library.saved[item.key];
   const marked = Boolean(controls.library.watched[item.key]);
-  const showMoviePlay = type === 'movie' && (!item.date || item.date <= today() || Boolean(resume));
+  const showMoviePlay = type === 'movie' && (isMoviePlayable(item) || Boolean(resume));
   const totalEpisodes = item.totalEpisodes ?? 0;
   const watchedCount = Math.min(watchedEpisodeCount, totalEpisodes);
   const watchedPercent = totalEpisodes > 0 ? Math.round(watchedCount / totalEpisodes * 100) : 0;

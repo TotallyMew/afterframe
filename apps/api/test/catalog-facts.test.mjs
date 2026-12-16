@@ -6,7 +6,7 @@ delete process.env.DATABASE_URL;
 delete process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
 delete process.env.MAL_CLIENT_ID;
 const { cacheMetadata, setOmdbKey } = await import('../catalog/metadata.mjs');
-const { catalogFacts, titleMetadata } = await import('../catalog/tmdb.mjs');
+const { catalogFacts, extractHomeReleaseDate, titleMetadata } = await import('../catalog/tmdb.mjs');
 setOmdbKey('fixture');
 
 test('facts distinguish unrated titles from failed lookups and hydrate available scores', async t => {
@@ -45,4 +45,39 @@ test('TV details and shelf facts derive season and episode totals without specia
   assert.equal(result.number_of_episodes, 10);
   assert.equal(result.seasons[0].season_number, 0);
   assert.equal((await catalogFacts(['tv:904']))['tv-904'].seasons, 1);
+});
+
+test('extractHomeReleaseDate exposes earliest Digital/Physical/TV date for movies and nulls theatrical-only releases', async () => {
+  assert.equal(extractHomeReleaseDate({ id: 910 }), undefined);
+  assert.equal(extractHomeReleaseDate({
+    release_dates: { results: [{ iso_3166_1: 'US', release_dates: [{ type: 3, release_date: '2026-12-15T00:00:00.000Z' }] }] },
+  }), null);
+  assert.equal(extractHomeReleaseDate({
+    release_dates: {
+      results: [
+        { iso_3166_1: 'US', release_dates: [{ type: 3, release_date: '2026-12-15T00:00:00.000Z' }, { type: 5, release_date: '2027-03-01T00:00:00.000Z' }] },
+        { iso_3166_1: 'GB', release_dates: [{ type: 4, release_date: '2027-02-10T00:00:00.000Z' }] },
+      ],
+    },
+  }), '2027-02-10');
+
+  await cacheMetadata('title:v2:movie:906:', 3600000, async () => ({
+    id: 906,
+    status: 'Released',
+    release_date: '2026-12-15',
+    release_dates: { results: [{ iso_3166_1: 'US', release_dates: [{ type: 3, release_date: '2026-12-15T00:00:00.000Z' }] }] },
+  }));
+  const movieDetails = await titleMetadata('movie', 906);
+  assert.equal(movieDetails.home_release_date, null);
+  const movieFacts = await catalogFacts(['movie:906']);
+  assert.equal(movieFacts['movie-906'].homeReleaseDate, null);
+
+  await cacheMetadata('title:v2:movie:907:', 3600000, async () => ({
+    id: 907,
+    status: 'Released',
+    release_date: '2026-12-15',
+    release_dates: { results: [{ iso_3166_1: 'US', release_dates: [{ type: 4, release_date: '2026-12-15T00:00:00.000Z' }] }] },
+  }));
+  assert.equal((await titleMetadata('movie', 907)).home_release_date, '2026-12-15');
+  assert.equal((await catalogFacts(['movie:907']))['movie-907'].homeReleaseDate, '2026-12-15');
 });

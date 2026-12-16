@@ -2,11 +2,11 @@ import { matchesVideoCategory, type VideoCategory } from '@afterframe/shared/dis
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { applyCatalogFact, useCatalogFacts } from './catalog-facts';
 import {
-  normalizeTitle, normalizeTitles, playHref, readBrowseCache, request, resumeHref, titleHref, today, webHref, writeBrowseCache,
+  isMoviePlayable, normalizeTitle, normalizeTitles, playHref, readBrowseCache, request, resumeHref, titleHref, today, webHref, writeBrowseCache,
   type CatalogRating, type Comic, type RawTitle, type Title, type TitleResults,
 } from './catalog';
 import { ComicCard, readerHref } from './ComicCard';
-import { ActionLink, Artwork, CatalogProblem, HeroBackdrop, Icon, Loading, MediaCard, SaveButton, Score, Shelf } from './components';
+import { ActionLink, Artwork, CatalogProblem, HeroBackdrop, Icon, Loading, MediaCard, ReleaseStatus, SaveButton, Score, Shelf } from './components';
 import { EmptyState } from './EmptyState';
 import { progressPercent, resumeEntries, resumeFor, type LibraryControls } from './library';
 import { useToast } from './Toast';
@@ -205,6 +205,7 @@ function FeaturedHero({
           {facts.map(fact => <span key={fact}>{fact}</span>)}
           <Score rating={featured.rating} imdbId={featureImdb ?? featured.imdb} />
         </div>
+        <ReleaseStatus item={featured} />
         {shortDescription && <p className={`af-overview af-home-overview ${isDescriptionExpanded ? 'is-expanded' : ''}`}>
           {isDescriptionExpanded ? fullDescription : shortDescription}
           {canExpandDescription && <>
@@ -220,7 +221,9 @@ function FeaturedHero({
           </>}
         </p>}
         <div className="af-actions">
-          <ActionLink href={playHref(featured)} primary><Icon name="play" />{featuredResume ? 'Resume' : 'Play'}</ActionLink>
+          {(isMoviePlayable(featured) || Boolean(featuredResume)) && (
+            <ActionLink href={playHref(featured)} primary><Icon name="play" />{featuredResume ? 'Resume' : 'Play'}</ActionLink>
+          )}
           <SaveButton item={featured} controls={controls} />
           <a className="af-text-link af-feature-details" href={titleHref(featured)}>Details <Icon name="right" /></a>
         </div>
@@ -525,9 +528,17 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
     return () => task.abort();
   }, [featuredId]);
 
+  const matchedFeatureDetails = featuredDetails?.key === featured?.key ? featuredDetails : undefined;
+  const effectiveFeatured = featured && matchedFeatureDetails
+    ? {
+        ...featured,
+        status: matchedFeatureDetails.status ?? featured.status,
+        homeReleaseDate: matchedFeatureDetails.homeReleaseDate !== undefined ? matchedFeatureDetails.homeReleaseDate : featured.homeReleaseDate,
+      }
+    : featured;
   const featureIndex = featuredChoices.findIndex(item => item.key === featured?.key);
-  const featureDuration = featuredDetails?.key === featured?.key ? featuredDetails?.duration : featured?.duration;
-  const featureImdb = featuredDetails?.key === featured?.key ? featuredDetails?.imdb : featured?.imdb;
+  const featureDuration = matchedFeatureDetails?.duration ?? featured?.duration;
+  const featureImdb = matchedFeatureDetails?.imdb ?? featured?.imdb;
   const featuredResume = featured && resumeFor(controls.library, featured);
 
   function selectTrendingFilter(next: VideoCategory | 'all') {
@@ -576,7 +587,7 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
 
   return <>
     <HomeHeroSection
-      featured={featured}
+      featured={effectiveFeatured}
       featuredChoices={featuredChoices}
       featureDir={featureDir}
       featureDuration={featureDuration}

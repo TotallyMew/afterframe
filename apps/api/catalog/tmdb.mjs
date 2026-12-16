@@ -60,9 +60,27 @@ export function rawTitleMetadata(type, id, season, refresh = false) {
     ? tmdb(`${path}/season/${season}`, { language: 'en-US' })
     : tmdb(path, {
       language: 'en-US',
-      append_to_response: 'external_ids,credits,images,videos',
+      append_to_response: type === 'movie' ? 'external_ids,credits,images,videos,release_dates' : 'external_ids,credits,images,videos',
       include_image_language: 'en,null',
     }), refresh);
+}
+
+const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+const homeReleaseTypes = new Set([4, 5, 6]);
+
+export function extractHomeReleaseDate(details) {
+  if (!details || !('release_dates' in details) || !details.release_dates) return undefined;
+  let earliest = null;
+  for (const region of Array.isArray(details.release_dates.results) ? details.release_dates.results : []) {
+    for (const entry of Array.isArray(region?.release_dates) ? region.release_dates : []) {
+      if (!homeReleaseTypes.has(entry?.type) || typeof entry?.release_date !== 'string') continue;
+      const date = entry.release_date.slice(0, 10);
+      if (isoDatePattern.test(date) && (earliest === null || date < earliest)) {
+        earliest = date;
+      }
+    }
+  }
+  return earliest;
 }
 
 async function runWorkerQueue(items, concurrency, task) {
@@ -201,7 +219,10 @@ export async function titleMetadata(type, id, season, refresh = false) {
     return loadTvSeasonMetadata(id, season, refresh);
   }
   const data = await rawTitleMetadata(type, id, season, refresh);
-  if (type !== 'tv') return data;
+  if (type !== 'tv') {
+    const homeReleaseDate = type === 'movie' ? extractHomeReleaseDate(data) : undefined;
+    return homeReleaseDate !== undefined ? { ...data, home_release_date: homeReleaseDate } : data;
+  }
   const details = isAnimeTitle(data)
     ? await enrichAnimeDetails(id, data, seasonNumber => rawTitleMetadata('tv', id, String(seasonNumber))).catch(() => data)
     : data;
@@ -213,7 +234,7 @@ export function basicTitle(type, id) {
   const cached = peekMetadata(`title:v2:${type}:${id}:`);
   if (cached) return Promise.resolve(cached);
   return cacheMetadata(`basic:${type}:${id}:`, 12 * 3600000,
-    () => tmdb(`/${type}/${id}`, { language: 'en-US', ...(type === 'tv' ? { append_to_response: 'external_ids' } : {}) }));
+    () => tmdb(`/${type}/${id}`, { language: 'en-US', append_to_response: type === 'tv' ? 'external_ids' : 'release_dates' }));
 }
 
 async function resolveFactDetails(key, type, id, hasCachedRating, hasMal) {
@@ -221,7 +242,7 @@ async function resolveFactDetails(key, type, id, hasCachedRating, hasMal) {
   const peekedIsNonAnimeMovie = type === 'movie' && Boolean(peeked) && !isAnimeTitle(peeked);
   const needImdb = !hasCachedRating;
   const needMal = hasMal && !peekedIsNonAnimeMovie;
-  if (type !== 'tv' && !needImdb && !needMal) return null;
+  if (type !== 'tv' && !needImdb && !needMal && type !== 'movie') return null;
   return peeked ?? basicTitle(type, id);
 }
 
@@ -253,7 +274,15 @@ async function loadFactForKey(key, cached, hasMal) {
     const [{ rating, ratingStatus }, mal, vPlan] = await fetchFactSignals(type, id, details, cached[cardKey], hasMal);
     const virtualCount = countVirtualSeasons(vPlan, details);
     const seasons = virtualCount >= 2 ? virtualCount : regularSeriesCounts(details).seasons;
-    return [cardKey, { rating, ratingStatus, ...(mal ? { mal } : {}), seasons, status: details?.status }];
+    const homeReleaseDate = type === 'movie' ? extractHomeReleaseDate(details) : undefined;
+    return [cardKey, {
+      rating,
+      ratingStatus,
+      ...(mal ? { mal } : {}),
+      seasons,
+      status: details?.status,
+      ...(homeReleaseDate !== undefined ? { homeReleaseDate } : {}),
+    }];
   } catch {
     if (cached[cardKey]) return [cardKey, { rating: cached[cardKey] }];
     return null;

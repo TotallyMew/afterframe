@@ -6,7 +6,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { Popover } from '@base-ui/react/popover';
 import { videoCategory, videoKindLabel } from '@afterframe/shared/discover';
 import { Children, memo, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { comicCover, comicDetailsHref, formatDate, imagePath, isUnreleased, libraryItemHref, navigate, normalizeTitles, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
+import { comicCover, comicDetailsHref, formatDate, imagePath, libraryItemHref, movieAvailability, navigate, normalizeTitles, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
 import { AccountButton } from './Account';
 import { accountDisplayName, accountInitial, resumeEntries, type LibraryControls } from './library';
 import { isComicNotification, notificationDate, notificationHref, notificationMessage, notificationMutationKey } from './notifications';
@@ -229,9 +229,16 @@ export function Score({
 }
 
 export function ReleaseStatus({ item }: Readonly<{ item: Title }>) {
-  if (!isUnreleased(item)) return null;
-  const date = formatDate(item.date);
-  return <span className="af-card-release">Not yet released{date && <> · <time dateTime={item.date}>{date}</time></>}</span>;
+  const availability = movieAvailability(item);
+  if (availability === 'unreleased') {
+    const date = formatDate(item.date);
+    return <span className="af-card-release">Not yet released{date && <> · <time dateTime={item.date}>{date}</time></>}</span>;
+  }
+  if (availability === 'theatrical') {
+    const digitalDate = item.homeReleaseDate ? formatDate(item.homeReleaseDate) : '';
+    return <span className="af-card-release">In theaters{digitalDate && <> · Digital <time dateTime={item.homeReleaseDate!}>{digitalDate}</time></>}</span>;
+  }
+  return null;
 }
 
 export const MediaCard = memo(function MediaCard({ item, controls, href, context, percent, landscape = false, eager, onDismiss }: Readonly<{
@@ -239,7 +246,9 @@ export const MediaCard = memo(function MediaCard({ item, controls, href, context
 }>) {
   const mediaTypeLabel = videoKindLabel(item);
   const label = [item.year, landscape ? mediaTypeLabel : item.genre].filter(Boolean).join(' · ');
-  const unreleased = isUnreleased(item);
+  const availability = movieAvailability(item);
+  const unreleased = availability === 'unreleased';
+  const theatrical = availability === 'theatrical';
   const releaseLabel = [item.date ? formatDate(item.date) : 'Release date TBA', mediaTypeLabel].join(' · ');
   const art = landscape ? item.backdrop || item.poster : item.poster;
   const backdrop = landscape ? item.backdrop : undefined;
@@ -258,6 +267,7 @@ export const MediaCard = memo(function MediaCard({ item, controls, href, context
       <span className="af-card-meta">{context || (unreleased ? releaseLabel : label)}</span>
       {!context && <span className="af-card-ratings">
         {unreleased && <span className="af-card-release">Not yet released</span>}
+        {theatrical && <span className="af-card-release">In theaters</span>}
         <Score rating={item.rating} mal={item.mal} malDecimals={1} />
       </span>}
     </a>

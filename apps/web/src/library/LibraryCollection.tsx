@@ -3,7 +3,7 @@ import { matchesVideoCategory, videoKindLabel } from '@afterframe/shared/discove
 import { regularSeriesCounts } from '@afterframe/shared/library';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
-  comicCover, comicCoverSet, libraryItemHref, navigate, playerHref, playHref, request, resumeHref, routeWithParams, webHref,
+  comicCover, comicCoverSet, isMoviePlayable, libraryItemHref, navigate, playerHref, playHref, request, resumeHref, routeWithParams, webHref,
   type Comic, type Details, type Title,
 } from '../catalog';
 import { InputField, ResultsSummary, SelectField } from '../Catalogue';
@@ -514,7 +514,7 @@ function LibraryListRow({
           onChange={value => void controls.rate(item, Number(value))}
         />
         <FolderPickerPopover itemKey={item.key} itemTitle={item.title} controls={controls} compact />
-        {item.type !== 'comic' && (
+        {(item.type === 'tv' || (item.type === 'movie' && (isMoviePlayable(item) || Boolean(resumeFor(controls.library, item))))) && (
           <a className="af-icon-button" href={resolveLibraryPlayHref(item, controls.library)} aria-label={`Play ${item.title}`} title="Play">
             <Icon name="play" />
           </a>

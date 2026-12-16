@@ -909,4 +909,40 @@ describe('DetailsPage & ComicDetailsPage regressions', () => {
     expect(screen.getByRole('button', { name: 'Mark S1 Legacy Watched as unwatched' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: 'Mark S1 Unwatched Gap as watched' }).getAttribute('aria-pressed')).toBe('false');
   });
+
+  it('hides Play and shows In theaters for a recent theatrical-only movie until digital release', async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    let includeDigital = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input);
+      if (path === '/api/movie/1170608') {
+        return Response.json({
+          id: 1170608,
+          title: 'Dune: Part Three',
+          status: 'Released',
+          release_date: yesterday,
+          release_dates: {
+            results: [{
+              iso_3166_1: 'US',
+              release_dates: includeDigital
+                ? [{ type: 3, release_date: `${yesterday}T00:00:00.000Z` }, { type: 4, release_date: `${yesterday}T00:00:00.000Z` }]
+                : [{ type: 3, release_date: `${yesterday}T00:00:00.000Z` }],
+            }],
+          },
+        });
+      }
+      return Response.json({ results: [] });
+    });
+
+    const { unmount } = render(<DetailsPage type="movie" id={1170608} controls={makeControls()} />);
+    expect(await screen.findByText('In theaters')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Play' })).toBeNull();
+    unmount();
+    cleanup();
+
+    includeDigital = true;
+    render(<DetailsPage type="movie" id={1170608} controls={makeControls()} />);
+    expect(await screen.findByRole('link', { name: 'Play' })).toBeTruthy();
+    expect(screen.queryByText('In theaters')).toBeNull();
+  });
 });
