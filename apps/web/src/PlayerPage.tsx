@@ -11,6 +11,7 @@ import {
   type Details, type Episode, type EpisodePosition, type Season, type Title,
 } from './catalog';
 import { ActionLink, Artwork, Icon, Loading, SaveButton } from './components';
+import { claimActionCooldown, NAVIGATION_CLICK_GUARD_MS } from './double-click-guard';
 import { EmptyState } from './EmptyState';
 import { effectiveWatchStatus, getSeason, isWatchedKey, progressPercent, resumeFor, savedRating, watchStatuses, type LibraryControls, type WatchStatus } from './library';
 import { FolderPickerPopover } from './library/FolderPickerPopover';
@@ -239,13 +240,13 @@ function PlayerTopbar({
   };
   const episodeActions = <>
     {adjacent.previous && (
-      <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Previous episode" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => selectEpisode(adjacent.previous!)}>
+      <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Previous episode" data-click-guard="episode-nav" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => selectEpisode(adjacent.previous!)}>
         <PlayerGlyph name="prev" />
         <span>{mobile ? 'Previous episode' : 'Prev'}</span>
       </button>
     )}
     {adjacent.next && (
-      <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Next episode" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => selectEpisode(adjacent.next!)}>
+      <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label="Next episode" data-click-guard="episode-nav" disabled={partyControlsLocked} title={partyControlsLocked ? 'Host-only controls' : undefined} onClick={() => selectEpisode(adjacent.next!)}>
         <span>{mobile ? 'Next episode' : 'Next'}</span>
         <PlayerGlyph name="next" />
       </button>
@@ -1202,11 +1203,16 @@ export function PlayerPage({ route, controls }: Readonly<{ route: PlayerRoute; c
     if (partyControlsLockedRef.current) return;
     const current = loadedRef.current;
     if (!current) return;
-    setEpisodesOpen(false);
-    setAutoPlayEpisode(true);
     const nextHref = target.key
       ? playerHref(`edition/${encodeURIComponent(current.item.key)}/watch/${encodeURIComponent(target.key)}`, originBack)
       : playerHref(`${current.item.type}/${current.item.id}/s${target.season}e${target.number}`, originBack);
+    if (`${window.location.pathname}${window.location.search}` === nextHref) {
+      setEpisodesOpen(false);
+      return;
+    }
+    if (!claimActionCooldown('episode-nav', NAVIGATION_CLICK_GUARD_MS)) return;
+    setEpisodesOpen(false);
+    setAutoPlayEpisode(true);
     navigate(nextHref);
   }, [originBack]);
 

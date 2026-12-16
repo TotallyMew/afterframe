@@ -6,6 +6,7 @@ import { comicEditionCredit, comicLanguage, groupComicEditions } from '@afterfra
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { navigate, request, routeWithParams, webHref, type Comic } from './catalog';
 import { ActionLink, Icon, Loading } from './components';
+import { claimActionCooldown, NAVIGATION_CLICK_GUARD_MS } from './double-click-guard';
 import { readingChapterKey, type LibraryControls } from './library';
 import {
   cacheChapterOffline, clearOfflineChapters, formatBytesCompact, getOfflineChapter, getOfflineChapterRecord,
@@ -629,7 +630,7 @@ function ReaderTapZones({
 }>) {
   const isRtl = direction === 'rtl';
   return (
-    <div className="af-reader-zones">
+    <div className="af-reader-zones" data-allow-rapid-click="">
       <button type="button" tabIndex={-1} className="af-reader-zone af-reader-zone-prev"
         aria-label={isRtl ? 'Tap zone: next page' : 'Tap zone: previous page'}
         onClick={isRtl ? onStepForward : onStepBackward} />
@@ -868,7 +869,7 @@ function ReaderFloatingChrome({
     <div className="af-reader-float af-reader-float-chapter" aria-hidden={!hudShown || undefined}>
       <div className="af-reader-chapter-capsule">
         {neighbors?.previous
-          ? <a className="af-reader-cap-arrow" href={neighboringHref(item.id, neighbors.previous, back)} aria-label="Previous chapter" title="Previous chapter" tabIndex={hudTabIndex}><Icon name="left" /></a>
+          ? <a className="af-reader-cap-arrow" data-click-guard="chapter-nav" href={neighboringHref(item.id, neighbors.previous, back)} aria-label="Previous chapter" title="Previous chapter" tabIndex={hudTabIndex}><Icon name="left" /></a>
           : <button type="button" className="af-reader-cap-arrow" disabled aria-label="No previous chapter" tabIndex={-1}><Icon name="left" /></button>}
         <button
           type="button"
@@ -881,7 +882,7 @@ function ReaderFloatingChrome({
           <span className="af-reader-cap-title">{chapter.label}</span>
         </button>
         {neighbors?.next
-          ? <a className="af-reader-cap-arrow" href={neighboringHref(item.id, neighbors.next, back)} aria-label="Next chapter" title="Next chapter" tabIndex={hudTabIndex}><Icon name="right" /></a>
+          ? <a className="af-reader-cap-arrow" data-click-guard="chapter-nav" href={neighboringHref(item.id, neighbors.next, back)} aria-label="Next chapter" title="Next chapter" tabIndex={hudTabIndex}><Icon name="right" /></a>
           : <button type="button" className="af-reader-cap-arrow" disabled aria-label="No next chapter" tabIndex={-1}><Icon name="right" /></button>}
       </div>
     </div>
@@ -971,7 +972,7 @@ function ReaderBottomBar({
   return (
     <section className="af-reader-float af-reader-float-bottom" aria-label="Reading progress">
       <div className="af-reader-bottom-pill">
-        <button type="button" className="af-reader-cap-arrow" aria-label="Previous page" disabled={firstVisible <= 1 && !neighbors?.previous} onClick={onStepBackward}>
+        <button type="button" className="af-reader-cap-arrow" aria-label="Previous page" data-allow-rapid-click="" disabled={firstVisible <= 1 && !neighbors?.previous} onClick={onStepBackward}>
           <Icon name="left" />
         </button>
         <input
@@ -987,16 +988,16 @@ function ReaderBottomBar({
           onChange={event => onJump(Number(event.currentTarget.value))}
         />
         <span className="af-reader-page-badge">{pageIndicator}</span>
-        <button type="button" className="af-reader-cap-arrow" aria-label="Next page" disabled={lastVisible >= total && !neighbors?.next} onClick={onStepForward}>
+        <button type="button" className="af-reader-cap-arrow" aria-label="Next page" data-allow-rapid-click="" disabled={lastVisible >= total && !neighbors?.next} onClick={onStepForward}>
           <Icon name="right" />
         </button>
       </div>
 
       {layout !== 'scroll' && (
         <fieldset className="af-reader-zoom-pill" aria-label="Zoom controls">
-          <button type="button" className="af-reader-cap-arrow" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => onAdjustZoom(zoom - 0.25)}>−</button>
+          <button type="button" className="af-reader-cap-arrow" aria-label="Zoom out" data-allow-rapid-click="" disabled={zoom <= 1} onClick={() => onAdjustZoom(zoom - 0.25)}>−</button>
           <button type="button" className="af-reader-zoom-val" aria-label="Reset zoom" onClick={() => onAdjustZoom(1)}>{zoom.toFixed(1)}×</button>
-          <button type="button" className="af-reader-cap-arrow" aria-label="Zoom in" disabled={zoom >= 3} onClick={() => onAdjustZoom(zoom + 0.25)}>+</button>
+          <button type="button" className="af-reader-cap-arrow" aria-label="Zoom in" data-allow-rapid-click="" disabled={zoom >= 3} onClick={() => onAdjustZoom(zoom + 0.25)}>+</button>
         </fieldset>
       )}
     </section>
@@ -1135,9 +1136,9 @@ function ReaderSettingsPanel({
     <div className="af-reader-control-group">
       <span className="af-reader-control-label">Zoom ({Math.round(zoom * 100)}%)</span>
       <fieldset className="af-reader-segmented" aria-label="Zoom">
-        <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => onAdjustZoom(zoom - 0.25)}>−</button>
+        <button type="button" aria-label="Zoom out" data-allow-rapid-click="" disabled={zoom <= 1} onClick={() => onAdjustZoom(zoom - 0.25)}>−</button>
         <button type="button" aria-pressed={zoom === 1} onClick={() => onAdjustZoom(1)}>100%</button>
-        <button type="button" aria-label="Zoom in" disabled={zoom >= 3} onClick={() => onAdjustZoom(zoom + 0.25)}>+</button>
+        <button type="button" aria-label="Zoom in" data-allow-rapid-click="" disabled={zoom >= 3} onClick={() => onAdjustZoom(zoom + 0.25)}>+</button>
       </fieldset>
     </div>
 
@@ -1302,7 +1303,7 @@ function ReaderEndFooter({
           <span className="af-meta">End of {chapter.label}{chapter.title ? ` · ${chapter.title}` : ''}</span>
           <a className="af-text-link" href={listHref}><Icon name="book" /> All chapters</a>
         </div>
-        {neighbors && (neighbors.previous || neighbors.next) && <nav className="af-actions" aria-label="Chapter navigation after reading">
+        {neighbors && (neighbors.previous || neighbors.next) && <nav className="af-actions" aria-label="Chapter navigation after reading" data-click-guard="chapter-nav">
           {neighbors.previous && <ActionLink href={neighboringHref(item.id, neighbors.previous, back)}><Icon name="left" /> Previous chapter</ActionLink>}
           {neighbors.next && <ActionLink primary href={neighboringHref(item.id, neighbors.next, back)}>Next chapter <Icon name="right" /></ActionLink>}
         </nav>}
@@ -1667,6 +1668,7 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
       setPage(next);
       window.scrollTo(0, 0);
     } else if (neighbors?.next) {
+      if (!claimActionCooldown('chapter-nav', NAVIGATION_CLICK_GUARD_MS)) return;
       navigate(neighboringHref(item.id, neighbors.next, back));
     } else if (page + step <= total) {
       setPage(bounded(page + step));
@@ -1688,6 +1690,7 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
       return;
     }
     if (neighbors?.previous) {
+      if (!claimActionCooldown('chapter-nav', NAVIGATION_CLICK_GUARD_MS)) return;
       navigate(neighboringHref(item.id, neighbors.previous, back));
     }
   };

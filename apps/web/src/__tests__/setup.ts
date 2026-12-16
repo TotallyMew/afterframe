@@ -1,3 +1,10 @@
+import { afterEach } from 'vitest';
+import { resetActionCooldowns } from '../double-click-guard';
+
+afterEach(() => {
+  resetActionCooldowns();
+});
+
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
   return {

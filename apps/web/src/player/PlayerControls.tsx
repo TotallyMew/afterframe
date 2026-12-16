@@ -726,7 +726,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
 
     <div className="af-player-transport">
       <div className="af-player-playback">
-        {adjacent.previous && <button type="button" className="af-player-btn af-desktop-transport" aria-label="Previous episode" title={partyLocked ? 'Host-only controls' : 'Previous episode (Shift+P)'} disabled={partyLocked} onClick={() => onNavigateEpisode(adjacent.previous!)}><PlayerGlyph name="prev" /></button>}
+        {adjacent.previous && <button type="button" className="af-player-btn af-desktop-transport" aria-label="Previous episode" data-click-guard="episode-nav" title={partyLocked ? 'Host-only controls' : 'Previous episode (Shift+P)'} disabled={partyLocked} onClick={() => onNavigateEpisode(adjacent.previous!)}><PlayerGlyph name="prev" /></button>}
         <button type="button" className="af-player-btn af-player-play-btn af-desktop-transport"
           aria-label={playMeta.label}
           title={partyLocked ? 'Host-only controls' : playMeta.title}
@@ -734,10 +734,10 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
           onClick={() => onSendCommand(ended || position.paused ? 'play' : 'pause')}>
           {playMeta.icon}
         </button>
-        {adjacent.next && <button type="button" className="af-player-btn af-desktop-transport" aria-label="Next episode" title={partyLocked ? 'Host-only controls' : 'Next episode (Shift+N)'} disabled={partyLocked} onClick={() => onNavigateEpisode(adjacent.next!)}><PlayerGlyph name="next" /></button>}
+        {adjacent.next && <button type="button" className="af-player-btn af-desktop-transport" aria-label="Next episode" data-click-guard="episode-nav" title={partyLocked ? 'Host-only controls' : 'Next episode (Shift+N)'} disabled={partyLocked} onClick={() => onNavigateEpisode(adjacent.next!)}><PlayerGlyph name="next" /></button>}
       </div>
 
-      <div className="af-player-jump af-desktop-transport">
+      <div className="af-player-jump af-desktop-transport" data-allow-rapid-click="">
         <button type="button" className="af-player-btn" aria-label="Back 10 seconds" title={partyLocked ? 'Host-only controls' : 'Back 10 seconds (← / J)'} disabled={noDuration || partyLocked}
           onClick={() => onJumpPlayback(-10)}><PlayerGlyph name="back10" /></button>
         <button type="button" className="af-player-btn" aria-label="Forward 10 seconds" title={partyLocked ? 'Host-only controls' : 'Forward 10 seconds (→ / L)'} disabled={noDuration || partyLocked}

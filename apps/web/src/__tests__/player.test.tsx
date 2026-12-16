@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlayerPage, parsePlayerRoute, playerTitleKey } from '../PlayerPage';
+import { resetActionCooldowns } from '../double-click-guard';
 import { CINESRC_SERVER_DEADLOCK_MS, CINESRC_STALL_TIMEOUT_MS } from '../player/cineSrcProtocol';
 import { pickPreferredHlsLevel } from '../player/emnexController';
 import { preferredCineServerFor, resetCineServerMemory } from '../player/route';
@@ -91,6 +92,7 @@ describe('Filler episode navigation', () => {
     expect(window.location.pathname).toContain('/tv/99101/s3e1');
     controls.library.preferences.skipFiller = false;
     await act(async () => { rerender(<PlayerPage route={route} controls={controls} />); });
+    resetActionCooldowns();
     fireEvent.click(screen.getAllByRole('button', { name: 'Next episode' })[0]);
     expect(window.location.pathname).toContain('/tv/99101/s1e2');
     expect(controls.toggleWatched).not.toHaveBeenCalled();

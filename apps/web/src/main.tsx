@@ -5,6 +5,7 @@ import { AccountButton, AccountProvider, useAccountDialog } from './Account';
 import { rememberRoute, webHref, type MediaType } from './catalog';
 import { isChunkLoadError, markHardReloadNeeded, reloadForChunkError, withChunkRecovery } from './chunk-recovery';
 import { ConfirmProvider, useConfirm } from './ConfirmDialog';
+import { installDoubleClickGuard } from './double-click-guard';
 import { TvControlsHost, TvToolsPage } from './TvControls';
 import { Header, Loading, MobileNav } from './components';
 import { Footer } from './Footer';
@@ -294,6 +295,8 @@ function AppShell() {
   const oldPath = useRef('');
   const oldPlayerKey = useRef<string | null>(null);
   const { page, fallbackShape, dataPage, playerKey, comicRoute, isReader, isPlayer } = resolveRouteView(route, path, query, controls);
+
+  useEffect(() => installDoubleClickGuard(document), []);
 
   useEffect(() => {
     const app = appRef.current;

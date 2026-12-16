@@ -343,7 +343,7 @@ export function Shelf({ title, children, href, hrefLabel = 'View all', actions, 
       </div>
       {(actions || edges.previous || edges.next) && <div className="af-shelf-controls">
         {actions}
-        {(actions || edges.previous || edges.next) && <div className="af-shelf-arrows">
+        {(actions || edges.previous || edges.next) && <div className="af-shelf-arrows" data-allow-rapid-click="">
           <button type="button" className="af-icon-button" aria-label={`Scroll ${title} left`} aria-controls={railId} aria-disabled={busy || !edges.previous} onClick={() => { if (!busy && edges.previous) scroll(-1); }}><Icon name="left" /></button>
           <button type="button" className="af-icon-button" aria-label={`Scroll ${title} right`} aria-controls={railId} aria-disabled={busy || !edges.next} onClick={() => { if (!busy && edges.next) scroll(1); }}><Icon name="right" /></button>
         </div>}

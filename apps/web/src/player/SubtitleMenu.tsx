@@ -275,11 +275,11 @@ function SubtitleStylePanel({
         <output className="af-tabular af-sub-sync-val">{formattedOffset}</output>
       </div>
       <div className="af-player-choice-group af-sub-sync-row af-sub-offset-row">
-        <button type="button" onClick={() => stepOffset(-5)}>5s earlier</button>
-        <button type="button" onClick={() => stepOffset(-0.5)}>0.5s earlier</button>
+        <button type="button" data-allow-rapid-click="" onClick={() => stepOffset(-5)}>5s earlier</button>
+        <button type="button" data-allow-rapid-click="" onClick={() => stepOffset(-0.5)}>0.5s earlier</button>
         <button type="button" disabled={captionStyle.offset === 0} onClick={() => onChangeCaptionStyle({ ...captionStyle, offset: 0 })}>Reset</button>
-        <button type="button" onClick={() => stepOffset(0.5)}>0.5s later</button>
-        <button type="button" onClick={() => stepOffset(5)}>5s later</button>
+        <button type="button" data-allow-rapid-click="" onClick={() => stepOffset(0.5)}>0.5s later</button>
+        <button type="button" data-allow-rapid-click="" onClick={() => stepOffset(5)}>5s later</button>
       </div>
       <p className="af-meta">Use earlier if subtitles arrive late, or later if they appear before the dialogue.</p>
     </div>
@@ -289,9 +289,9 @@ function SubtitleStylePanel({
         <output className="af-tabular af-sub-sync-val">{((captionStyle.timingRate ?? 1) * 100).toFixed(1)}%</output>
       </div>
       <div className="af-player-choice-group af-sub-sync-row">
-        <button type="button" aria-label="Slow subtitles down" onClick={() => onChangeCaptionStyle({ ...captionStyle, timingRate: Math.max(0.9, Math.round(((captionStyle.timingRate ?? 1) - 0.001) * 1000) / 1000) })}>−0.1%</button>
+        <button type="button" data-allow-rapid-click="" aria-label="Slow subtitles down" onClick={() => onChangeCaptionStyle({ ...captionStyle, timingRate: Math.max(0.9, Math.round(((captionStyle.timingRate ?? 1) - 0.001) * 1000) / 1000) })}>−0.1%</button>
         <button type="button" aria-label="Reset subtitle speed" disabled={(captionStyle.timingRate ?? 1) === 1} onClick={() => onChangeCaptionStyle({ ...captionStyle, timingRate: 1 })}>Reset</button>
-        <button type="button" aria-label="Speed subtitles up" onClick={() => onChangeCaptionStyle({ ...captionStyle, timingRate: Math.min(1.1, Math.round(((captionStyle.timingRate ?? 1) + 0.001) * 1000) / 1000) })}>+0.1%</button>
+        <button type="button" data-allow-rapid-click="" aria-label="Speed subtitles up" onClick={() => onChangeCaptionStyle({ ...captionStyle, timingRate: Math.min(1.1, Math.round(((captionStyle.timingRate ?? 1) + 0.001) * 1000) / 1000) })}>+0.1%</button>
       </div>
       <p className="af-meta">Increase if subtitles fall behind as you watch. Timing is saved for this track and video source.</p>
     </div>

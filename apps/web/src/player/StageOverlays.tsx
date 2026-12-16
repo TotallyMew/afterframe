@@ -240,13 +240,13 @@ export function MobileTransportControls({
   const noDuration = position.duration <= 0;
   const playMeta = mobilePlayMeta(ended, position.paused);
   return <section className={`af-mobile-transport${adjacent.previous || adjacent.next ? ' has-episode-navigation' : ''}`} aria-label="Touch playback controls">
-    {adjacent.previous && <button type="button" className="af-mobile-touch-btn" aria-label="Previous episode" title="Previous episode" onClick={() => onNavigateEpisode(adjacent.previous!)}><PlayerGlyph name="prev" /></button>}
-    <button type="button" className="af-mobile-touch-btn" aria-label="Back 10 seconds" disabled={noDuration} onClick={() => onJumpPlayback(-10)}><PlayerGlyph name="back10" /></button>
+    {adjacent.previous && <button type="button" className="af-mobile-touch-btn" aria-label="Previous episode" title="Previous episode" data-click-guard="episode-nav" onClick={() => onNavigateEpisode(adjacent.previous!)}><PlayerGlyph name="prev" /></button>}
+    <button type="button" className="af-mobile-touch-btn" aria-label="Back 10 seconds" data-allow-rapid-click="" disabled={noDuration} onClick={() => onJumpPlayback(-10)}><PlayerGlyph name="back10" /></button>
     <button type="button" className="af-mobile-touch-btn af-mobile-touch-play" aria-label={playMeta.label} onClick={onTogglePlay}>
       {playMeta.icon}
     </button>
-    <button type="button" className="af-mobile-touch-btn" aria-label="Forward 10 seconds" disabled={noDuration} onClick={() => onJumpPlayback(10)}><PlayerGlyph name="fwd10" /></button>
-    {adjacent.next && <button type="button" className="af-mobile-touch-btn" aria-label="Next episode" title="Next episode" onClick={() => onNavigateEpisode(adjacent.next!)}><PlayerGlyph name="next" /></button>}
+    <button type="button" className="af-mobile-touch-btn" aria-label="Forward 10 seconds" data-allow-rapid-click="" disabled={noDuration} onClick={() => onJumpPlayback(10)}><PlayerGlyph name="fwd10" /></button>
+    {adjacent.next && <button type="button" className="af-mobile-touch-btn" aria-label="Next episode" title="Next episode" data-click-guard="episode-nav" onClick={() => onNavigateEpisode(adjacent.next!)}><PlayerGlyph name="next" /></button>}
   </section>;
 }
 
@@ -282,7 +282,7 @@ function NextEpisodeCountdownCard({
       </svg>
     </div>
     <div className="af-actions">
-      <button type="button" className="af-button af-primary" onClick={onPlayNow}>Play now</button>
+      <button type="button" className="af-button af-primary" data-click-guard="episode-nav" onClick={onPlayNow}>Play now</button>
       <button type="button" className="af-button af-secondary" onClick={onCancel}>Cancel</button>
     </div>
   </section>;

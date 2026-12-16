@@ -264,13 +264,13 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
         {isPlaying && <span className="af-meta">{now?.paused ? 'Paused' : 'Playing'}</span>}
       </div>
       <div className="af-remote-transport">
-        <button type="button" className="af-button af-secondary af-control-compact" onClick={() => void sendCmd('playback', { action: 'seek-back' }, 'Rewind 10s')}>
+        <button type="button" className="af-button af-secondary af-control-compact" data-allow-rapid-click="" onClick={() => void sendCmd('playback', { action: 'seek-back' }, 'Rewind 10s')}>
           -10s
         </button>
         <button type="button" className="af-button af-primary af-control-compact" onClick={() => void sendCmd('playback', { action: 'toggle-play' }, now?.paused ? 'Play' : 'Pause')}>
           {isPlaying ? (now?.paused ? 'Play' : 'Pause') : 'Play / Pause'}
         </button>
-        <button type="button" className="af-button af-secondary af-control-compact" onClick={() => void sendCmd('playback', { action: 'seek-forward' }, 'Forward 10s')}>
+        <button type="button" className="af-button af-secondary af-control-compact" data-allow-rapid-click="" onClick={() => void sendCmd('playback', { action: 'seek-forward' }, 'Forward 10s')}>
           +10s
         </button>
       </div>
@@ -291,19 +291,19 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
   const dpadDeck = (
     <section className="af-remote-panel af-remote-dpad-panel" aria-label="TV directional controls">
       <div className="af-dpad" role="group" aria-label="Directional pad">
-        <button type="button" className="af-dpad-btn af-dpad-up" aria-label="Move up" onClick={() => void sendCmd('dpad', { action: 'up' })}>
+        <button type="button" className="af-dpad-btn af-dpad-up" aria-label="Move up" data-allow-rapid-click="" onClick={() => void sendCmd('dpad', { action: 'up' })}>
           <span className="af-dpad-arrow is-up"><Icon name="left" size="md" /></span>
         </button>
-        <button type="button" className="af-dpad-btn af-dpad-left" aria-label="Move left" onClick={() => void sendCmd('dpad', { action: 'left' })}>
+        <button type="button" className="af-dpad-btn af-dpad-left" aria-label="Move left" data-allow-rapid-click="" onClick={() => void sendCmd('dpad', { action: 'left' })}>
           <Icon name="left" size="md" />
         </button>
         <button type="button" className="af-dpad-btn af-dpad-ok" onClick={() => void sendCmd('dpad', { action: 'ok' }, 'OK')}>
           OK
         </button>
-        <button type="button" className="af-dpad-btn af-dpad-right" aria-label="Move right" onClick={() => void sendCmd('dpad', { action: 'right' })}>
+        <button type="button" className="af-dpad-btn af-dpad-right" aria-label="Move right" data-allow-rapid-click="" onClick={() => void sendCmd('dpad', { action: 'right' })}>
           <Icon name="right" size="md" />
         </button>
-        <button type="button" className="af-dpad-btn af-dpad-down" aria-label="Move down" onClick={() => void sendCmd('dpad', { action: 'down' })}>
+        <button type="button" className="af-dpad-btn af-dpad-down" aria-label="Move down" data-allow-rapid-click="" onClick={() => void sendCmd('dpad', { action: 'down' })}>
           <span className="af-dpad-arrow is-down"><Icon name="right" size="md" /></span>
         </button>
       </div>
@@ -317,10 +317,10 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
           <Icon name="home" size="sm" />
           <span>Home</span>
         </button>
-        <button type="button" className="af-button af-secondary af-control-compact" aria-label="Scroll TV up" onClick={() => void sendCmd('scroll', { action: 'up' })}>
+        <button type="button" className="af-button af-secondary af-control-compact" aria-label="Scroll TV up" data-allow-rapid-click="" onClick={() => void sendCmd('scroll', { action: 'up' })}>
           Pg ↑
         </button>
-        <button type="button" className="af-button af-secondary af-control-compact" aria-label="Scroll TV down" onClick={() => void sendCmd('scroll', { action: 'down' })}>
+        <button type="button" className="af-button af-secondary af-control-compact" aria-label="Scroll TV down" data-allow-rapid-click="" onClick={() => void sendCmd('scroll', { action: 'down' })}>
           Pg ↓
         </button>
       </div>
