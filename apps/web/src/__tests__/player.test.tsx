@@ -2131,30 +2131,30 @@ describe('PlayerPage regressions', () => {
     expect(frame.src).toContain('prioritize=true');
     expect(frame.src).toContain('lastserver=light');
 
-    // If light falls back internally to deadlocked nebula, rotate immediately to flux
+    // If light falls back internally to deadlocked nebula, rotate immediately to erebus
     sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
     frame = container.querySelector('iframe')!;
-    expect(frame.src).toContain('lastserver=flux');
+    expect(frame.src).toContain('lastserver=erebus');
 
-    // Flux succeeds with loadedmetadata -> stays on CineSrc and lifts loading overlay
-    sendCine({ type: 'cinesrc:sourceused', sourceId: 'flux' });
+    // Erebus succeeds with loadedmetadata -> stays on CineSrc and lifts loading overlay
+    sendCine({ type: 'cinesrc:sourceused', sourceId: 'erebus' });
     sendCine({ type: 'cinesrc:loadedmetadata', duration: 2800 });
     expect(container.querySelector('.af-embed-loading')).toBeNull();
     expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
 
-    // Actual playback advancement confirms flux is healthy
+    // Actual playback advancement confirms erebus is healthy
     sendCine({ type: 'cinesrc:timeupdate', currentTime: 1, duration: 2800 });
     sendCine({ type: 'cinesrc:timeupdate', currentTime: 2, duration: 2800 });
 
     unmount();
     cleanup();
 
-    // Subsequent title prioritizes healthy fallback server flux instead of deadlocked nebula
+    // Subsequent title prioritizes healthy fallback server erebus instead of deadlocked nebula
     const { container: movieContainer } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={makeControls()} />);
     await act(async () => {});
     const movieFrame = movieContainer.querySelector('iframe')!;
     expect(movieFrame.src).toContain('prioritize=true');
-    expect(movieFrame.src).toContain('lastserver=flux');
+    expect(movieFrame.src).toContain('lastserver=erebus');
   });
 
   it('rotates through CineSrc backup servers on mid-playback stalls and source errors while preserving playback position', async () => {
@@ -2207,12 +2207,12 @@ describe('PlayerPage regressions', () => {
     expect(frame.src).toContain('t=900');
     expect(frame.src).toContain('autoplay=true');
 
-    // If light emits cinesrc:error, rotates to flux still preserving t=900 and autoplay=true
+    // If light emits cinesrc:error, rotates to erebus still preserving t=900 and autoplay=true
     sendCine({ type: 'cinesrc:sourceused', sourceId: 'light' });
     sendCine({ type: 'cinesrc:error' });
     frame = container.querySelector('iframe')!;
     expect(frame.src).toContain('https://cinesrc.st/embed/tv/124364');
-    expect(frame.src).toContain('lastserver=flux');
+    expect(frame.src).toContain('lastserver=erebus');
     expect(frame.src).toContain('t=900');
     expect(frame.src).toContain('autoplay=true');
   });
@@ -2274,10 +2274,10 @@ describe('PlayerPage regressions', () => {
     expect(frame.src).toContain('prioritize=true');
     expect(frame.src).toContain('lastserver=light');
 
-    // If light falls back internally to previously demoted nebula after reload, skip straight to flux
+    // If light falls back internally to previously demoted nebula after reload, skip straight to erebus
     sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
     frame = reloadedContainer.querySelector('iframe')!;
-    expect(frame.src).toContain('lastserver=flux');
+    expect(frame.src).toContain('lastserver=erebus');
   });
 
   it('falls back to AniFlow after exhausting all CineSrc backup servers and clears AniFlow overlay on status events', async () => {
@@ -2336,6 +2336,7 @@ describe('PlayerPage regressions', () => {
     expect(CINESRC_BACKUP_SERVERS).not.toContain('thunder');
     expect(CINESRC_BACKUP_SERVERS).not.toContain('paris');
     expect(CINESRC_BACKUP_SERVERS).not.toContain('brisa');
+    expect(CINESRC_BACKUP_SERVERS.at(-1)).toBe('flux');
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
       String(input).startsWith('/api/movie/550')
@@ -2404,5 +2405,60 @@ describe('PlayerPage regressions', () => {
     const restoredUrl = new URL(restoredCineFrame.src);
     expect(restoredUrl.searchParams.get('t')).toBe('450');
     expect(restoredUrl.searchParams.get('controls')).toBe('false');
+  });
+
+  it('shows failure feedback when manually switching an anime episode back to unavailable EmnexAnime', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/tv/12971/playback' || url === '/api/tv/12971') {
+        return Response.json({
+          id: 12971,
+          name: 'Dragon Ball Z',
+          original_language: 'ja',
+          origin_country: ['JP'],
+          genres: [{ id: 16, name: 'Animation' }],
+          seasons: [{ season_number: 2, name: 'Season 2', episode_count: 35 }],
+        });
+      }
+      if (url.startsWith('/api/anime/tv/12971')) {
+        return Response.json({ source: null, emnex: true });
+      }
+      if (url === '/api/tv/12971/season/2') {
+        return Response.json({
+          episodes: [{ season_number: 2, episode_number: 1, name: 'Arrival on Namek', air_date: '1990-02-28' }],
+        });
+      }
+      return Response.json({ segments: [] });
+    });
+
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/12971/s2e1')!} controls={makeControls()} />);
+    const cineFrame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('cinesrc.st/embed/tv/12971');
+      expect(node?.src).toContain('s=2&e=1');
+      return node!;
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: cineFrame.contentWindow,
+        data: { type: 'cinesrc:loadedmetadata', duration: 1440 },
+      }));
+    });
+
+    const settingsMenu = container.querySelector('.af-player-tune-btn')!.closest('details')!;
+    settingsMenu.open = true;
+    const emnexBtn = screen.getByRole('button', { name: 'EmnexAnime' });
+    fireEvent.click(emnexBtn);
+
+    await waitFor(() => {
+      expect(container.querySelector('.af-action-feedback')?.textContent).toBe('EmnexAnime mapping unavailable.');
+    });
+    await waitFor(() => {
+      const src = container.querySelector('iframe')?.src ?? '';
+      expect(src).toContain('cinesrc.st/embed/tv/12971');
+      expect(src).toContain('s=2&e=1');
+    });
   });
 });

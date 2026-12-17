@@ -43,8 +43,10 @@ const airingScheduleQuery = `query($id:Int!, $page:Int!) {
   }
 }`;
 let mapping;
+let tvdbMapping;
 let mappingByAnilist;
 let mappingByTmdbShow;
+let tvdbByTmdbShow;
 let mappingEtag = '';
 let mappingExpiry = 0;
 let mappingRequest;
@@ -110,14 +112,54 @@ function indexSourceRules(byAnilist, byTmdbShow, source, rules) {
   }
 }
 
+function recordTvdbLinkForShow(tvdbCandidates, showId, seasonStr, rules) {
+  const seasonNum = Number(seasonStr);
+  if (!Number.isSafeInteger(seasonNum) || seasonNum < 1 || !rules || typeof rules !== 'object') return;
+  const tvdbMatches = [];
+  for (const key of Object.keys(rules)) {
+    const match = tvdbSeasonPattern.exec(key);
+    if (match) tvdbMatches.push({ tvdbId: match[1], tvdbSeason: Number(match[2]) });
+  }
+  if (!tvdbMatches.length) return;
+  let state = tvdbCandidates.get(showId);
+  if (!state) {
+    state = { id: null, confirmed: false, ambiguous: false };
+    tvdbCandidates.set(showId, state);
+  }
+  if (state.ambiguous) return;
+  const distinctIds = new Set(tvdbMatches.map(entry => entry.tvdbId));
+  if (distinctIds.size > 1) {
+    state.ambiguous = true;
+    return;
+  }
+  const [{ tvdbId, tvdbSeason }] = tvdbMatches;
+  if (state.id && state.id !== tvdbId) {
+    state.ambiguous = true;
+    return;
+  }
+  state.id = tvdbId;
+  if (tvdbMatches.length === 1 && tvdbSeason === seasonNum) {
+    state.confirmed = true;
+  }
+}
+
 function buildMappingIndexes(entries) {
   const byAnilist = new Map();
   const byTmdbShow = new Map();
+  const tvdbCandidates = new Map();
   for (const [descriptor, rules] of entries) {
     const source = tmdbDescriptorPattern.exec(descriptor);
-    if (source) indexSourceRules(byAnilist, byTmdbShow, source, rules);
+    if (!source) continue;
+    indexSourceRules(byAnilist, byTmdbShow, source, rules);
+    if (source[1] === 'show' && source[3]) recordTvdbLinkForShow(tvdbCandidates, source[2], source[3], rules);
   }
-  return { byAnilist, byTmdbShow };
+  const tvdbLinks = new Map();
+  for (const [showId, state] of tvdbCandidates) {
+    if (!state.ambiguous && state.confirmed && state.id) {
+      tvdbLinks.set(showId, state.id);
+    }
+  }
+  return { byAnilist, byTmdbShow, tvdbByTmdbShow: tvdbLinks };
 }
 
 export async function animeDubInfo() {
@@ -271,6 +313,26 @@ export async function animeDubSchedules() {
   return dubSchedulesRequest;
 }
 
+function hydrateMappings(data) {
+  if (!data || typeof data !== 'object') return null;
+  /** @type {Array<[string, any]>} */
+  const tmdbEntries = [];
+  /** @type {Array<[string, any]>} */
+  const tvdbEntries = [];
+  for (const [key, value] of Object.entries(data)) {
+    if (/^tmdb_(?:show|movie):/.test(key)) tmdbEntries.push([key, value]);
+    else if (tvdbSeasonPattern.test(key)) tvdbEntries.push([key, value]);
+  }
+  if (!tmdbEntries.length) return null;
+  mapping = new Map(tmdbEntries);
+  tvdbMapping = new Map(tvdbEntries);
+  const indexes = buildMappingIndexes(tmdbEntries);
+  mappingByAnilist = indexes.byAnilist;
+  mappingByTmdbShow = indexes.byTmdbShow;
+  tvdbByTmdbShow = indexes.tvdbByTmdbShow;
+  return { tmdbEntries, tvdbEntries };
+}
+
 async function animeMappings() {
   if (mapping && Date.now() < mappingExpiry) return mapping;
   mappingRequest ??= (async () => {
@@ -287,30 +349,24 @@ async function animeMappings() {
     }
     const nextEtag = response.headers.get('etag') || '';
     const data = await readJsonWithLimit(response, 25 * 1024 * 1024);
-    const entries = Object.entries(data).filter(([key]) => /^tmdb_(?:show|movie):/.test(key));
-    if (!entries.length) throw new Error('Anime episode mappings are invalid.');
+    const hydrated = hydrateMappings(data);
+    if (!hydrated) throw new Error('Anime episode mappings are invalid.');
     mappingEtag = nextEtag;
-    mapping = new Map(entries);
-    const indexes = buildMappingIndexes(entries);
-    mappingByAnilist = indexes.byAnilist;
-    mappingByTmdbShow = indexes.byTmdbShow;
     mappingExpiry = Date.now() + day;
-    void saveMetadataSnapshot('anime:mappings:v1', Object.fromEntries(entries), mappingEtag);
+    void saveMetadataSnapshot(
+      'anime:mappings:v2',
+      Object.fromEntries([...hydrated.tmdbEntries, ...hydrated.tvdbEntries]),
+      mappingEtag,
+    );
     return mapping;
   })().catch(async error => {
     if (!mapping) {
-      const snapshot = await loadMetadataSnapshot('anime:mappings:v1');
-      if (snapshot?.data && typeof snapshot.data === 'object') {
-        const entries = Object.entries(snapshot.data).filter(([key]) => /^tmdb_(?:show|movie):/.test(key));
-        if (entries.length) {
-          mapping = new Map(entries);
-          const indexes = buildMappingIndexes(entries);
-          mappingByAnilist = indexes.byAnilist;
-          mappingByTmdbShow = indexes.byTmdbShow;
-          mappingEtag = snapshot.etag || '';
-          mappingExpiry = Date.now() + 5 * 60_000;
-          return mapping;
-        }
+      const snapshot = (await loadMetadataSnapshot('anime:mappings:v2'))
+        ?? (await loadMetadataSnapshot('anime:mappings:v1'));
+      if (hydrateMappings(snapshot?.data)) {
+        mappingEtag = snapshot.etag || '';
+        mappingExpiry = Date.now() + 5 * 60_000;
+        return mapping;
       }
       throw error;
     }
@@ -532,26 +588,86 @@ export function applyVirtualAnimeSeasons(details, rawS1Data, vSeasons) {
   };
 }
 
-function resolveSeasonMapping(mappings, type, id, season, episode) {
+function measureTargetsMaxEpisode(targets) {
+  if (!targets || typeof targets !== 'object') return null;
+  let maxEnd = 0;
+  for (const rules of Object.values(targets)) {
+    if (!rules || typeof rules !== 'object') continue;
+    const span = measureSeasonRuleSpan(rules);
+    if (!span) continue;
+    if (!Number.isFinite(span.end)) return null;
+    if (span.end > maxEnd) maxEnd = span.end;
+  }
+  return maxEnd > 0 ? maxEnd : null;
+}
+
+function seasonsAlignWithTvdb(mappings, id, tvdbId, season, seasons) {
+  const tmdbCounts = new Map();
+  for (const entry of seasons) {
+    if (Number.isSafeInteger(entry?.season_number) && entry.season_number > 0) {
+      tmdbCounts.set(entry.season_number, entry.episode_count);
+    }
+  }
+  if (!tmdbCounts.has(season)) return false;
+  for (let k = 1; k < season; k++) {
+    if (mappings.has(`tmdb_show:${id}:s${k}`)) continue;
+    const tmdbCount = tmdbCounts.get(k);
+    const priorTvdb = tvdbMapping?.get(`tvdb_show:${tvdbId}:s${k}`);
+    if (tmdbCount > 0 && priorTvdb) {
+      const tvdbMax = measureTargetsMaxEpisode(priorTvdb);
+      if (tvdbMax !== null && tvdbMax !== tmdbCount) return false;
+    }
+  }
+  return true;
+}
+
+function resolveTvdbFallbackTargets(mappings, id, season, options = {}) {
+  if (!Number.isSafeInteger(season) || season < 1 || !tvdbMapping) return undefined;
+  const inferred = tvdbByTmdbShow?.get(String(id)) ?? null;
+  const explicitNum = Number(options?.tvdbId);
+  const explicit = Number.isSafeInteger(explicitNum) && explicitNum > 0 ? String(explicitNum) : null;
+  if (inferred && explicit && inferred !== explicit) return undefined;
+  const tvdbId = inferred ?? explicit;
+  if (!tvdbId) return undefined;
+  const tvdbTargets = tvdbMapping.get(`tvdb_show:${tvdbId}:s${season}`);
+  if (!tvdbTargets) return undefined;
+  const tmdbPrefix = `tmdb_show:${id}:`;
+  const expectedKey = `${tmdbPrefix}s${season}`;
+  if (Object.keys(tvdbTargets).some(key => key.startsWith(tmdbPrefix) && key !== expectedKey)) {
+    return undefined;
+  }
+  if (Array.isArray(options?.seasons) && options.seasons.length > 0) {
+    if (!seasonsAlignWithTvdb(mappings, id, tvdbId, season, options.seasons)) return undefined;
+  } else if (!inferred) {
+    return undefined;
+  }
+  return tvdbTargets;
+}
+
+function resolveSeasonMapping(mappings, type, id, season, episode, options = {}) {
   if (type !== 'tv') return { targets: mappings.get(`tmdb_movie:${id}`), episode };
   const direct = mappings.get(`tmdb_show:${id}:s${season}`);
   if (direct) return { targets: direct, episode };
   const s1Targets = mappings.get(`tmdb_show:${id}:s1`);
   const vSeasons = virtualSeasonsFromTargets(s1Targets);
-  const vSeason = vSeasons?.find(entry => entry.season === season);
-  if (!vSeason) return { targets: undefined, episode };
-  const absEpisode = vSeason.start + episode - 1;
-  if (absEpisode > vSeason.end) return { targets: undefined, episode };
-  return { targets: s1Targets, episode: absEpisode };
+  if (vSeasons) {
+    const vSeason = vSeasons.find(entry => entry.season === season);
+    if (!vSeason) return { targets: undefined, episode };
+    const absEpisode = vSeason.start + episode - 1;
+    return absEpisode <= vSeason.end ? { targets: s1Targets, episode: absEpisode } : { targets: undefined, episode };
+  }
+  const fallback = resolveTvdbFallbackTargets(mappings, id, season, options);
+  if (fallback) return { targets: fallback, episode };
+  return { targets: undefined, episode };
 }
 
-export async function animeSource(type, id, season, episode) {
-  const { targets, episode: resolvedEp } = resolveSeasonMapping(await animeMappings(), type, id, season, episode);
+export async function animeSource(type, id, season, episode, options) {
+  const { targets, episode: resolvedEp } = resolveSeasonMapping(await animeMappings(), type, id, season, episode, options);
   return matchAnimeEpisode(targets, resolvedEp);
 }
 
-export async function animeStreamSource(type, id, season, episode) {
-  const { targets, episode: resolvedEp } = resolveSeasonMapping(await animeMappings(), type, id, season, episode);
+export async function animeStreamSource(type, id, season, episode, options) {
+  const { targets, episode: resolvedEp } = resolveSeasonMapping(await animeMappings(), type, id, season, episode, options);
   const anilist = matchAnimeEpisode(targets, resolvedEp, 'anilist', { allowCompiled: true });
   if (anilist) return { ...anilist, idType: 'anilist' };
   const mal = matchAnimeEpisode(targets, resolvedEp, 'mal', { allowCompiled: true });
@@ -559,8 +675,8 @@ export async function animeStreamSource(type, id, season, episode) {
   return null;
 }
 
-export async function animeMalSource(type, id, season, episode) {
-  const { targets, episode: resolvedEp } = resolveSeasonMapping(await animeMappings(), type, id, season, episode);
+export async function animeMalSource(type, id, season, episode, options) {
+  const { targets, episode: resolvedEp } = resolveSeasonMapping(await animeMappings(), type, id, season, episode, options);
   const mal = matchAnimeEpisode(targets, resolvedEp, 'mal', { allowCompiled: true });
   if (mal) return { malId: mal.id, episode: mal.episode };
   const anilist = matchAnimeEpisode(targets, resolvedEp, 'anilist', { allowCompiled: true });
@@ -858,7 +974,9 @@ async function resolveAnimeSeasonSchedule(id, season, seasonData, now = new Date
   if (!seasonData.episodes.some(episode => !episode.air_date || episode.air_date >= today)) {
     return { season: seasonData, changed: false, airingAt: new Map() };
   }
-  const targets = (await animeMappings()).get(`tmdb_show:${id}:s${sourceSeason}`);
+  const mappings = await animeMappings();
+  const targets = mappings.get(`tmdb_show:${id}:s${sourceSeason}`)
+    ?? (episodeOffset === 0 ? resolveTvdbFallbackTargets(mappings, id, sourceSeason) : undefined);
   if (!targets) return { season: seasonData, changed: false, airingAt: new Map() };
   const anilistIds = new Set();
   for (const episode of seasonData.episodes) {
@@ -882,7 +1000,8 @@ export async function enrichAnimeSeason(id, season, seasonData, now = new Date()
     animeDubInfo().catch(() => ({ dubbed: new Set(), incomplete: new Set() })),
     animeDubSchedules().catch(() => ({ feedByAnilist: new Map(), feedByMal: new Map(), schedByAnilist: new Map(), schedByMal: new Map() })),
   ]);
-  const targets = mappings?.get(`tmdb_show:${id}:s${sourceSeason}`);
+  const targets = mappings?.get(`tmdb_show:${id}:s${sourceSeason}`)
+    ?? (mappings && episodeOffset === 0 ? resolveTvdbFallbackTargets(mappings, id, sourceSeason) : undefined);
   if (!targets) return subResult.season;
   return applyAnimeDubSchedule(subResult.season, targets, { dubInfo, dubSchedules }, { episodeOffset, now }).season;
 }

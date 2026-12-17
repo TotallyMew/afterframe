@@ -5,6 +5,7 @@ process.env.AFTERFRAME_DB = ':memory:';
 delete process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
 const { cacheMetadata } = await import('../catalog/metadata.mjs');
 const { setTmdbCredential } = await import('../catalog/tmdb.mjs');
+const { animeMalSource } = await import('../catalog/anime.mjs');
 const { handleApi } = await import('../server.mjs');
 
 const mappingFixture = {
@@ -19,6 +20,44 @@ const mappingFixture = {
   },
   'tmdb_show:11841:s0': {
     'anilist:924': { '1': '1-43|-43' },
+  },
+  'tmdb_show:12971:s1': {
+    'anilist:813': { '1-39': '1-39' },
+    'mal:813': { '1-39': '1-39' },
+    'tvdb_show:81472:s1': { '1-39': '1-39' },
+  },
+  'tvdb_show:81472:s0': {
+    'anilist:894': { '1': '1' },
+  },
+  'tvdb_show:81472:s1': {
+    'anilist:813': { '1-39': '1-39' },
+    'mal:813': { '1-39': '1-39' },
+    'tmdb_show:12971:s1': { '1-39': '1-39' },
+  },
+  'tvdb_show:81472:s2': {
+    'anilist:813': { '1-35': '40-74' },
+    'mal:813': { '1-35': '40-74' },
+  },
+  'tvdb_show:81472:s3': {
+    'anilist:813': { '1-33': '75-107' },
+  },
+  'tmdb_show:9157:s1': {
+    'anilist:2391': { '1-24': '1-24' },
+    'tvdb_show:157211:s1': { '1-12': '1-12' },
+  },
+  'tvdb_show:157211:s2': {
+    'anilist:2391': { '1-12': '1-12' },
+    'tmdb_show:9157:s1': { '1-12': '13-24' },
+  },
+  'tmdb_show:99887:s1': {
+    'anilist:55443': { '1-25': '1-25' },
+    'tvdb_show:55443:s1': { '1-25': '1-25' },
+  },
+  'tvdb_show:55443:s2': {
+    'anilist:55443': { '1-25': '26-50' },
+  },
+  'tvdb_show:55443:s3': {
+    'anilist:55443': { '1-24': '51-74' },
   },
 };
 
@@ -66,6 +105,70 @@ test('compiled-episode negative ratios with 1:1 AniDB reference resolve streams 
   assert.deepEqual(body.source, { id: 21804, episode: 5, idType: 'anilist' });
 
   await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/11841?s=0&e=1'));
+  assert.equal(status, 200);
+  assert.equal(body.source, null);
+});
+
+test('falls back to aligned TVDB season mappings for Dragon Ball Z S2+ while rejecting specials, remaps, and mismatched splits', async t => {
+  setTmdbCredential('fixture-credential');
+  t.mock.method(globalThis, 'fetch', async input => {
+    if (String(input).includes('anibridge-mappings')) return Response.json(mappingFixture);
+    return Response.json({});
+  });
+
+  await cacheMetadata('title:v2:tv:12971:', 60000, async () => ({
+    id: 12971, name: 'Dragon Ball Z', original_language: 'ja', origin_country: ['JP'],
+    genres: [{ id: 16 }], first_air_date: '1989-04-26', number_of_episodes: 291,
+    external_ids: { tvdb_id: 81472 },
+    seasons: [
+      { season_number: 0, episode_count: 10 },
+      { season_number: 1, episode_count: 39 },
+      { season_number: 2, episode_count: 35 },
+      { season_number: 3, episode_count: 33 },
+    ],
+  }), true);
+
+  await cacheMetadata('title:v2:tv:9157:', 60000, async () => ({
+    id: 9157, name: 'Remapped S1 Show', original_language: 'ja', origin_country: ['JP'],
+    genres: [{ id: 16 }], first_air_date: '2007-01-01', number_of_episodes: 24,
+    external_ids: { tvdb_id: 157211 },
+    seasons: [
+      { season_number: 1, episode_count: 24 },
+      { season_number: 2, episode_count: 12 },
+    ],
+  }), true);
+
+  await cacheMetadata('title:v2:tv:99887:', 60000, async () => ({
+    id: 99887, name: 'Mismatched Split Show', original_language: 'ja', origin_country: ['JP'],
+    genres: [{ id: 16 }], first_air_date: '2010-01-01', number_of_episodes: 99,
+    external_ids: { tvdb_id: 55443 },
+    seasons: [
+      { season_number: 1, episode_count: 25 },
+      { season_number: 2, episode_count: 50 },
+      { season_number: 3, episode_count: 24 },
+    ],
+  }), true);
+
+  let status;
+  let body;
+  const response = { writeHead(code) { status = code; }, end(chunk) { body = JSON.parse(chunk); } };
+
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/12971?s=2&e=1'));
+  assert.equal(status, 200);
+  assert.deepEqual(body.source, { id: 813, episode: 40, idType: 'anilist' });
+
+  const malSource = await animeMalSource('tv', '12971', 2, 1);
+  assert.deepEqual(malSource, { malId: 813, episode: 40 });
+
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/12971?s=0&e=1'));
+  assert.equal(status, 200);
+  assert.equal(body.source, null);
+
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/9157?s=2&e=1'));
+  assert.equal(status, 200);
+  assert.equal(body.source, null);
+
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/99887?s=3&e=1'));
   assert.equal(status, 200);
   assert.equal(body.source, null);
 });

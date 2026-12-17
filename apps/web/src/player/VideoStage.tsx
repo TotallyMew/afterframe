@@ -360,6 +360,7 @@ export function VideoStage({
   const triedCineServersRef = useRef(initialCineState.tried);
   const failedCineServersRef = useRef(initialCineState.failed);
   const allSourcesFailedRef = useRef(false);
+  const manualSwitchProviderRef = useRef<AnimeProvider | null>(null);
   const resetEmnexForSwitchRef = useRef<() => void>(() => {});
   const adjacentRef = useRef(adjacent);
   adjacentRef.current = adjacent;
@@ -429,9 +430,16 @@ export function VideoStage({
 
   const confirmProviderWorking = useCallback((working: AnimeProvider) => {
     if (providerRef.current === working && !allSourcesFailedRef.current) {
+      if (manualSwitchProviderRef.current === working) manualSwitchProviderRef.current = null;
       onProviderChange(working);
     }
   }, [onProviderChange]);
+
+  const showFeedback = useCallback((label: string) => {
+    clearTimeout(actionFeedbackTimerRef.current);
+    setActionFeedback(prev => ({ label, nonce: (prev?.nonce ?? 0) + 1 }));
+    actionFeedbackTimerRef.current = window.setTimeout(() => setActionFeedback(null), 900);
+  }, []);
 
   const selectProvider = useCallback((next: AnimeProvider) => {
     if (providerRef.current === next) return;
@@ -476,6 +484,11 @@ export function VideoStage({
 
   const failCurrentProvider = useCallback((failedProvider: AnimeProvider, reason?: string) => {
     if (providerRef.current !== failedProvider || allSourcesFailedRef.current) return;
+    const wasManualSwitch = manualSwitchProviderRef.current === failedProvider;
+    if (wasManualSwitch) {
+      manualSwitchProviderRef.current = null;
+      showFeedback(reason || `${animePlayers[failedProvider].label} is unavailable for this episode.`);
+    }
     failedProvidersRef.current.add(failedProvider);
     const next = nextUntriedProvider(failedProvider, failedProvidersRef.current, eligibleProvidersRef.current);
     if (next) {
@@ -494,7 +507,7 @@ export function VideoStage({
       canRetry: true,
     });
     onProviderChange(null);
-  }, [selectProvider, onProviderChange]);
+  }, [selectProvider, onProviderChange, showFeedback]);
 
   const handleSelectProvider = useCallback((next: AnimeProvider) => {
     if (providerRef.current === next) return;
@@ -512,15 +525,10 @@ export function VideoStage({
         setCineServerOverride(null);
       }
     }
+    manualSwitchProviderRef.current = next;
     setEmbedStatus({ message: `Switching to ${animePlayers[next].label}…`, canRetry: false });
     selectProvider(next);
   }, [onProviderControlsChange, selectProvider]);
-
-  const showFeedback = useCallback((label: string) => {
-    clearTimeout(actionFeedbackTimerRef.current);
-    setActionFeedback(prev => ({ label, nonce: (prev?.nonce ?? 0) + 1 }));
-    actionFeedbackTimerRef.current = window.setTimeout(() => setActionFeedback(null), 900);
-  }, []);
 
   const positionNativeCaptions = useCallback(() => {
     if (useMobileSheets) return;

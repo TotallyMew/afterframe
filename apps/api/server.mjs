@@ -492,7 +492,11 @@ async function handleAnimeSourceRoute(match, searchParams, send) {
   }
   try {
     const episodeNumber = type === 'tv' ? Number(episode) : 1;
-    return send(200, { source: await animeStreamSource(type, id, Number(season), episodeNumber), emnex: hasEmnexKey() });
+    const source = await animeStreamSource(type, id, Number(season), episodeNumber, {
+      tvdbId: title?.external_ids?.tvdb_id,
+      seasons: title?.seasons,
+    });
+    return send(200, { source, emnex: hasEmnexKey() });
   } catch {
     return send(502, { error: 'The anime player is temporarily unavailable.' });
   }
