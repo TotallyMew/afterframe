@@ -6,6 +6,8 @@ export function EmbedNoticeBar({
   embedStatus,
   streamMeta,
   fallbackNotice,
+  sourceOptions,
+  onSelectProvider,
   onReturnToAfterframeControls,
 }: Readonly<{
   provider: AnimeProvider;
@@ -13,6 +15,8 @@ export function EmbedNoticeBar({
   embedStatus: { message: string; canRetry: boolean };
   streamMeta?: string;
   fallbackNotice?: string;
+  sourceOptions?: readonly AnimeProvider[];
+  onSelectProvider?: (next: AnimeProvider) => void;
   onReturnToAfterframeControls?: () => void;
 }>) {
   const isExternalControls = provider === 'aniflow' || provider === 'binge' || (provider === 'cinesrc' && providerControls);
@@ -26,6 +30,8 @@ export function EmbedNoticeBar({
           ? `${animePlayers[provider].label} handles playback controls for this stream.`
           : `Streaming via ${animePlayers[provider].label}.`
     );
+  const hasSourceSwitcher = Boolean(sourceOptions && sourceOptions.length > 1 && onSelectProvider);
+  const hasReturnAction = provider === 'cinesrc' && providerControls && Boolean(onReturnToAfterframeControls);
 
   return <div className="af-embed-notice" data-mode={isExternalControls ? 'external' : 'afterframe'}>
     <div className="af-embed-notice-info">
@@ -34,11 +40,28 @@ export function EmbedNoticeBar({
       </span>
       <output className="af-embed-notice-text">{detail}</output>
     </div>
-    {provider === 'cinesrc' && providerControls && onReturnToAfterframeControls && (
+    {(hasSourceSwitcher || hasReturnAction) && (
       <div className="af-actions af-source-actions">
-        <button type="button" className="af-button af-secondary af-source-btn" onClick={onReturnToAfterframeControls}>
-          Return to Afterframe controls
-        </button>
+        {hasSourceSwitcher && (
+          <div className="af-source-switcher" role="group" aria-label="Video source">
+            {sourceOptions!.map(option => (
+              <button
+                key={option}
+                type="button"
+                className="af-button af-secondary af-source-btn"
+                aria-pressed={provider === option}
+                onClick={() => onSelectProvider!(option)}
+              >
+                {animePlayers[option].label}
+              </button>
+            ))}
+          </div>
+        )}
+        {hasReturnAction && (
+          <button type="button" className="af-button af-secondary af-source-btn" onClick={onReturnToAfterframeControls}>
+            Return to Afterframe controls
+          </button>
+        )}
       </div>
     )}
   </div>;

@@ -200,6 +200,10 @@ export function VideoStage({
   );
   const eligibleProvidersRef = useRef(eligibleProviders);
   eligibleProvidersRef.current = eligibleProviders;
+  const manualSourceOptions = useMemo<AnimeProvider[]>(
+    () => (media.embed ? eligibleProviders.filter(entry => entry !== 'binge') : []),
+    [media.embed, eligibleProviders],
+  );
   const initialSelectedProvider = pickInitialProvider(initialProvider, eligibleProviders);
 
   const prefs = controls.library.preferences;
@@ -491,6 +495,26 @@ export function VideoStage({
     });
     onProviderChange(null);
   }, [selectProvider, onProviderChange]);
+
+  const handleSelectProvider = useCallback((next: AnimeProvider) => {
+    if (providerRef.current === next) return;
+    if (settingsMenuRef.current) settingsMenuRef.current.open = false;
+    if (providerRef.current === 'emnex') resetEmnexForSwitchRef.current();
+    failedProvidersRef.current.delete(next);
+    allSourcesFailedRef.current = false;
+    setAllSourcesFailed(false);
+    if (next === 'cinesrc') {
+      onProviderControlsChange(false);
+      if (CINESRC_BACKUP_SERVERS.every(server => triedCineServersRef.current.has(server))) {
+        triedCineServersRef.current.clear();
+        failedCineServersRef.current.clear();
+        cineServerOverrideRef.current = null;
+        setCineServerOverride(null);
+      }
+    }
+    setEmbedStatus({ message: `Switching to ${animePlayers[next].label}…`, canRetry: false });
+    selectProvider(next);
+  }, [onProviderControlsChange, selectProvider]);
 
   const showFeedback = useCallback((label: string) => {
     clearTimeout(actionFeedbackTimerRef.current);
@@ -1805,6 +1829,9 @@ export function VideoStage({
       onEmnexAudioChange={handleEmnexAudioChange}
       onEmnexServerChange={handleEmnexServerChange}
       onHlsLevelChange={handleHlsLevelChange}
+      provider={provider}
+      sourceOptions={manualSourceOptions}
+      onSelectProvider={handleSelectProvider}
       onOpenSettings={loadEmnexServers}
       onOpenProviderSources={isCineSrc ? () => { if (settingsMenuRef.current) settingsMenuRef.current.open = false; reloadCineWithControls(true); } : undefined}
       onTogglePip={togglePip}
@@ -2185,6 +2212,8 @@ export function VideoStage({
       embedStatus={embedStatus}
       streamMeta={emnexStreamMeta}
       fallbackNotice={isEmnex ? emnexFallbackNotice : undefined}
+      sourceOptions={manualSourceOptions}
+      onSelectProvider={handleSelectProvider}
       onReturnToAfterframeControls={isCineSrc && providerControls ? () => reloadCineWithControls(false) : undefined}
     />}
   </>;

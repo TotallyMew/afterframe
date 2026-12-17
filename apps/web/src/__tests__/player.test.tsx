@@ -2330,4 +2330,79 @@ describe('PlayerPage regressions', () => {
     await act(async () => { vi.advanceTimersByTime(35_000); });
     expect(container.querySelector('iframe')?.src).toContain('api.aniflow.cc/embed/movie/550');
   });
+
+  it('excludes foreign and last-two CineSrc backup servers and lets users switch manually between CineSrc and AniFlow while preserving timestamp', async () => {
+    expect(CINESRC_BACKUP_SERVERS).not.toContain('tempest');
+    expect(CINESRC_BACKUP_SERVERS).not.toContain('thunder');
+    expect(CINESRC_BACKUP_SERVERS).not.toContain('paris');
+    expect(CINESRC_BACKUP_SERVERS).not.toContain('brisa');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
+      String(input).startsWith('/api/movie/550')
+        ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
+        : { segments: [] },
+    ));
+
+    const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={makeControls()} />);
+    const cineFrame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('cinesrc.st/embed/movie/550');
+      return node!;
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: cineFrame.contentWindow,
+        data: { type: 'cinesrc:loadedmetadata', duration: 8340 },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://cinesrc.st',
+        source: cineFrame.contentWindow,
+        data: { type: 'cinesrc:timeupdate', currentTime: 420, duration: 8340 },
+      }));
+    });
+
+    // Settings source switcher shows CineSrc (pressed) and AniFlow, without BingeAPI
+    const settingsMenu = container.querySelector('.af-player-tune-btn')!.closest('details')!;
+    settingsMenu.open = true;
+    const cineBtn = screen.getByRole('button', { name: 'CineSrc' });
+    const aniBtn = screen.getByRole('button', { name: 'AniFlow' });
+    expect(cineBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(aniBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'BingeAPI' })).toBeNull();
+
+    // Switching manually to AniFlow preserves current timestamp (420s)
+    fireEvent.click(aniBtn);
+    const aniFrame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('api.aniflow.cc/embed/movie/550');
+      return node!;
+    });
+    expect(new URL(aniFrame.src).searchParams.get('startAt')).toBe('420');
+
+    // AniFlow renders EmbedNoticeBar with source switcher -> switching back to CineSrc preserves updated timestamp (450s)
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://api.aniflow.cc',
+        source: aniFrame.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { type: 'time', currentTime: 450, duration: 8340, paused: false } },
+      }));
+    });
+
+    const noticeAniBtn = screen.getByRole('button', { name: 'AniFlow' });
+    const noticeCineBtn = screen.getByRole('button', { name: 'CineSrc' });
+    expect(noticeAniBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(noticeCineBtn.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(noticeCineBtn);
+    const restoredCineFrame = await waitFor(() => {
+      const node = container.querySelector('iframe');
+      expect(node?.src).toContain('cinesrc.st/embed/movie/550');
+      return node!;
+    });
+    const restoredUrl = new URL(restoredCineFrame.src);
+    expect(restoredUrl.searchParams.get('t')).toBe('450');
+    expect(restoredUrl.searchParams.get('controls')).toBe('false');
+  });
 });

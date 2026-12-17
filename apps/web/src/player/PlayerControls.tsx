@@ -12,7 +12,7 @@ import { PlayerGlyph } from './PlayerGlyph';
 import { PlayerPortal, PlayerScrollArea } from './PlayerViewport';
 import { formatClock } from './route';
 import { SubtitleMenu, type CaptionStyle, type TrackTimingComparison } from './SubtitleMenu';
-import { segmentNames, speedOptions, type ActiveMedia, type EmnexAvailableTypes, type EmnexServerOption, type VideoWithAudioTracks } from './types';
+import { animePlayers, segmentNames, speedOptions, type ActiveMedia, type AnimeProvider, type EmnexAvailableTypes, type EmnexServerOption, type VideoWithAudioTracks } from './types';
 
 interface PlayerControlsProps {
   media: ActiveMedia;
@@ -80,6 +80,9 @@ interface PlayerControlsProps {
   onEmnexAudioChange?: (audio: 'sub' | 'dub') => void;
   onEmnexServerChange?: (server: string) => void;
   onHlsLevelChange?: (level: number) => void;
+  provider?: AnimeProvider;
+  sourceOptions?: readonly AnimeProvider[];
+  onSelectProvider?: (next: AnimeProvider) => void;
   onOpenSettings?: () => void;
   onOpenProviderSources?: () => void;
   onTogglePip?: () => void;
@@ -221,6 +224,8 @@ function PlayerSettingsBody({
   hlsLevel,
   speed,
   partyLocked,
+  provider,
+  sourceOptions,
   controls,
   nativeAudioTracks,
   videoRef,
@@ -228,6 +233,7 @@ function PlayerSettingsBody({
   onEmnexAudioChange,
   onEmnexServerChange,
   onHlsLevelChange,
+  onSelectProvider,
   onOpenProviderSources,
 }: Readonly<{
   media: ActiveMedia;
@@ -241,6 +247,8 @@ function PlayerSettingsBody({
   hlsLevel?: number;
   speed: number;
   partyLocked?: boolean;
+  provider?: AnimeProvider;
+  sourceOptions?: readonly AnimeProvider[];
   controls: LibraryControls;
   nativeAudioTracks: { index: number; label: string; language: string; enabled: boolean }[];
   videoRef: RefObject<VideoWithAudioTracks | null>;
@@ -248,6 +256,7 @@ function PlayerSettingsBody({
   onEmnexAudioChange?: (audio: 'sub' | 'dub') => void;
   onEmnexServerChange?: (server: string) => void;
   onHlsLevelChange?: (level: number) => void;
+  onSelectProvider?: (next: AnimeProvider) => void;
   onOpenProviderSources?: () => void;
 }>) {
   const prefs = controls.library.preferences;
@@ -262,6 +271,21 @@ function PlayerSettingsBody({
         {speedOptions.map(val => <button key={val} type="button" aria-pressed={speed === val} disabled={partyLocked} title={partyLocked ? 'Host-only controls' : undefined} onClick={() => onSpeedChange(val)}>{`${val}×`}</button>)}
       </div>
     </div>
+    {sourceOptions && sourceOptions.length > 1 && onSelectProvider && <div>
+      <p className="af-meta">Source</p>
+      <div className="af-player-choice-group" role="group" aria-label="Video source">
+        {sourceOptions.map(opt => (
+          <button
+            key={opt}
+            type="button"
+            aria-pressed={provider === opt}
+            onClick={() => onSelectProvider(opt)}
+          >
+            {animePlayers[opt].label}
+          </button>
+        ))}
+      </div>
+    </div>}
     {isEmnex && <EmnexSettingsSection
       emnexAudio={emnexAudio}
       emnexAvailableTypes={emnexAvailableTypes}
@@ -680,7 +704,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
     onRevealControls, onScrubStart, onSeekChange, onSeekHover, onSeekPreviewClear,
     onSendCommand, onJumpPlayback, onUpdateAudio, onCloseOtherMenus, onOpenSubtitles, onTurnOffSubtitles,
     onEnableNativeSubtitles, onSelectSubLang, onChooseSubTrack, onChangeCaptionStyle, onSpeedChange,
-    onEmnexAudioChange, onEmnexServerChange, onHlsLevelChange, onOpenSettings,
+    onEmnexAudioChange, onEmnexServerChange, onHlsLevelChange, provider, sourceOptions, onSelectProvider, onOpenSettings,
     onOpenProviderSources, onTogglePip, onToggleTheatre, onToggleEpisodes, onToggleFullscreen, onNavigateEpisode,
     partyLocked, partyHostName, onPartyResync,
   } = props;
@@ -816,6 +840,8 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
             hlsLevel={hlsLevel}
             speed={speed}
             partyLocked={partyLocked}
+            provider={provider}
+            sourceOptions={sourceOptions}
             controls={controls}
             nativeAudioTracks={nativeAudioTracks}
             videoRef={videoRef}
@@ -823,6 +849,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
             onEmnexAudioChange={onEmnexAudioChange}
             onEmnexServerChange={onEmnexServerChange}
             onHlsLevelChange={onHlsLevelChange}
+            onSelectProvider={onSelectProvider ? next => { setSettingsSheetOpen(false); onSelectProvider(next); } : undefined}
             onOpenProviderSources={onOpenProviderSources ? () => { setSettingsSheetOpen(false); onOpenProviderSources(); } : undefined}
           />
         </PlayerSettingsMenu>

@@ -1201,12 +1201,18 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   color: var(--af-gold);
 }
 .af-source-actions { gap: 6px; }
+.af-source-switcher { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .af-source-btn {
   min-block-size: 30px;
   padding: 4px 10px;
   border-radius: var(--af-radius);
   font-size: var(--af-type-caption);
   font-weight: 500;
+}
+.af-source-btn[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--af-selection) 55%, transparent);
+  background: var(--af-selection-fill);
+  color: var(--af-selection);
 }
 
 .af-video-buffering { position: absolute; z-index: 3; top: 50%; left: 50%; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 12px; color: var(--af-ink); font-size: var(--af-type-caption); pointer-events: none; }
