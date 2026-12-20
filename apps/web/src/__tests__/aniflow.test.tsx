@@ -81,7 +81,7 @@ describe('AniFlow integration', () => {
     expect(onStatus).toHaveBeenCalledTimes(calls);
   });
 
-  it('clears the connection timeout once ready so waiting for user play never shows an error overlay', async () => {
+  it('clears the connection timeout for loaded media even when waiting for user play', async () => {
     vi.useFakeTimers();
     const frameRef = createRef<HTMLIFrameElement>();
     const onStatus = vi.fn();
@@ -89,7 +89,7 @@ describe('AniFlow integration', () => {
     await act(async () => {});
     act(() => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://api.aniflow.cc', source: frameRef.current!.contentWindow,
-      data: { type: 'PLAYER_EVENT', data: { type: 'ready' } },
+      data: { type: 'PLAYER_EVENT', data: { type: 'status', currentTime: 0, duration: 2622, paused: true } },
     })));
     expect(onStatus).toHaveBeenLastCalledWith({ message: '', canRetry: false });
     act(() => vi.advanceTimersByTime(60_000));

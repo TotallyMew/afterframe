@@ -617,7 +617,8 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       }, 8000);
       failTimer = window.setTimeout(() => {
         const failedServer = sourceIdRef.current;
-        if (failedServer && onRotateCineServer(failedServer)) return;
+        // The default server can hang before CineSrc sends its first sourceused event.
+        if (onRotateCineServer(failedServer)) return;
         cineSrcServers.delete(media.item.key);
         onProviderFail('cinesrc', 'CineSrc timed out.');
       }, 20000);

@@ -126,6 +126,9 @@ describe('PlayerPage regressions', () => {
     act(() => vi.advanceTimersByTime(11_999));
     expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
     await act(async () => vi.advanceTimersByTime(1));
+    expect(container.querySelector('iframe')?.src).toContain('lastserver=light');
+    // Two completely silent frames must not cost a timeout per backup.
+    await act(async () => vi.advanceTimersByTime(20_000));
     const frame = container.querySelector('iframe')!;
     expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
     expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
@@ -2094,6 +2097,34 @@ describe('PlayerPage regressions', () => {
     }
   });
 
+  it('retries the same episode on Light when CineSrc times out before naming a server', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
+      String(input).startsWith('/api/tv/53425')
+        ? { id: 53425, name: 'Wayward Pines', original_language: 'en', genres: [], episodes: [] }
+        : { segments: [] },
+    ));
+    vi.useFakeTimers();
+    const { container } = render(<PlayerPage route={parsePlayerRoute('tv/53425/s2e1')!} controls={makeControls()} />);
+    await act(async () => {});
+    const first = container.querySelector('iframe')!;
+    expect(first.src).not.toContain('lastserver=');
+    await act(async () => vi.advanceTimersByTime(20_000));
+    const backup = container.querySelector('iframe')!;
+    expect(backup).not.toBe(first);
+    const url = new URL(backup.src);
+    expect(url.pathname).toBe('/embed/tv/53425');
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ s: '2', e: '1', prioritize: 'true', lastserver: 'light' });
+    const send = (data: Record<string, unknown>) => act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: url.origin, source: backup.contentWindow, data,
+    })));
+    send({ type: 'cinesrc:sourceused', sourceId: 'light' });
+    send({ type: 'cinesrc:loadedmetadata', duration: 2622 });
+    send({ type: 'cinesrc:timeupdate', currentTime: 1, duration: 2622 });
+    send({ type: 'cinesrc:timeupdate', currentTime: 2, duration: 2622 });
+    expect(preferredCineServerFor('tv-53425')).toBe('light');
+    expect(container.querySelector('.af-embed-loading')).toBeNull();
+  });
+
   it('rotates through CineSrc backup servers when the default server deadlocks and remembers the healthy backup server', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
@@ -2280,11 +2311,11 @@ describe('PlayerPage regressions', () => {
     expect(frame.src).toContain('lastserver=erebus');
   });
 
-  it('falls back to AniFlow after exhausting all CineSrc backup servers and clears AniFlow overlay on status events', async () => {
+  it('exposes AniFlow controls but falls through to BingeAPI if the playlist never loads', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
       String(input).startsWith('/api/movie/550')
         ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
-        : { segments: [] },
+        : { segments: [], providers: { binge: true } },
     ));
 
     vi.useFakeTimers();
@@ -2314,21 +2345,22 @@ describe('PlayerPage regressions', () => {
     frame = container.querySelector('iframe')!;
     expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
 
-    // AniFlow replying with status clears loading overlay immediately and prevents 30s timeout
-    act(() => {
+    // A ready message and repeated 0:00 / 0:00 responses do not prove media availability.
+    const aniMessage = (type: string) => act(() => {
       window.dispatchEvent(new MessageEvent('message', {
-        origin: 'https://api.aniflow.cc',
-        source: frame.contentWindow,
-        data: {
-          type: 'PLAYER_EVENT',
-          data: { type: 'status', currentTime: 0, duration: 0, paused: true },
-        },
+        origin: 'https://api.aniflow.cc', source: frame.contentWindow,
+        data: { type: 'PLAYER_EVENT', data: { type, currentTime: 0, duration: 0, paused: true } },
       }));
     });
+    aniMessage('ready');
     expect(container.querySelector('.af-embed-loading')).toBeNull();
-
-    await act(async () => { vi.advanceTimersByTime(35_000); });
-    expect(container.querySelector('iframe')?.src).toContain('api.aniflow.cc/embed/movie/550');
+    for (let i = 0; i < 14; i++) {
+      act(() => vi.advanceTimersByTime(2000));
+      aniMessage('status');
+    }
+    expect(container.querySelector('iframe')).toBe(frame);
+    await act(async () => { vi.advanceTimersByTime(2000); });
+    expect(container.querySelector('iframe')?.src).toContain('bingeapi.st/embed/movie/550');
   });
 
   it('excludes foreign and last-two CineSrc backup servers and lets users switch manually between CineSrc and AniFlow while preserving timestamp', async () => {

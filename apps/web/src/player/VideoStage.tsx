@@ -393,6 +393,9 @@ export function VideoStage({
   const lastUserCommandAtRef = useRef(0);
 
   const rotateCineServer = useCallback((failedServerId: string | null): boolean => {
+    // If even the explicitly requested backup never identifies itself, move on to
+    // another provider instead of waiting out the entire server list.
+    if (!failedServerId && cineServerOverrideRef.current) return false;
     const pos = positionRef.current;
     if (pos.duration > 0 && !endedRef.current) {
       const pending = seekTargetRef.current !== null && performance.now() - seekStartedRef.current < 1800
@@ -421,6 +424,7 @@ export function VideoStage({
     );
     if (!candidate) return false;
     triedCineServersRef.current.add(candidate);
+    sourceIdRef.current = null;
     cineServerOverrideRef.current = candidate;
     setCineServerOverride(candidate);
     const serverLabel = candidate.charAt(0).toUpperCase() + candidate.slice(1);
@@ -2103,7 +2107,7 @@ export function VideoStage({
             failCurrentProvider(providerRef.current, status.message);
             return;
           }
-          if (!status.message) confirmProviderWorking(providerRef.current);
+          if (!status.message && provider === 'binge') confirmProviderWorking(provider);
           setEmbedStatus(status);
           setPictureVisible(!status.message);
         }}

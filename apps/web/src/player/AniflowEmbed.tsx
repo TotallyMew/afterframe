@@ -124,11 +124,16 @@ export function AniflowEmbed({
       const validPosition = typeof currentTime === 'number' && typeof duration === 'number'
         && Number.isFinite(currentTime) && Number.isFinite(duration) && duration > 0
         && currentTime >= 0 && currentTime <= duration + 0.5;
-      if (validPosition) lastDuration = duration;
-      if (validPosition || name === 'ready' || name === 'play' || name === 'status') {
+      if (validPosition) {
+        lastDuration = duration;
         clearTimeout(timeout);
+      }
+      if (validPosition || name === 'ready' || name === 'play' || name === 'status') {
         callbacks.current.onStatus({ message: '', canRetry: false });
       }
+      // Expose the iframe controls while it loads, but a ready player can still
+      // have a failed playlist. Keep the startup deadline until media is loaded.
+      if (!lastDuration) return;
       const isTerminal = name === 'ended' || name === 'complete';
       const advancing = validPosition && name !== 'seeked' && name !== 'pause' && !isTerminal && lastMediaTime >= 0 && currentTime > lastMediaTime + 0.05;
       let paused: boolean;
