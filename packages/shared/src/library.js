@@ -93,10 +93,14 @@ function collectWatchedSignals(watched, activity, excluded, completedSeries) {
   const finishedEpisodes = new Map();
   for (const [key, entry] of Object.entries(watched || {})) {
     if (entry?.item?.type === 'movie') excluded.add(entry.item.key);
-    if (entry?.item?.type !== 'tv' || !key.startsWith(`${entry.item.key}/`) || key.startsWith(`${entry.item.key}/cinesrc-s0e`)) continue;
-    const count = (finishedEpisodes.get(entry.item.key) || 0) + 1;
-    finishedEpisodes.set(entry.item.key, count);
-    if (entry.item.totalEpisodes > 0 && count === entry.item.totalEpisodes) {
+    if (entry?.item?.type !== 'tv' || !key.startsWith(`${entry.item.key}/`) || isSpecialEpisodeKey(key)) continue;
+    let seen = finishedEpisodes.get(entry.item.key);
+    if (!seen) {
+      seen = new Set();
+      finishedEpisodes.set(entry.item.key, seen);
+    }
+    seen.add(key.replace('/cinesrc-', '/'));
+    if (entry.item.totalEpisodes > 0 && seen.size === entry.item.totalEpisodes) {
       completedSeries.add(entry.item.key);
       excluded.add(entry.item.key);
       addActivity(activity, entry.item, 3, entry.updated);

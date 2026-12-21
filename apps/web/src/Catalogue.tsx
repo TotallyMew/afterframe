@@ -153,7 +153,6 @@ function buildCatalogueQueryParams(
   if (!opts.search) queryParams.set('type', opts.animeReleases ? 'anime' : opts.type);
   if (opts.animeSearch) {
     queryParams.set('type', 'anime');
-    queryParams.delete('category');
   }
   if (opts.releases) {
     queryParams.set('collection', queryParams.get('period') === 'upcoming' ? 'upcoming' : 'new');
@@ -183,7 +182,6 @@ function CatalogueFilterControls({
   params,
   search,
   releases,
-  animeSearch,
   type,
   imdbValue,
   imdbOptions,
@@ -201,7 +199,6 @@ function CatalogueFilterControls({
   params: URLSearchParams;
   search: boolean;
   releases: boolean;
-  animeSearch: boolean;
   type: MediaType;
   imdbValue: string;
   imdbOptions: readonly (readonly [string, string])[];
@@ -250,7 +247,7 @@ function CatalogueFilterControls({
         )}
         <MobileFilterSheet open={mobileFiltersOpen} onOpenChange={onMobileFiltersChange} title="Filters" activeCount={totalFilterCount}>
           <form className="af-mobile-filter-form" ref={formRef} onSubmit={onSubmitMobile}>
-            {!animeSearch && <SelectField label="Genre" name="category" empty="All genres" value={params.get('category') || params.get('genre') || ''} options={genreOptions} />}
+            <SelectField label="Genre" name="category" empty="All genres" value={params.get('category') || params.get('genre') || ''} options={genreOptions} />
             {!releases && <SelectField label="Decade" name="decade" empty="Any decade" value={params.get('decade') || ''} options={decadeOptions} />}
             {!search && <SelectField label="Minimum IMDb rating" name="imdb" empty="Any rating" value={imdbValue} options={imdbOptions} />}
             {!releases && <div className="af-mobile-year-pair">
@@ -269,7 +266,7 @@ function CatalogueFilterControls({
   return (
     <form className="af-field-bar" ref={formRef} onSubmit={onSubmit}>
       {releases && <SelectField label="Premiere window" name="period" value={params.get('period') === 'upcoming' ? 'upcoming' : 'recent'} options={premiereOptions} onChange={changePremiereWindow} />}
-      {!animeSearch && <SelectField label="Genre" name="category" empty="All genres" value={params.get('category') || params.get('genre') || ''} options={genreOptions} />}
+      <SelectField label="Genre" name="category" empty="All genres" value={params.get('category') || params.get('genre') || ''} options={genreOptions} />
       {!releases && <SelectField label="Decade" name="decade" empty="Any decade" value={params.get('decade') || ''} options={decadeOptions} />}
       {!search && <SelectField label="Minimum IMDb rating" name="imdb" empty="Any rating" value={imdbValue} options={imdbOptions} />}
       {!search && !releases && <SelectField label="Sort by" name="sort" value={params.get('sort') || 'popular'} options={sortOptions} />}
@@ -324,7 +321,19 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
   const [attempt, setAttempt] = useState(0);
   const [formError, setFormError] = useState('');
   const form = useRef<HTMLFormElement>(null);
-  const clear = webHref(routeWithParams(path, new URLSearchParams([...params].filter(([key]) => key === 'q' || key === 'type' || key === 'collection' || key === 'period'))));
+  const searchRoot = selected === 'movie' ? 'movies' : selected === 'tv' ? 'tv' : selected === 'anime' ? 'anime' : selected === 'comic' ? 'comics' : 'search';
+  const baseParams = new URLSearchParams([...params].filter(([key]) => ['q', 'type', 'collection', 'period'].includes(key)));
+  const clear = search && baseParams.size === params.size ? webHref(searchRoot) : webHref(routeWithParams(path, baseParams));
+  const [comicGenres, setComicGenres] = useState<NonNullable<Comic['genres']>>([]);
+  const comicGenre = comicSearch ? params.get('genre') || '' : '';
+  useEffect(() => {
+    if (!comicSearch) return;
+    const task = new AbortController();
+    void request<{ genres: NonNullable<Comic['genres']> }>('/api/comics/genres', { signal: task.signal })
+      .then(data => { if (!task.signal.aborted && Array.isArray(data.genres)) setComicGenres(data.genres); })
+      .catch(() => {});
+    return () => task.abort();
+  }, [comicSearch]);
   const sortLabel = (value: string) => value !== 'popular' ? sortOptions.find(([key]) => key === value)?.[1] ?? '' : '';
 
   useEffect(() => {
@@ -360,6 +369,7 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
 
     async function loadComicPage() {
       const q = new URLSearchParams({ q: text, page: String(page) });
+      if (comicGenre) q.set('genre', comicGenre);
       const result = await request<{ results: Comic[]; nextPage?: number | null }>(`/api/comics?${q}`, { signal });
       if (signal.aborted) return;
       const list = Array.isArray(result.results) ? result.results : [];
@@ -380,7 +390,8 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
       setNext(result.nextPage ?? null);
       setTotal(result.total ?? null);
       setRatingCoverage(result.ratingCoverage);
-      await enrichTitles(video);
+      setLoading(false);
+      void enrichTitles(video).catch(() => {});
     }
 
     if (cached && page === cached.page && attempt === 0) {
@@ -393,12 +404,17 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
       .catch((error_: Error) => { if (!signal.aborted) setError(error_.message); })
       .finally(() => { if (!signal.aborted) setLoading(false); });
     return () => task.abort();
-  }, [route, search, releases, type, page, attempt, cached, comicSearch, animeSearch, animeReleases, text]);
+  }, [route, search, releases, type, page, attempt, cached, comicSearch, comicGenre, animeSearch, animeReleases, text]);
 
   function setType(value: string) {
     const nextParams = new URLSearchParams(params);
     if (value) nextParams.set('type', value);
     else nextParams.delete('type');
+    if (comicSearch && value !== 'comic') nextParams.delete('genre');
+    if (!comicSearch && value === 'comic') {
+      for (const k of ['category', 'genre', 'decade', 'from', 'to', 'imdb', 'runtime', 'sort']) nextParams.delete(k);
+    }
+    nextParams.delete('page');
     return routeWithParams(path, nextParams);
   }
 
@@ -450,7 +466,6 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
         params={params}
         search={search}
         releases={releases}
-        animeSearch={animeSearch}
         type={type}
         imdbValue={imdbValue}
         imdbOptions={imdbOptions}
@@ -500,9 +515,19 @@ export function Catalogue({ route, controls }: Readonly<{ route: string; control
     )}
     {releases || path === 'tv' ? <div className="af-catalog-tools">{path === 'tv' ? <CollectionTabs type="tv" active="tv" /> : typeTabs}{filterControls}</div> : <>
       {search && <div className="af-directory-tabs">{typeTabs}</div>}
+      {comicSearch && comicGenres.length > 0 && <SelectField label="Genre" name="genre" empty="All genres"
+        value={comicGenre} options={comicGenres.map(g => [g.id, g.name] as const)}
+        onChange={value => {
+          const nextParams = new URLSearchParams(params);
+          if (value) nextParams.set('genre', value);
+          else nextParams.delete('genre');
+          nextParams.delete('page');
+          navigate(routeWithParams(path, nextParams));
+        }} />}
       {filterControls}
     </>}
-    <ResultsSummary count={summaryCount} loading={loading && page === 1 && !activeCount} route={path} filters={params} clear={clear} labels={{ sort: sortLabel }} />
+    <ResultsSummary count={summaryCount} loading={loading && page === 1 && !activeCount} route={path} filters={params} clear={clear} clearSearch={webHref(searchRoot)}
+      labels={{ sort: sortLabel, genre: value => comicSearch ? comicGenres.find(g => g.id === value)?.name || 'Manga genre' : value }} />
     {releases && <p className="af-meta af-premiere-context">
       {upcoming ? 'Popular titles with announced premieres in the next 30 days. Dates may change.' : 'Premieres from the last 60 days.'}{' '}
       {animeReleases ? <>First anime premieres; weekly airing episodes are in the <a className="af-text-link" href={webHref('anime?view=schedule')}>weekly anime schedule</a>.</>

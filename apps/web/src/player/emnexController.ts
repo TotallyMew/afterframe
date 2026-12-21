@@ -356,6 +356,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     setActiveCues(null);
     setSubTracks(null);
     subTracksRef.current = null;
+    if (subLoadingRef) subLoadingRef.current = false;
     if (externalSubsMergedRef) externalSubsMergedRef.current = false;
     setEmnexStream(null);
     setEmnexFallbackNotice(dubFallback ? 'Dub unavailable for this episode · Playing Sub.' : '');
@@ -645,7 +646,10 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     video.addEventListener('seeking', onVideoPauseOrEnd);
 
     const startPlayback = () => {
-      if (suppressAutoplayRef?.current) return;
+      if (suppressAutoplayRef?.current) {
+        clearStartupTimer();
+        return;
+      }
       void video.play().catch(err => {
         if (!cancelled && err?.name === 'NotAllowedError') {
           // Autoplay was blocked by browser policy, not a broken stream
@@ -826,6 +830,7 @@ export function useEmnexController(opts: EmnexControllerOptions) {
     emnexServersRef.current = null;
     setEmnexServer('');
     setDubFallback(false);
+    setEmnexFallbackNotice('');
   }, []);
 
   return {

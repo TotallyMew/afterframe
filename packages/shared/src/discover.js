@@ -116,15 +116,24 @@ function applyRuntimeParams(results, runtime) {
   if (range?.max) results['with_runtime.lte'] = range.max;
 }
 
-export function discoverParams(type, { category, decade, sort, from = 0, to = 0, runtime }, collection = '') {
+export function discoverParams(type, { category, extraCategory = '', decade, sort, from = 0, to = 0, runtime }, collection = '') {
   const date = type === 'tv' ? 'first_air_date' : 'primary_release_date';
   const results = {
     sort_by: { popular: 'popularity.desc', top: 'vote_average.desc', newest: `${date}.desc`, oldest: `${date}.asc` }[sort],
   };
   if (sort === 'top') results['vote_count.gte'] = type === 'tv' ? '150' : '300';
-  if (category) results.with_genres = browseGenres[category].join('|');
-  else if (type === 'tv') results.without_genres = '10763,10767';
-  if (category === 'Anime') results.with_original_language = 'ja';
+  if (category === 'Anime') {
+    const extraGenres = extraCategory && extraCategory !== 'Anime' ? browseGenres[extraCategory] : null;
+    const genre = type === 'tv' ? extraGenres?.at(-1) : extraGenres?.[0];
+    results.with_genres = genre && genre !== 16 ? `16,${genre}` : '16';
+    // Include English-language Japanese co-productions. The API also checks
+    // language and origin against isAnimeTitle before returning each result.
+    results.with_origin_country = 'JP|KR|CN|TW|HK';
+  } else if (category) {
+    results.with_genres = browseGenres[category].join('|');
+  } else if (type === 'tv') {
+    results.without_genres = '10763,10767';
+  }
   applyDateBounds(results, date, { decade, sort, from, to });
   applyCollectionParams(results, type, date, collection);
   applyRuntimeParams(results, runtime);

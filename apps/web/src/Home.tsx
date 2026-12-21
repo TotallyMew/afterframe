@@ -8,7 +8,7 @@ import {
 import { ComicCard, readerHref } from './ComicCard';
 import { ActionLink, Artwork, CatalogProblem, HeroBackdrop, Icon, Loading, MediaCard, ReleaseStatus, SaveButton, Score, Shelf } from './components';
 import { EmptyState } from './EmptyState';
-import { progressPercent, resumeEntries, resumeFor, type LibraryControls } from './library';
+import { progressPercent, resumeEntries, resumeFor, effectiveWatchStatus, type LibraryControls } from './library';
 import { useToast } from './Toast';
 import { UpNextQueue } from './UpNextQueue';
 
@@ -604,7 +604,7 @@ export function Home({ controls }: Readonly<{ controls: LibraryControls }>) {
       onSelectFeature={selectFeature}
     />
     <div className="af-wrap af-content">
-      {resume.length > 0 || reading.length > 0 || Object.values(controls.library.saved).some(s => s.watchStatus === 'watching') ? (
+      {resume.length > 0 || reading.length > 0 || Object.values(controls.library.saved).some(s => effectiveWatchStatus(s, controls.library) === 'watching') ? (
         <UpNextQueue controls={controls} />
       ) : (
         <HomeResumeShelves resume={resume} reading={reading} controls={controls} notify={notify} />

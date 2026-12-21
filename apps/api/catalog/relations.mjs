@@ -43,7 +43,7 @@ const relationQuery = `query($search: String, $type: MediaType) {
 }`;
 
 function normalizeCompare(value) {
-  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
 async function queryAniListRelations(searchTitle, mediaType = 'ANIME', expectedYear = null) {
@@ -65,10 +65,14 @@ async function queryAniListRelations(searchTitle, mediaType = 'ANIME', expectedY
   if (!candidates.length) return null;
   const targetNorm = normalizeCompare(searchTitle);
   const scored = candidates.map(media => {
-    let score = 0;
+    let titleScore = 0;
     const names = [media.title?.english, media.title?.romaji].map(normalizeCompare).filter(Boolean);
-    if (names.includes(targetNorm)) score += 6;
-    else if (names.some(n => n.includes(targetNorm) || targetNorm.includes(n))) score += 2;
+    if (targetNorm) {
+      if (names.includes(targetNorm)) titleScore = 6;
+      else if (names.some(n => n.includes(targetNorm) || targetNorm.includes(n))) titleScore = 2;
+    }
+    if (titleScore === 0) return { media, score: 0 };
+    let score = titleScore;
     if (expectedYear && media.startDate?.year) {
       const diff = Math.abs(media.startDate.year - expectedYear);
       if (diff === 0) score += 6;
@@ -99,13 +103,14 @@ async function matchMangaDexId(title, malId) {
       const byMal = list.find(entry => Number(entry?.attributes?.links?.mal) === Number(malId));
       if (byMal?.id) return byMal.id;
     }
-    const normalized = title.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const normalized = normalizeCompare(title);
+    if (!normalized) return null;
     const exact = list.find(entry => {
       const titles = [
         ...Object.values(entry?.attributes?.title ?? {}),
         ...(Array.isArray(entry?.attributes?.altTitles) ? entry.attributes.altTitles.flatMap(obj => Object.values(obj ?? {})) : []),
       ];
-      return titles.some(candidate => typeof candidate === 'string' && candidate.toLowerCase().replace(/[^a-z0-9]+/g, '') === normalized);
+      return titles.some(candidate => typeof candidate === 'string' && normalizeCompare(candidate) === normalized);
     });
     return exact?.id ?? null;
   } catch {

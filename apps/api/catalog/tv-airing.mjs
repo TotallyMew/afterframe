@@ -76,8 +76,8 @@ export async function tvCatalogMatch(show, tmdb) {
 export async function tvSchedule(from, to, tmdb) {
   if (!tmdb) throw new Error('Connect the catalog to load the TV schedule.');
   const dates = [];
-  // Neighboring provider dates preserve episodes across the viewer's timezone boundary.
-  for (let at = Math.floor(from / day) * day - day; at < to + day; at += day) {
+  // Fetch a +/-8 day window so weekly web/streaming series with empty schedule.days appear multiple times.
+  for (let at = Math.floor(from / day) * day - 8 * day; at < to + 8 * day; at += day) {
     dates.push(new Date(at * 1000).toISOString().slice(0, 10));
   }
   const jobs = dates.flatMap(date => [
@@ -102,9 +102,22 @@ export async function tvSchedule(from, to, tmdb) {
   const eligible = weeklyTvEntries(episodes).filter(entry => Date.parse(entry.airstamp) / 1000 >= from && Date.parse(entry.airstamp) / 1000 < to);
   const shows = [...new Map(eligible.map(entry => { const show = episodeShow(entry); return [show.id, show]; })).values()];
   const mappings = new Map();
+  let firstError = null;
+  let errorCount = 0;
+  let attemptCount = 0;
   for (let index = 0; index < shows.length; index += 4) {
-    await Promise.all(shows.slice(index, index + 4).map(async show => mappings.set(show.id, await tvCatalogMatch(show, tmdb))));
+    await Promise.all(shows.slice(index, index + 4).map(async show => {
+      attemptCount++;
+      try {
+        mappings.set(show.id, await tvCatalogMatch(show, tmdb));
+      } catch (error) {
+        errorCount++;
+        firstError ??= error;
+        mappings.set(show.id, null);
+      }
+    }));
   }
+  if (firstError && errorCount === attemptCount) throw firstError;
   const seen = new Set();
   return eligible.sort((a, b) => Date.parse(a.airstamp) - Date.parse(b.airstamp)).flatMap(entry => {
     const show = episodeShow(entry);

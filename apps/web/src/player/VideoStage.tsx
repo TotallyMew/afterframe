@@ -226,8 +226,11 @@ export function VideoStage({
 
   // Snapshot initial saved progress once for this session so live saves never recompute embedSrc
   const initialWatchedKey = media.episode ? media.progressKey : media.item.key;
+  const initialActiveRewatch = Boolean(controls.library.rewatches?.[media.item.key]?.activeRun);
   const initialProgressRef = useRef(
-    isWatchedKey(controls.library.watched, initialWatchedKey) ? undefined : controls.library.progress[media.progressKey],
+    isWatchedKey(controls.library.watched, initialWatchedKey) && !initialActiveRewatch
+      ? undefined
+      : controls.library.progress[media.progressKey],
   );
   const initialPrefsRef = useRef(prefs);
   const restoreStateRef = useRef<CineRestoreState | null>(null);
@@ -388,7 +391,6 @@ export function VideoStage({
   inPartyModeRef.current = inPartyMode;
   const suppressAutoplayRef = useRef(false);
   suppressAutoplayRef.current = Boolean(watchParty?.active && watchParty.roomPaused);
-  const partyRoomPaused = Boolean(watchParty?.active && watchParty.roomPaused);
   const remoteSyncGuardRef = useRef<{ until: number; expectedPaused?: boolean } | null>(null);
   const lastUserCommandAtRef = useRef(0);
 
@@ -455,6 +457,10 @@ export function VideoStage({
     if (next === 'emnex' && resumeAt !== undefined && resumeAt > 2) {
       emnexResumeTimeRef.current = resumeAt;
     }
+    if (endedRef.current) {
+      endedRef.current = false;
+      setEnded(false);
+    }
     if (durationMismatchRef.current) {
       trackingRef.current = viewingSession(null);
       historyRef.current = null;
@@ -466,6 +472,9 @@ export function VideoStage({
     segmentDurationRef.current = null;
     durationMismatchRef.current = false;
     unidentifiedEpisodeRef.current = false;
+    sourceIdRef.current = null;
+    resumeTimeRef.current = null;
+    setAutoplayBlocked(false);
     subDownloadRef.current?.abort();
     setActiveCues(null);
     setCaptionStyle(prev => ({ ...prev, offset: 0, timingRate: 1 }));
@@ -520,6 +529,7 @@ export function VideoStage({
     failedProvidersRef.current.delete(next);
     allSourcesFailedRef.current = false;
     setAllSourcesFailed(false);
+    setAutoplayBlocked(false);
     if (next === 'cinesrc') {
       onProviderControlsChange(false);
       if (CINESRC_BACKUP_SERVERS.every(server => triedCineServersRef.current.has(server))) {
@@ -855,14 +865,36 @@ export function VideoStage({
       epNumber,
       providerControls,
       autoPlayEpisode,
-      suppressAutoplay: partyRoomPaused,
+      suppressAutoplay: suppressAutoplayRef.current,
       disableResume: initialPartyRef.current,
       serverOverride: cineServerOverride,
       restore: restoreStateRef.current,
       saved: initialProgressRef.current,
       initPrefs: initialPrefsRef.current,
     });
-  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, providerControls, autoPlayEpisode, partyRoomPaused, cineServerOverride]);
+  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, providerControls, autoPlayEpisode, cineServerOverride]);
+
+  const handleRetryAllSources = (requested?: AnimeProvider) => {
+    resetEmnexForSwitchRef.current();
+    failedProvidersRef.current.clear();
+    triedCineServersRef.current.clear();
+    failedCineServersRef.current.clear();
+    cineServerOverrideRef.current = null;
+    setCineServerOverride(null);
+    endedRef.current = false;
+    setEnded(false);
+    setCountdownCancelled(false);
+    unidentifiedEpisodeRef.current = false;
+    sourceIdRef.current = null;
+    resumeTimeRef.current = null;
+    setAutoplayBlocked(false);
+    allSourcesFailedRef.current = false;
+    setAllSourcesFailed(false);
+    const retryProvider = pickInitialProvider(requested ?? initialProvider, eligibleProvidersRef.current);
+    providerRef.current = retryProvider;
+    setProvider(retryProvider);
+    setEmbedStatus({ message: `Connecting to ${animePlayers[retryProvider].label}…`, canRetry: false });
+  };
 
   const reloadCineWithControls = useCallback((nextProviderControls: boolean) => {
     const pos = positionRef.current;
@@ -876,8 +908,15 @@ export function VideoStage({
       muted: mutedRef.current,
       playbackRate: speedRef.current,
     };
+    endedRef.current = false;
+    setEnded(false);
+    setCountdownCancelled(false);
+    unidentifiedEpisodeRef.current = false;
+    sourceIdRef.current = null;
+    resumeTimeRef.current = null;
+    setAutoplayBlocked(false);
     if (nextProviderControls !== providerControls) onProviderControlsChange(nextProviderControls);
-  }, [onProviderControlsChange, providerControls]);
+  }, [onProviderControlsChange, providerControls, setCountdownCancelled]);
 
   const rememberAudioPref = useCallback((nextVol: number, nextMuted: boolean) => {
     const curPrefs = controlsRef.current.library.preferences;
@@ -1228,7 +1267,7 @@ export function VideoStage({
     subLookupAbortRef.current?.abort();
     subLookupAbortRef.current = null;
     subLoadingRef.current = false;
-  }, [media.progressKey, provider, emnexStream?.provider]);
+  }, [media.progressKey, provider]);
 
   const loadEmbedSubtitles = useCallback(async (autoSelectLang?: string) => {
     const startRev = sourceRevisionRef.current;
@@ -2082,7 +2121,7 @@ export function VideoStage({
       />}
 
       {(provider === 'aniflow' || provider === 'binge') && media.embed && !allSourcesFailed && <ExternalEmbed
-        key={provider}
+        key={`${provider}:${animeEligible ? emnexAudio : ''}`}
         frameRef={frameRef}
         type={media.item.type}
         id={media.item.id}
@@ -2172,6 +2211,9 @@ export function VideoStage({
         showPictureLayer={showPictureLayer}
         backdrop={displayItem.backdrop}
         embedStatusMessage={embedStatus.message}
+        sourceOptions={manualSourceOptions}
+        onRetrySources={() => handleRetryAllSources()}
+        onSelectProvider={handleRetryAllSources}
         tapSeek={tapSeek}
         buffering={buffering}
         showVideoError={videoError && Boolean(media.nativeMedia)}

@@ -1,5 +1,8 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { normalizeTitles, playHref, post, request, RequestError, titleHref, webHref, type RawTitle, type Title } from './catalog';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  libraryItemHref, normalizeTitles, post, request, RequestError, resumeHref, titleHref, webHref,
+  type RawTitle, type Title,
+} from './catalog';
 import { PageHeading } from './DirectoryChrome';
 import { Artwork, Icon } from './components';
 import { resumeEntries, type LibraryControls, type SavedTitle } from './library';
@@ -54,6 +57,16 @@ function writeStoredRemoteToken(code: string, token: string): void {
   } catch { /* ignore */ }
 }
 
+function cleanRemoteHref(href: string): string {
+  try {
+    const parsed = new URL(href, window.location.origin);
+    parsed.searchParams.delete('back');
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return href;
+  }
+}
+
 function vibrateTap() {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -73,6 +86,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
   const [searching, setSearching] = useState(false);
   const [sending, setSending] = useState('');
   const [error, setError] = useState('');
+  const pairPromiseRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     document.title = 'Phone Remote · Afterframe';
@@ -90,7 +104,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
     fetchInfo();
     const existingToken = readStoredRemoteToken(connectedCode);
     if (!existingToken) {
-      void post<{ ok?: boolean; remoteToken?: string; nowPlaying?: NowPlayingState }>(`/api/pair/${connectedCode}/command`, { type: 'pair' })
+      const pairing = post<{ ok?: boolean; remoteToken?: string; nowPlaying?: NowPlayingState }>(`/api/pair/${connectedCode}/command`, { type: 'pair' })
         .then(res => {
           if (!active) return;
           if (res?.remoteToken) {
@@ -99,8 +113,13 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
           }
           if (res?.nowPlaying) setPairInfo(prev => prev ? { ...prev, paired: true, nowPlaying: res.nowPlaying! } : prev);
         })
-        .catch(() => { /* ignore until command fails */ });
+        .catch(() => { /* ignore until command fails */ })
+        .finally(() => {
+          if (pairPromiseRef.current === pairing) pairPromiseRef.current = null;
+        });
+      pairPromiseRef.current = pairing;
     } else {
+      pairPromiseRef.current = null;
       setRemoteToken(existingToken);
     }
 
@@ -146,6 +165,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
     setError('');
     if (feedback) setSending(feedback);
     try {
+      await pairPromiseRef.current;
       const token = remoteToken || readStoredRemoteToken(connectedCode);
       const res = await post<{ ok?: boolean; remoteToken?: string; nowPlaying?: NowPlayingState }>(
         `/api/pair/${connectedCode}/command`,
@@ -204,10 +224,9 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
         title: entry.item.title,
         subtitle: entry.episode ? `Resume S${entry.episode.season} E${entry.episode.number}` : 'Resume watching',
         poster: entry.item.poster,
-        openHref: titleHref(entry.item),
-        watchHref: entry.episode ? playHref(entry.item, entry.episode) : playHref(entry.item),
+        openHref: cleanRemoteHref(libraryItemHref(entry.item)),
+        watchHref: cleanRemoteHref(resumeHref(entry.item, mediaKey, entry.episode)),
       });
-      void mediaKey;
     }
     const savedVideos = Object.values(controls.library.saved)
       .filter((item): item is SavedTitle & Title => item.type !== 'comic')
@@ -221,7 +240,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
         title: item.title,
         subtitle: item.year || (item.type === 'tv' ? 'Series' : 'Movie'),
         poster: item.poster,
-        openHref: titleHref(item),
+        openHref: cleanRemoteHref(libraryItemHref(item)),
       });
     }
     return out;
@@ -368,7 +387,12 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
                 <span>TV <strong className="af-tabular">{connectedCode}</strong></span>
               </span>
               {sending && <span className="af-meta">{sending}</span>}
-              <button type="button" className="af-text-link" onClick={() => setConnectedCode('')}>Disconnect</button>
+              <button type="button" className="af-text-link" onClick={() => {
+                setConnectedCode('');
+                setRemoteToken('');
+                setPairInfo(null);
+                setError('');
+              }}>Disconnect</button>
             </div>
             <div className="af-remote-screen-body">
               <div className="af-remote-screen-row">
@@ -452,7 +476,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
                         <button
                           type="button"
                           className="af-button af-secondary af-control-compact"
-                          onClick={() => void sendCmd('navigate', { href: titleHref(item) }, `Opening ${item.title}`)}
+                          onClick={() => void sendCmd('navigate', { href: cleanRemoteHref(titleHref(item)) }, `Opening ${item.title}`)}
                         >
                           Open on TV
                         </button>

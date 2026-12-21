@@ -374,8 +374,9 @@ function handleReaderShortcut(event: globalThis.KeyboardEvent, ctx: ReaderShortc
   const target = event.target instanceof Element ? event.target : null;
   if (isShortcutBlocked(event, target)) return;
 
-  const openDialog = document.querySelector('[role="dialog"][aria-modal="true"]');
-  if (openDialog && !ctx.shell?.contains(openDialog)) return;
+  const openDialog = document.querySelector('[role="dialog"], [role="alertdialog"]');
+  const isReaderDialog = Boolean(openDialog?.hasAttribute('data-reader-dialog') || (openDialog && ctx.shell?.contains(openDialog)));
+  if (openDialog && !isReaderDialog) return;
 
   const key = event.key.toLowerCase();
   if (key === 'escape' && ctx.drawerTab) {
@@ -420,7 +421,14 @@ function useReaderChapters(
           const downloaded = (await listOfflineChapters(itemId)).filter(entry => entry.language === chapterLanguage);
           if (controller.signal.aborted) return;
           const chapters: Chapter[] = downloaded.map(entry => ({ id: entry.chapterId, label: entry.chapterLabel, language: entry.language, number: entry.chapterNumber }))
-            .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+            .sort((a, b) => {
+              const na = parseChapterNumber(a);
+              const nb = parseChapterNumber(b);
+              if (na !== undefined && nb !== undefined && na !== nb) return na - nb;
+              if (na !== undefined && nb === undefined) return -1;
+              if (na === undefined && nb !== undefined) return 1;
+              return a.label.localeCompare(b.label, undefined, { numeric: true });
+            });
           const current = await getOfflineChapterRecord(itemId, chapterId);
           if (controller.signal.aborted) return;
           const savedList = current?.chapters?.filter(entry => entry.language === chapterLanguage);
@@ -435,7 +443,7 @@ function useReaderChapters(
             }
             return null;
           };
-          setChapterList(chapters);
+          setChapterList(savedList?.length ? source.filter(entry => downloadedIds.has(entry.id)) : chapters);
           setNeighbors({ previous: findNearest(-1), next: findNearest(1) });
           setNavError(chapters.length ? '' : 'Chapter navigation could not load.');
         } catch {
@@ -496,6 +504,7 @@ function useSaveReadingPosition(options: {
   controls: LibraryControls;
   loaded: Set<number>;
   page: number;
+  completionPage: number;
   totalPages: number;
   neighbors: ChapterNavigation | null | undefined;
   recent: LibraryControls['library']['reading'][string] | undefined;
@@ -505,8 +514,8 @@ function useSaveReadingPosition(options: {
   resumeAttempt: number;
   resumeResolved: RefObject<boolean>;
 }) {
-  const { controls, loaded, page, totalPages, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved } = options;
-  const lastAttempt = useRef<{ accountId: number | null; page: number; retry: number; completed: boolean } | undefined>(undefined);
+  const { controls, loaded, page, completionPage, totalPages, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved } = options;
+  const lastAttempt = useRef<{ accountId: number | null; page: number; completionPage: number; retry: number; completed: boolean } | undefined>(undefined);
   const lastTickRef = useRef<number>(Date.now());
   const countedPagesRef = useRef<Set<string>>(new Set());
   const lastSavedEntryRef = useRef<LibraryControls['library']['reading'][string] | null>(null);
@@ -556,20 +565,21 @@ function useSaveReadingPosition(options: {
 
   useEffect(() => {
     const chapterNumber = parseChapterNumber(chapter);
-    const completedFinalChapter = isFinalChapterFinished({ page, totalPages, neighbors, item, chapterNumber });
+    const completedFinalChapter = isFinalChapterFinished({ page: completionPage, totalPages, neighbors, item, chapterNumber });
     const readKey = readingChapterKey(chapter.number, chapter.id);
     const alreadySaved = recent?.chapter === chapter.id && recent.page === page && !completedFinalChapter
-      && (page < totalPages || recent.chapterMarks?.[readKey] === true);
+      && (completionPage < totalPages || recent.chapterMarks?.[readKey] === true);
     if ((!controls.ready && controls.state !== 'unavailable') || controls.replaying || !resumeResolved.current || !loaded.has(page) || alreadySaved) return;
     const accountId = controls.account?.id ?? null;
     const previous = lastAttempt.current;
     if (
       previous?.accountId === accountId
       && previous.page === page
+      && previous.completionPage === completionPage
       && previous.retry === resumeAttempt
       && previous.completed === completedFinalChapter
     ) return;
-    lastAttempt.current = { accountId, page, retry: resumeAttempt, completed: completedFinalChapter };
+    lastAttempt.current = { accountId, page, completionPage, retry: resumeAttempt, completed: completedFinalChapter };
 
     const now = Date.now();
     const rawElapsedSec = document.hidden ? 0 : Math.round((now - lastTickRef.current) / 1000);
@@ -581,7 +591,7 @@ function useSaveReadingPosition(options: {
     if (isNewPage) countedPagesRef.current.add(pageToken);
 
     const credited = getCreditedChapters(item.key);
-    const reachedMeaningfulProgress = page >= chapterThreshold || completedFinalChapter;
+    const reachedMeaningfulProgress = completionPage >= chapterThreshold || completedFinalChapter;
     let chapterIncrement = 0;
     if (reachedMeaningfulProgress && !credited.has(chapter.id)) {
       credited.add(chapter.id);
@@ -603,12 +613,12 @@ function useSaveReadingPosition(options: {
       readSeconds: baseSeconds + deltaSeconds,
       pagesRead: basePages + (isNewPage ? 1 : 0),
       chaptersRead: baseChapters + chapterIncrement,
-      chapterMarks: { ...recent?.chapterMarks, ...(page >= totalPages && totalPages > 0 ? { [readKey]: true } : {}) },
+      chapterMarks: { ...recent?.chapterMarks, ...(completionPage >= totalPages && totalPages > 0 ? { [readKey]: true } : {}) },
       ...(chapterNumber !== undefined ? { chapterNumber } : {}),
     };
     lastSavedEntryRef.current = nextEntry;
     void controls.recordReading(nextEntry, { completedFinalChapter });
-  }, [controls, loaded, page, totalPages, chapterThreshold, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved]);
+  }, [controls, loaded, page, completionPage, totalPages, chapterThreshold, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved]);
 }
 
 function ReaderTapZones({
@@ -703,21 +713,25 @@ function useScrollPageTracking(options: {
   layout: Layout;
   pinHud: boolean;
   drawerTab: ActiveDrawerTab;
+  windowFullscreen: boolean;
+  shellRef: RefObject<HTMLDivElement | null>;
   stageRef: RefObject<HTMLDivElement | null>;
   pendingAlign: RefObject<number>;
   resumeResolved: RefObject<boolean>;
   setHudVisible: (visible: boolean) => void;
   setPage: (page: number) => void;
 }) {
-  const { layout, pinHud, drawerTab, stageRef, pendingAlign, resumeResolved, setHudVisible, setPage } = options;
+  const { layout, pinHud, drawerTab, windowFullscreen, shellRef, stageRef, pendingAlign, resumeResolved, setHudVisible, setPage } = options;
   const lastScrollY = useRef(0);
 
   useEffect(() => {
     if (layout !== 'scroll') return;
-    lastScrollY.current = window.scrollY;
+    const scrollTarget = windowFullscreen ? shellRef.current : null;
+    const readScrollY = () => (windowFullscreen ? (shellRef.current?.scrollTop ?? 0) : window.scrollY);
+    lastScrollY.current = readScrollY();
     let timer: number | undefined;
     const onScroll = () => {
-      const y = window.scrollY;
+      const y = readScrollY();
       const delta = y - lastScrollY.current;
       if (!pinHud && drawerTab === null && y > 36 && delta > 8) {
         setHudVisible(false);
@@ -735,8 +749,13 @@ function useScrollPageTracking(options: {
       }, 100);
     };
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => { window.removeEventListener('scroll', onScroll); clearTimeout(timer); };
-  }, [layout, pinHud, drawerTab, stageRef, pendingAlign, resumeResolved, setHudVisible, setPage]);
+    scrollTarget?.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      scrollTarget?.removeEventListener('scroll', onScroll);
+      clearTimeout(timer);
+    };
+  }, [layout, pinHud, drawerTab, windowFullscreen, shellRef, stageRef, pendingAlign, resumeResolved, setHudVisible, setPage]);
 }
 
 function useStageTapToggle(
@@ -967,8 +986,8 @@ function ReaderBottomBar({
   onAdjustZoom: (zoom: number) => void;
 }>) {
   if (!hudShown) return null;
-  const firstVisible = visiblePages[0] ?? page;
-  const lastVisible = visiblePages.at(-1) ?? page;
+  const firstVisible = layout === 'scroll' ? page : (visiblePages[0] ?? page);
+  const lastVisible = layout === 'scroll' ? page : (visiblePages.at(-1) ?? page);
   return (
     <section className="af-reader-float af-reader-float-bottom" aria-label="Reading progress">
       <div className="af-reader-bottom-pill">
@@ -1460,6 +1479,7 @@ function ReaderMenuDialog({
         <Dialog.Backdrop className="af-reader-modal-scrim" />
         <Dialog.Popup
           className="af-reader-modal"
+          data-reader-dialog="true"
           aria-label="Reader menu"
           initialFocus={modalCloseRef}
           finalFocus={() => modalInvokerRef.current?.isConnected ? modalInvokerRef.current : document.getElementById('main')}
@@ -1595,7 +1615,8 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
   }, [autoCache, chapterList, chapter.id, item.id, item.title, refreshOfflineMeta]);
 
   const resumeResolved = useRef(Boolean(requestedPage || controls.state !== 'loading'));
-  const pendingAlign = useRef(start > 1 ? start : 0);
+  const pendingAlign = useRef(layout === 'scroll' && start > 1 ? start : 0);
+  const [alignNonce, setAlignNonce] = useState(0);
   const shellRef = useRef<HTMLDivElement>(null);
   const stageWrapRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -1604,11 +1625,18 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
   const mutationKey = `reading/${item.key}`;
   const saveProblem = controls.problems[mutationKey];
 
+  const visiblePages = useMemo(() => {
+    if (layout === 'scroll') return pages.map((_, idx) => idx + 1);
+    if (layout === 'double') return doublePageSpread(page, total, offsetCover);
+    return [page];
+  }, [layout, page, total, offsetCover, pages]);
+  const completionPage = layout === 'double' ? (visiblePages.at(-1) ?? page) : page;
+
   useReaderThemeColor(oledMode);
   useReaderChapters(item.id, chapter.id, chapter.language, navigationAttempt, { setNeighbors, setChapterList, setNavError });
-  useSaveReadingPosition({ controls: ownerChanged ? { ...controls, ready: false, state: 'expired' } : controls, loaded, page, totalPages: pages.length, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved });
+  useSaveReadingPosition({ controls: ownerChanged ? { ...controls, ready: false, state: 'expired' } : controls, loaded, page, completionPage, totalPages: pages.length, neighbors, recent, chapter, item, listPage, resumeAttempt, resumeResolved });
   usePreloadPages(item.id, pages, page, layout, neighbors?.next?.entry.id);
-  useScrollPageTracking({ layout, pinHud, drawerTab, stageRef, pendingAlign, resumeResolved, setHudVisible, setPage });
+  useScrollPageTracking({ layout, pinHud, drawerTab, windowFullscreen, shellRef, stageRef, pendingAlign, resumeResolved, setHudVisible, setPage });
 
   useEffect(() => {
     if (drawerTab !== 'chapters') return;
@@ -1621,10 +1649,11 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
   useEffect(() => {
     if (!resumeResolved.current && controls.state !== 'loading') {
       resumeResolved.current = true;
-      pendingAlign.current = start > 1 ? start : 0;
+      pendingAlign.current = layout === 'scroll' && start > 1 ? start : 0;
+      if (layout === 'scroll' && start > 1) setAlignNonce(n => n + 1);
       setPage(start);
     }
-  }, [controls.state, start]);
+  }, [controls.state, layout, start]);
 
   useEffect(() => {
     setZoom(prev => prev === 1 ? prev : 1);
@@ -1645,22 +1674,42 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
 
   useLayoutEffect(() => {
     const target = pendingAlign.current;
-    if (!target || !stageRef.current || layout !== 'scroll') return;
+    if (layout !== 'scroll') {
+      pendingAlign.current = 0;
+      return;
+    }
+    if (!target || !stageRef.current) return;
     const tick = requestAnimationFrame(() => {
       const slot = stageRef.current?.querySelector(`[data-page-number="${target}"]`);
       if (slot) slot.scrollIntoView({ block: 'start', behavior: 'instant' });
       pendingAlign.current = 0;
     });
     return () => cancelAnimationFrame(tick);
-  }, [page, layout]);
+  }, [page, layout, alignNonce]);
 
-  const visiblePages = useMemo(() => {
-    if (layout === 'scroll') return pages.map((_, idx) => idx + 1);
-    if (layout === 'double') return doublePageSpread(page, total, offsetCover);
-    return [page];
-  }, [layout, page, total, offsetCover, pages]);
+  const jump = (next: number) => {
+    const clamped = bounded(next);
+    resumeResolved.current = true;
+    if (layout === 'scroll') {
+      pendingAlign.current = clamped;
+      setAlignNonce(n => n + 1);
+    } else {
+      pendingAlign.current = 0;
+      window.scrollTo(0, 0);
+    }
+    setPage(clamped);
+  };
 
   const stepForward = () => {
+    if (layout === 'scroll') {
+      if (page < total) {
+        jump(page + 1);
+      } else if (neighbors?.next) {
+        if (!claimActionCooldown('chapter-nav', NAVIGATION_CLICK_GUARD_MS)) return;
+        navigate(neighboringHref(item.id, neighbors.next, back));
+      }
+      return;
+    }
     const step = layout === 'double' ? visiblePages.length : 1;
     const next = (visiblePages.at(-1) ?? page) + 1;
     if (next <= total) {
@@ -1676,6 +1725,15 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
   };
 
   const stepBackward = () => {
+    if (layout === 'scroll') {
+      if (page > 1) {
+        jump(page - 1);
+      } else if (neighbors?.previous) {
+        if (!claimActionCooldown('chapter-nav', NAVIGATION_CLICK_GUARD_MS)) return;
+        navigate(neighboringHref(item.id, neighbors.previous, back));
+      }
+      return;
+    }
     if (layout === 'double' && visiblePages[0] > 1) {
       const first = visiblePages[0];
       resumeResolved.current = true;
@@ -1693,14 +1751,6 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
       if (!claimActionCooldown('chapter-nav', NAVIGATION_CLICK_GUARD_MS)) return;
       navigate(neighboringHref(item.id, neighbors.previous, back));
     }
-  };
-
-  const jump = (next: number) => {
-    const clamped = bounded(next);
-    resumeResolved.current = true;
-    pendingAlign.current = clamped;
-    setPage(clamped);
-    if (layout !== 'scroll') window.scrollTo(0, 0);
   };
 
   const toggleHud = () => {
@@ -1874,7 +1924,17 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
         onTabChange={setDrawerTab}
         settingsProps={{
           layout,
-          onLayoutChange: val => { writeOption('comicLayout', val); setLayout(val); syncReaderPref('readerLayout', val, 'Reader layout'); },
+          onLayoutChange: val => {
+            writeOption('comicLayout', val);
+            if (val === 'scroll' && page > 1) {
+              pendingAlign.current = page;
+              setAlignNonce(n => n + 1);
+            } else {
+              pendingAlign.current = 0;
+            }
+            setLayout(val);
+            syncReaderPref('readerLayout', val, 'Reader layout');
+          },
           direction,
           onDirectionChange: val => { writeOption('comicDirection', val); setDirection(val); syncReaderPref('readerDirection', val, 'Reading direction'); },
           fit,
@@ -1939,16 +1999,15 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
           onCloseDrawer: () => setDrawerTab(null),
         }}
       />
+      <ReaderEndFooter
+        item={item}
+        chapter={chapter}
+        listHref={listHref}
+        neighbors={neighbors}
+        back={back}
+        transcript={transcript}
+        total={total}
+      />
     </div>
-
-    <ReaderEndFooter
-      item={item}
-      chapter={chapter}
-      listHref={listHref}
-      neighbors={neighbors}
-      back={back}
-      transcript={transcript}
-      total={total}
-    />
   </section>;
 }

@@ -3,7 +3,7 @@ import { regularSeriesCounts } from '@afterframe/shared/library';
 import { useEffect, useRef, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Artwork, Icon, Loading, SaveButton } from './components';
-import { episodeKey, normalizeTitle, request, webHref, type Details, type Episode, type Title } from './catalog';
+import { episodeKey, normalizeTitle, playerHref, request, type Details, type Episode, type Title } from './catalog';
 import type { AiringEntry } from './airing';
 import { isWatchedKey, type LibraryControls } from './library';
 
@@ -53,7 +53,11 @@ export function ScheduleDetails({ entry, type, controls, href, returnFocus, onCl
     <Dialog.Backdrop className="af-scrim" />
     <Dialog.Popup className="af-modal af-schedule-detail-modal" initialFocus={closeButton} finalFocus={() => returnFocus?.isConnected ? returnFocus : document.getElementById('main')}>
     <header className="af-section-head"><Dialog.Title>{entry.title}</Dialog.Title><Dialog.Close ref={closeButton} className="af-icon-button" aria-label="Close episode details"><Icon name="close" /></Dialog.Close></header>
-    <Dialog.Description className="af-meta">{entry.season ? `Season ${entry.season} · ` : ''}Episode {entry.episode} · {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(entry.airingAt * 1000))}</Dialog.Description>
+    <Dialog.Description className="af-meta">
+      {entry.season ? `Season ${entry.season} · ` : ''}Episode {entry.episode} · {entry.timeKnown
+        ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(entry.airingAt * 1000))
+        : `${new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(entry.airingAt * 1000))} · Time TBA`}
+    </Dialog.Description>
     {!item && !error && <Loading shape="rows" label="Loading title details…" />}
     {item && <div className="af-schedule-detail-copy">
       {item.poster && <Artwork src={item.poster} width={90} height={135} loading="lazy" />}
@@ -63,8 +67,8 @@ export function ScheduleDetails({ entry, type, controls, href, returnFocus, onCl
     <div className="af-actions">
       {item && controls && <SaveButton item={item} controls={controls} />}
       {item && episode && controls && <button type="button" className="af-button af-secondary" disabled={watched || marking || !controls.ready} aria-busy={marking} onClick={() => void markWatched()}>{watched ? 'Watched' : marking ? 'Saving…' : 'Mark watched'}</button>}
-      {episode && <a className="af-button af-primary" href={webHref(`${entry.catalog}/s${episode.season_number}e${episode.episode_number}`)}>Play episode</a>}
-      <a className="af-button af-secondary" href={href}>Full title details</a>
+      {episode && <a className="af-button af-primary" href={playerHref(`${entry.catalog}/s${episode.season_number}e${episode.episode_number}`)} onClick={onClose}>Play episode</a>}
+      <a className="af-button af-secondary" href={href} onClick={onClose}>Full title details</a>
     </div>
     {!episode && <p className="af-meta">Open full title details to check episode availability and tracking.</p>}
       <ModalToastHost />

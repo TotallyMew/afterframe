@@ -486,10 +486,9 @@ export function resumeEntries(library: Library) {
   for (const pair of Object.entries(library.progress)) {
     const [key, entry] = pair;
     if (!entry.item?.key || entry.time <= 5 || entry.duration - entry.time <= 2) continue;
-    if (isWatchedKey(library.watched, key) || library.watched[entry.item.key]) continue;
-
     const itemKey = entry.item.key;
     const activeRewatch = Boolean(library.rewatches?.[itemKey]?.activeRun);
+    if (!activeRewatch && (isWatchedKey(library.watched, key) || library.watched[entry.item.key])) continue;
     if (entry.item.type === 'tv' && !activeRewatch) {
       const epPos = resolveRegularEpisodePosition(key, entry);
       if (epPos) {
@@ -622,6 +621,10 @@ function computeHistoryWatchTotals(history: Library['history'], mediaType: Libra
     const watchedPart = Math.min(entry.duration || 0, Math.max(0, entry.coverage || entry.time || 0));
     totalSeconds += watchedPart;
     coveredMediaKeys.add(entry.mediaKey);
+    coveredMediaKeys.add(normalizeEpisodeKey(entry.mediaKey));
+    if (entry.item?.key && (entry.item.type === 'movie' || entry.mediaKey.endsWith('/cinesrc'))) {
+      coveredMediaKeys.add(entry.item.key);
+    }
   }
   return { rewatched, totalSeconds, coveredMediaKeys };
 }
@@ -633,12 +636,18 @@ function estimatedEpisodeSeconds(item: Title | undefined): number {
 function computeWatchedTotals(watched: Library['watched'], mediaType: LibraryMediaFilter, coveredMediaKeys: Set<string>) {
   let episodes = 0;
   let extraSeconds = 0;
+  const seenEpisodes = new Set<string>();
   for (const [key, entry] of Object.entries(watched)) {
     if (!matchesVideoType(entry.item, mediaType)) continue;
     if (key.includes('/')) {
+      const normalized = normalizeEpisodeKey(key);
+      if (seenEpisodes.has(normalized)) continue;
+      seenEpisodes.add(normalized);
       episodes++;
-      if (!coveredMediaKeys.has(key)) extraSeconds += estimatedEpisodeSeconds(entry.item);
-    } else if (!coveredMediaKeys.has(key)) {
+      if (!coveredMediaKeys.has(key) && !coveredMediaKeys.has(normalized)) {
+        extraSeconds += estimatedEpisodeSeconds(entry.item);
+      }
+    } else if (!coveredMediaKeys.has(key) && !coveredMediaKeys.has(`${key}/cinesrc`)) {
       extraSeconds += (entry.item?.duration || 110) * 60;
     }
   }
@@ -725,7 +734,18 @@ export function computeLibraryStats(
 
   const explicitRewatches = Object.values(library.rewatches ?? {}).reduce((sum, entry) => {
     const saved = library.saved[entry.itemKey];
-    if (saved && saved.type !== 'comic' && !matchesVideoType(saved, mediaType)) return sum;
+    if (saved) {
+      if (saved.type === 'comic' || !matchesVideoType(saved, mediaType)) return sum;
+    } else if (mediaType) {
+      const knownItem = Object.values(library.watched).find(w => w.item?.key === entry.itemKey)?.item
+        ?? Object.values(library.progress).find(p => p.item?.key === entry.itemKey)?.item
+        ?? Object.values(library.history).find(h => h.item?.key === entry.itemKey)?.item;
+      if (knownItem) {
+        if (!matchesVideoType(knownItem, mediaType)) return sum;
+      } else if (mediaType === 'anime' || !entry.itemKey.startsWith(`${mediaType}-`)) {
+        return sum;
+      }
+    }
     return sum + Math.max(0, entry.count || 0);
   }, 0);
 
@@ -859,7 +879,8 @@ const defaultConfirm: ConfirmFn = async () => true;
 
 function pendingServerTimestamp(fullLibrary: Library, kind: string, key: string): number {
   if (kind === 'saved') {
-    return (fullLibrary.saved[key]?.completedAt ?? fullLibrary.saved[key]?.added) || 0;
+    const saved = fullLibrary.saved[key];
+    return (saved?.updated ?? saved?.completedAt ?? saved?.added) || 0;
   }
   if (kind === 'progress' || kind === 'history' || kind === 'reading' || kind === 'subtitles') {
     return fullLibrary[kind]?.[key]?.updated || 0;
@@ -928,6 +949,40 @@ function applyCompletedSeries(library: Library, item: Title, completed: SavedTit
 
 const forbiddenImportKeys = new Set(['__proto__', 'constructor', 'prototype']);
 const importBucketKinds = ['saved', 'watched', 'ratings', 'progress', 'reading', 'subtitles', 'history', 'folders', 'notes', 'rewatches', 'smartFolders'] as const;
+const serverImportOrder = ['watched', 'ratings', 'progress', 'reading', 'subtitles', 'history', 'folders', 'notes', 'rewatches', 'smartFolders', 'saved'] as const;
+
+function buildLibraryImportBatches(incoming: Partial<Library>): Partial<Library>[] {
+  const batches: Partial<Library>[] = [];
+  let batch: Partial<Library> = {};
+  let count = 0;
+  let bytes = 0;
+  const encoder = new TextEncoder();
+
+  if (incoming.preferences && typeof incoming.preferences === 'object') {
+    batch.preferences = incoming.preferences;
+    bytes += encoder.encode(JSON.stringify(incoming.preferences)).byteLength;
+  }
+
+  for (const kind of serverImportOrder) {
+    const bucket = incoming[kind];
+    if (!bucket || typeof bucket !== 'object') continue;
+    for (const [key, value] of Object.entries(bucket)) {
+      const entryBytes = encoder.encode(JSON.stringify({ key, value })).byteLength;
+      if (count >= 1000 || (count > 0 && bytes + entryBytes > 900_000)) {
+        batches.push(batch);
+        batch = {};
+        count = 0;
+        bytes = 0;
+      }
+      const target = (batch[kind] ??= {}) as Record<string, unknown>;
+      target[key] = value;
+      count++;
+      bytes += entryBytes;
+    }
+  }
+  if (count > 0 || batches.length === 0) batches.push(batch);
+  return batches;
+}
 
 function mergeImportBucket(
   target: Record<string, { updated?: number; added?: number }>,
@@ -1013,6 +1068,8 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   const playbackQueue = useRef(Promise.resolve());
   const pendingPlaybackMapRef = useRef(new Map<string, { account: Account; kind: 'progress' | 'history' | 'saved' | 'subtitles'; key: string; value: unknown; at: number }>());
   const drainingPlaybackRef = useRef(false);
+  const inflightPlaybackCountRef = useRef(0);
+  const deferredRefreshRef = useRef(false);
   const pendingRetryTimerRef = useRef<number | undefined>(undefined);
   const inflightRefreshRef = useRef<{ revision: number; promise: Promise<void> } | null>(null);
   const lastRefreshAtRef = useRef(0);
@@ -1110,6 +1167,10 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
 
   const refresh = useCallback(async () => {
     if (running.current.size || replayingRef.current) return;
+    if (drainingPlaybackRef.current || inflightPlaybackCountRef.current > 0) {
+      deferredRefreshRef.current = true;
+      return;
+    }
     if (inflightRefreshRef.current && inflightRefreshRef.current.revision === revision.current) {
       return inflightRefreshRef.current.promise;
     }
@@ -1122,7 +1183,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       try {
         lastRefreshAtRef.current = Date.now();
         const { account, library } = await request<ApiAccount>('/api/account');
-        if (current !== revision.current || running.current.size) return;
+        if (current !== revision.current || running.current.size || drainingPlaybackRef.current || inflightPlaybackCountRef.current > 0) return;
         if (!account && expiredIdentity.current !== null) return;
         applyAccount(account, library);
         if (!account) {
@@ -1241,13 +1302,14 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     } catch (error_) {
       const message = error_ instanceof Error ? error_.message : 'Could not save this change.';
       if (owner && error_ instanceof RequestError && error_.status === 401) {
+        if (identity.current !== owner.id) return false;
         expiredIdentity.current = owner.id;
         if (attempted) holdEdit(attempted);
         setState('expired');
         setError(`Your session expired. Sign back in as ${owner.username} to recover your change.`);
         setSession(current => ({ ...current, account: null }));
       }
-      if (owner && attempted && (!(error_ instanceof RequestError) || error_.status >= 500 || error_.status === 429)) holdEdit(attempted);
+      if (owner && attempted && identity.current === owner.id && (!(error_ instanceof RequestError) || error_.status >= 500 || error_.status === 429)) holdEdit(attempted);
       setProblems(current => ({ ...current, [key]: error_ instanceof RequestError && error_.status === 403
         ? 'This account does not have permission to make the change.' : message }));
       return false;
@@ -1354,22 +1416,26 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     if (identity.current !== account.id) return;
     const pendingKey = `pendingPlayback.${account.id}`;
     const recordKey = `${kind}/${key}`;
+    inflightPlaybackCountRef.current += 1;
+    revision.current++;
     try {
       const result = await post<MutationResponse>(
         '/api/account/library',
         { accountId: account.id, kind, key, value, at },
         immediate ? { keepaliveImmediate: true } : undefined,
       );
+      revision.current++;
       const queued = readGuest<Record<string, { value: unknown; at: number }>>(pendingKey, {});
       if (queued[recordKey]?.at === at) {
         delete queued[recordKey];
         writeRaw(pendingKey, queued);
       }
       if (result.stale && identity.current === account.id) {
-        void refresh();
+        deferredRefreshRef.current = true;
       }
     } catch (error_) {
       if (error_ instanceof RequestError && error_.status === 401) {
+        if (identity.current !== account.id) return;
         expiredIdentity.current = account.id;
         setState('expired');
         setError(`Your session expired. Sign back in as ${account.username} to keep saving progress.`);
@@ -1378,6 +1444,12 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       }
       if (!(error_ instanceof RequestError) || error_.status >= 500 || error_.status === 429) {
         schedulePendingRetry(account.id);
+      }
+    } finally {
+      inflightPlaybackCountRef.current = Math.max(0, inflightPlaybackCountRef.current - 1);
+      if (inflightPlaybackCountRef.current === 0 && !drainingPlaybackRef.current && deferredRefreshRef.current) {
+        deferredRefreshRef.current = false;
+        void refresh();
       }
     }
   }
@@ -1397,6 +1469,9 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       drainingPlaybackRef.current = false;
       if (pendingPlaybackMapRef.current.size > 0) {
         void drainPlaybackQueue();
+      } else if (inflightPlaybackCountRef.current === 0 && deferredRefreshRef.current) {
+        deferredRefreshRef.current = false;
+        void refresh();
       }
     }
   }
@@ -1459,9 +1534,9 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     if (item.type !== 'tv' && item.type !== 'movie') return;
     const currentSaved = sessionRef.current.library.saved[item.key];
     if (!currentSaved) {
-      recordPlaybackEntry('saved', item.key, { ...item, added: at, watchStatus: 'watching' as const }, at);
+      recordPlaybackEntry('saved', item.key, { ...item, added: at, updated: at, watchStatus: 'watching' as const }, at);
     } else if (currentSaved.type !== 'comic' && (!currentSaved.watchStatus || currentSaved.watchStatus === 'planned')) {
-      recordPlaybackEntry('saved', item.key, { ...currentSaved, watchStatus: 'watching' as const }, at);
+      recordPlaybackEntry('saved', item.key, { ...currentSaved, updated: at, watchStatus: 'watching' as const }, at);
     }
   }
 
@@ -1536,15 +1611,16 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       recordPlaybackEntry('saved', item.key, {
         ...item,
         added: at,
+        updated: at,
         watchStatus,
         ...(completedFinalChapter ? { completedAt: at } : {}),
       }, at);
     } else if (currentSaved.type === 'comic') {
       const status = currentSaved.watchStatus;
       if (completedFinalChapter && (!status || status === 'planned' || status === 'watching')) {
-        recordPlaybackEntry('saved', item.key, { ...currentSaved, watchStatus: 'completed' as const, completedAt: at }, at);
+        recordPlaybackEntry('saved', item.key, { ...currentSaved, updated: at, watchStatus: 'completed' as const, completedAt: at }, at);
       } else if (!completedFinalChapter && (!status || status === 'planned')) {
-        recordPlaybackEntry('saved', item.key, { ...currentSaved, watchStatus: 'watching' as const }, at);
+        recordPlaybackEntry('saved', item.key, { ...currentSaved, updated: at, watchStatus: 'watching' as const }, at);
       }
     }
   }
@@ -1838,14 +1914,16 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       if (currentSaved?.watchStatus === 'completed') return;
       const now = Date.now();
       const updatedSaved: SavedTitle = currentSaved
-        ? { ...currentSaved, watchStatus: 'completed', completedAt: now }
-        : { ...item, added: now, watchStatus: 'completed', completedAt: now };
+        ? { ...currentSaved, watchStatus: 'completed', updated: now, completedAt: now }
+        : { ...item, added: now, updated: now, watchStatus: 'completed', completedAt: now };
       const secondOk = await edit('saved', item.key, updatedSaved, `Completed “${item.title}”`);
       attachCompanionUndo(secondOk, firstUndo);
       return;
     }
     if (currentSaved && currentSaved.type !== 'comic' && currentSaved.watchStatus === 'completed') {
-      const secondOk = await edit('saved', item.key, { ...currentSaved, watchStatus: 'planned' }, `Moved “${item.title}” to Plan to Watch`);
+      const nextSaved: SavedTitle = { ...currentSaved, watchStatus: 'planned', updated: Date.now() };
+      delete nextSaved.completedAt;
+      const secondOk = await edit('saved', item.key, nextSaved, `Moved “${item.title}” to Plan to Watch`);
       attachCompanionUndo(secondOk, firstUndo);
     }
   }
@@ -1875,6 +1953,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
             ...item,
             ...(totalEpisodes ? { totalEpisodes } : {}),
             added: now,
+            updated: now,
             watchStatus: allWatched ? 'completed' : 'watching',
             ...(allWatched ? { completedAt: now } : {}),
           };
@@ -1893,7 +1972,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
             const secondOk = await edit(
               'saved',
               item.key,
-              { ...currentSaved, totalEpisodes, watchStatus: 'completed', completedAt: now },
+              { ...currentSaved, totalEpisodes, watchStatus: 'completed', updated: now, completedAt: now },
               `Completed “${item.title}”`,
             );
             attachCompanionUndo(secondOk, options.firstUndo);
@@ -1901,7 +1980,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
             const secondOk = await edit(
               'saved',
               item.key,
-              { ...currentSaved, ...(totalEpisodes ? { totalEpisodes } : {}), watchStatus: 'watching' },
+              { ...currentSaved, ...(totalEpisodes ? { totalEpisodes } : {}), watchStatus: 'watching', updated: now },
               `${item.title} · Watching`,
             );
             attachCompanionUndo(secondOk, options.firstUndo);
@@ -1917,6 +1996,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
             ...currentSaved,
             ...(totalEpisodes ? { totalEpisodes } : {}),
             watchStatus: nextStatus,
+            updated: Date.now(),
           };
           delete nextSaved.completedAt;
           const secondOk = await edit(
@@ -1968,7 +2048,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
 
     const removedKeys: string[] = [];
     if (hasPrimary) removedKeys.push(key);
-    if (isCanonicalEpisodeKey && hasAlt && altKey) removedKeys.push(altKey);
+    if (hasAlt && altKey && (isCanonicalEpisodeKey || options?.force === false)) removedKeys.push(altKey);
     const [primaryTarget, secondaryTarget] = removedKeys;
     if (!primaryTarget) return;
     const firstOk = await edit('watched', primaryTarget, null, label);
@@ -2017,7 +2097,27 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   function setComicStatus(item: Comic, value: WatchStatus) {
     const saved = sessionRef.current.library.saved[item.key];
     if (saved?.type !== 'comic') return;
-    return edit('saved', item.key, { ...saved, watchStatus: value }, `${item.title} · ${readingStatuses[value]}`);
+    const now = Date.now();
+    const nextSaved: SavedTitle = {
+      ...saved,
+      watchStatus: value,
+      updated: now,
+    };
+    if (value === 'completed') nextSaved.completedAt = now;
+    else delete nextSaved.completedAt;
+    const op = edit('saved', item.key, nextSaved, `${item.title} · ${readingStatuses[value]}`);
+    void op.then(ok => {
+      if (ok && value === 'completed') {
+        const currentReading = sessionRef.current.library.reading[item.key];
+        if (currentReading?.chapterMarks && Object.values(currentReading.chapterMarks).some(marked => marked === false)) {
+          const cleanedMarks = Object.fromEntries(
+            Object.entries(currentReading.chapterMarks).filter(([, marked]) => marked === true),
+          );
+          void recordReading({ ...currentReading, updated: now, chapterMarks: cleanedMarks });
+        }
+      }
+    });
+    return op;
   }
 
   async function syncMovieWatchedOnStatus(item: Title, value: WatchStatus, firstUndo: UndoableEdit | undefined) {
@@ -2077,7 +2177,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
             },
           })
         : {
-            saved: { ...saved, totalEpisodes: item.totalEpisodes ?? saved.totalEpisodes, watchStatus: 'completed' as const, completedAt: now },
+            saved: { ...saved, totalEpisodes: item.totalEpisodes ?? saved.totalEpisodes, watchStatus: 'completed' as const, updated: now, completedAt: now },
             updated: now,
           };
       if (!('saved' in result) || !result.saved || !result.updated) throw new Error('The series could not be marked complete.');
@@ -2098,12 +2198,15 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     if (item.type === 'tv' && value === 'completed') {
       return completeSeriesStatus(item, saved, details, archiveEpisodeKeys);
     }
+    const now = Date.now();
     const nextSaved: SavedTitle = {
       ...saved,
       totalEpisodes: item.totalEpisodes ?? saved.totalEpisodes,
       watchStatus: value,
-      ...(value === 'completed' ? { completedAt: Date.now() } : {}),
+      updated: now,
     };
+    if (value === 'completed') nextSaved.completedAt = now;
+    else delete nextSaved.completedAt;
     const firstOk = await edit('saved', item.key, nextSaved, `${item.title} · ${watchStatuses[value]}`);
     if (!firstOk) return;
     await syncMovieWatchedOnStatus(item, value, lastUndoableRef.current);
@@ -2200,18 +2303,29 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     const owner = sessionRef.current.account;
     if (options && 'expectedAccountId' in options && (owner?.id ?? null) !== options.expectedAccountId) throw new Error('Your signed-in account changed. Review the import again.');
     if (owner) {
-      const result = await post<{ ok: boolean; totalImported: number; skipped: number; library: Partial<Library> }>(
-        options?.source === 'mal' ? '/api/account/import-mal' : '/api/account/import',
-        { accountId: owner.id, library: incoming },
-      );
+      const endpoint = options?.source === 'mal' ? '/api/account/import-mal' : '/api/account/import';
+      const batches = buildLibraryImportBatches(incoming);
+      let totalImported = 0;
+      let skipped = 0;
+      let latestLibrary: Partial<Library> = sessionRef.current.library;
+      for (const batch of batches) {
+        if (identity.current !== owner.id) throw new Error('Your signed-in account changed. Review the import again.');
+        const result = await post<{ ok: boolean; totalImported: number; skipped: number; library: Partial<Library> }>(
+          endpoint,
+          { accountId: owner.id, library: batch },
+        );
+        totalImported += result.totalImported;
+        skipped += result.skipped;
+        latestLibrary = result.library;
+      }
       if (identity.current === owner.id) {
-        applyAccount(owner, result.library);
+        applyAccount(owner, latestLibrary);
       }
       broadcastAccountSync(owner.id);
-      if (options?.clearGuest) {
+      if (options?.clearGuest && skipped === 0 && identity.current === owner.id) {
         await clearGuestLibrary().catch(() => {});
       }
-      return { totalImported: result.totalImported, skipped: result.skipped };
+      return { totalImported, skipped };
     }
 
     let totalImported = 0;

@@ -108,7 +108,7 @@ describe('PlayerPage regressions', () => {
     window.location.hash = '';
   });
 
-  it('falls back through AniFlow to BingeAPI and stops automatic switching on final failure without manual switch or reload buttons', async () => {
+  it('stops automatic switching after the last failure and retries on request', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
       String(input).startsWith('/api/movie/550')
         ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
@@ -149,7 +149,8 @@ describe('PlayerPage regressions', () => {
     expect(container.querySelector('iframe')).toBeNull();
     expect(screen.getByText(/Playback unavailable/)).toBeTruthy();
     expect(screen.getByText(/All playback sources failed/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(container.querySelector('iframe')?.src).toContain('cinesrc.st/embed/movie/550');
   });
 
   it('hides idle TV controls despite retained focus or hover and restores remote navigation', async () => {

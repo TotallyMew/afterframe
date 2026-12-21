@@ -23,7 +23,7 @@ import { relayArchive } from './archive-stream.mjs';
 import { checkGlobalCeiling, checkRateLimit } from './rate-limit.mjs';
 import { serveFile } from './static.mjs';
 import { applySecurityHeaders, compressBuffer, isPrivateIp, negotiateEncoding, publicOrigin } from './http-settings.mjs';
-import { canSpendEgress, closeBudgetStore, consumeProviderBudget, createByteCapStream, flushBudgetStore, initBudgetStore, isFeatureDisabled } from './budget.mjs';
+import { canSpendEgress, closeBudgetStore, createByteCapStream, flushBudgetStore, initBudgetStore, isFeatureDisabled } from './budget.mjs';
 import { logSecurityEvent } from './security-log.mjs';
 
 const port = Number(process.env.PORT || 4173);
@@ -38,8 +38,12 @@ const maxConcurrentArchiveStreams = 6;
 const maxConcurrentArchiveStreamsPerIp = 2;
 let activeComicMedia = 0;
 const activeComicMediaByIp = new Map();
-const maxConcurrentComicMedia = 24;
-const maxConcurrentComicMediaPerIp = 4;
+const maxConcurrentComicMedia = 48;
+const maxConcurrentComicMediaPerIp = 12;
+const maxQueuedComicMedia = 128;
+const maxQueuedComicMediaPerIp = 48;
+const comicMediaQueueTimeoutMs = 8_000;
+const comicMediaWaiters = [];
 const maxComicPageBytes = 10 * 1024 * 1024;
 const maxComicCoverBytes = 2 * 1024 * 1024;
 const HEALTH_CACHE_TTL_MS = 5_000;
@@ -142,7 +146,7 @@ function enforceApiRateLimit(request, response, pathname) {
     pathname === '/api/account/import-mal' && request.method === 'POST'
       ? enforceRateLimit(request, response, 'mal-apply', { limit: 40, windowMs: 15 * 60000 })
       : pathname === '/api/account/import' && request.method === 'POST'
-        ? enforceRateLimit(request, response, 'account-import', { limit: 5, windowMs: 15 * 60_000 })
+        ? enforceRateLimit(request, response, 'account-import', { limit: 40, windowMs: 15 * 60_000 })
         : pathname.startsWith('/api/party/')
           ? enforceRateLimit(request, response, 'party-api', { limit: 360, windowMs: 60_000 })
           : enforceRateLimit(request, response, 'api', { limit: 120, windowMs: 60_000 });
@@ -229,9 +233,17 @@ async function handleMalGetRoutes(request, response, pathname, searchParams, sen
   }
   const catalogMal = /^\/api\/mal\/catalog\/(movie|tv)\/([1-9]\d{0,9})$/.exec(pathname);
   if (catalogMal) {
-    const season = searchParams.get('season') || '1';
-    if (!/^\d{1,4}$/.test(season)) return send(400, { error: 'Invalid season.' });
-    const { rating, malId } = await catalogAnimeRatingDetails(catalogMal[1], catalogMal[2], season, searchParams.get('status') === '1');
+    const seasonRaw = searchParams.get('season') || '1';
+    if (!/^\d{1,4}$/.test(seasonRaw)) return send(400, { error: 'Invalid season.' });
+    const season = Number(seasonRaw);
+    let options;
+    if (catalogMal[1] === 'tv' && hasTmdbCredential()) {
+      const title = await basicTitle('tv', catalogMal[2]).catch(() => null);
+      if (title) {
+        options = { tvdbId: title?.external_ids?.tvdb_id, seasons: title?.seasons };
+      }
+    }
+    const { rating, malId } = await catalogAnimeRatingDetails(catalogMal[1], catalogMal[2], season, searchParams.get('status') === '1', options);
     return send(200, { rating, ...(malId ? { malId } : {}) }, publicCatalogCache);
   }
   return UNHANDLED;
@@ -299,14 +311,15 @@ function readCookieValue(request, name) {
 function setPartyCookie(response, code, memberToken) {
   if (!memberToken || typeof response.setHeader !== 'function') return;
   const upper = String(code || '').toUpperCase();
-  const flags = `Path=/api/party/${upper}; HttpOnly; SameSite=Strict; Max-Age=7200${publicOrigin ? '; Secure' : ''}`;
+  // Keep the cookie valid beyond the four-hour SSE reconnect, even for idle guests.
+  const flags = `Path=/api/party; HttpOnly; SameSite=Strict; Max-Age=18000${publicOrigin ? '; Secure' : ''}`;
   response.setHeader('Set-Cookie', `${partyCookieName(upper)}=${memberToken}; ${flags}`);
 }
 
 function clearPartyCookie(response, code) {
   if (typeof response.setHeader !== 'function') return;
   const upper = String(code || '').toUpperCase();
-  const flags = `Path=/api/party/${upper}; HttpOnly; SameSite=Strict; Max-Age=0${publicOrigin ? '; Secure' : ''}`;
+  const flags = `Path=/api/party; HttpOnly; SameSite=Strict; Max-Age=0${publicOrigin ? '; Secure' : ''}`;
   response.setHeader('Set-Cookie', `${partyCookieName(upper)}=; ${flags}`);
 }
 
@@ -352,15 +365,18 @@ async function handleRealtimeRoutes(request, response, pathname, send) {
       }
       if (action === 'state') {
         const res = realtimeHub.updatePartyState(code, payload);
+        if (res.status === 200 && payload.memberToken) setPartyCookie(response, code, payload.memberToken);
         return send(res.status, res.error ? { error: res.error } : { room: res.room }, { 'cache-control': 'no-store' });
       }
       if (action === 'resync') {
         const res = realtimeHub.requestPartyResync(code, payload);
+        if (res.status === 200 && payload.memberToken) setPartyCookie(response, code, payload.memberToken);
         return send(res.status, res.error ? { error: res.error } : { ok: true, room: res.room }, { 'cache-control': 'no-store' });
       }
       if (action === 'chat') {
         if (enforceRateLimit(request, response, 'party-chat', { limit: 60, windowMs: 60_000 })) return;
         const res = realtimeHub.postPartyChat(code, payload);
+        if (res.status === 200 && payload.memberToken) setPartyCookie(response, code, payload.memberToken);
         return send(res.status, res.error ? { error: res.error } : { message: res.message }, { 'cache-control': 'no-store' });
       }
     }
@@ -420,6 +436,7 @@ function parseEmnexStreamParams(searchParams) {
 }
 
 function sendEmnexError(error, send, notFoundMessage, unavailableMessage, includeBusy) {
+  if (error?.statusCode === 429) return send(429, { error: error.message || 'Daily anime stream lookup quota reached. Try again later.' });
   const status = error?.upstreamStatus;
   if (status === 404) return send(404, { error: notFoundMessage });
   if (status === 429) return send(429, { error: 'EmnexAnime is temporarily limiting requests. Try again shortly.' });
@@ -435,13 +452,9 @@ async function handleEmnexStreamRoute(request, response, match, searchParams, se
   if (params.error) return send(400, { error: params.error });
   if (params.refresh && enforceRateLimit(request, response, 'anime-refresh', { limit: 6, windowMs: 60_000 })) return;
   const ip = clientAddress(request);
-  const budget = consumeProviderBudget('emnex', ip, { dailyGlobal: 1500, dailyPerIp: 120 });
-  if (!budget.allowed) {
-    return send(429, { error: 'Daily anime stream lookup quota reached. Try again later.' });
-  }
   const [, animeId, episode] = match;
   try {
-    const stream = await emnexEpisode(Number(animeId), Number(episode), params);
+    const stream = await emnexEpisode(Number(animeId), Number(episode), { ...params, clientIp: ip });
     return send(200, stream);
   } catch (error) {
     return sendEmnexError(
@@ -461,12 +474,9 @@ async function handleEmnexServersRoute(request, response, match, searchParams, s
   const [, animeId, episode] = match;
   const idType = searchParams.get('idType') || 'anilist';
   if (idType !== 'anilist' && idType !== 'mal') return send(400, { error: 'Invalid anime identifier type.' });
-  const budget = consumeProviderBudget('emnex', clientAddress(request), { dailyGlobal: 1500, dailyPerIp: 120 });
-  if (!budget.allowed) {
-    return send(429, { error: 'Daily anime stream lookup quota reached. Try again later.' });
-  }
+  const ip = clientAddress(request);
   try {
-    return send(200, await emnexServers(Number(animeId), Number(episode), idType));
+    return send(200, await emnexServers(Number(animeId), Number(episode), idType, false, { clientIp: ip }));
   } catch (error) {
     return sendEmnexError(
       error,
@@ -612,7 +622,8 @@ async function handleBrowseRoute(searchParams, page, send) {
   const collection = searchParams.get('collection');
   if (collection === 'new' && !searchParams.has('sort')) filters.sort = 'newest';
   if (type === 'anime') {
-    return send(200, await discover('tv', page, { ...filters, category: 'Anime' }, collection), publicCatalogCache);
+    const extraGenre = filters.category && filters.category !== 'Anime' ? filters.category : '';
+    return send(200, await discover('tv', page, { ...filters, category: 'Anime', extraCategory: extraGenre }, collection), publicCatalogCache);
   }
   return send(200, await discover(type, page, filters, collection), publicCatalogCache);
 }
@@ -712,7 +723,8 @@ export async function handleApi(request, response, url) {
     if (partyEvents) {
       if (enforceRateLimit(request, response, 'sse-connect', { limit: 20, windowMs: 60_000 })) return;
       const token = readCookieValue(request, partyCookieName(partyEvents[1]));
-      const sub = realtimeHub.subscribeParty(partyEvents[1], request, response, token, clientAddress(request));
+      const sub = realtimeHub.subscribeParty(partyEvents[1], request, response, token, clientAddress(request),
+        () => setPartyCookie(response, partyEvents[1], token));
       if (sub === 'limit') return send(429, { error: 'Too many active Watch Party connections.' });
       if (sub === 'forbidden') return send(403, { error: 'Join this Watch Party room before subscribing to events.' });
       if (!sub) return send(404, { error: 'Watch Party room not found.' });
@@ -812,16 +824,79 @@ function releaseIpSlot(ipMap, ip) {
   else ipMap.set(ip, current);
 }
 
+function tryAcquireComicMediaSlot(ip) {
+  if (activeComicMedia >= maxConcurrentComicMedia) return false;
+  const current = activeComicMediaByIp.get(ip) || 0;
+  if (current >= maxConcurrentComicMediaPerIp) return false;
+  activeComicMedia++;
+  activeComicMediaByIp.set(ip, current + 1);
+  return true;
+}
+
+function drainComicMediaWaiters() {
+  if (!comicMediaWaiters.length || activeComicMedia >= maxConcurrentComicMedia) return;
+  for (let i = 0; i < comicMediaWaiters.length && activeComicMedia < maxConcurrentComicMedia; ) {
+    const waiter = comicMediaWaiters[i];
+    if (tryAcquireComicMediaSlot(waiter.ip)) {
+      comicMediaWaiters.splice(i, 1);
+      waiter.accept();
+      continue;
+    }
+    i++;
+  }
+}
+
+function acquireComicMediaSlot(ip, response) {
+  if (tryAcquireComicMediaSlot(ip)) return Promise.resolve(true);
+  const queuedForIp = comicMediaWaiters.filter(waiter => waiter.ip === ip).length;
+  if (comicMediaWaiters.length >= maxQueuedComicMedia || queuedForIp >= maxQueuedComicMediaPerIp) {
+    return Promise.resolve(false);
+  }
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      response.off('close', onClose);
+      resolve(ok);
+    };
+    const waiter = { ip, accept: () => finish(true) };
+    const remove = () => {
+      const idx = comicMediaWaiters.indexOf(waiter);
+      if (idx !== -1) comicMediaWaiters.splice(idx, 1);
+    };
+    const onClose = () => {
+      if (response.writableEnded) return;
+      remove();
+      finish(false);
+    };
+    const timer = setTimeout(() => {
+      remove();
+      finish(false);
+    }, comicMediaQueueTimeoutMs);
+    timer.unref?.();
+    comicMediaWaiters.push(waiter);
+    response.once('close', onClose);
+  });
+}
+
+function releaseComicMediaSlot(ip) {
+  activeComicMedia = Math.max(0, activeComicMedia - 1);
+  releaseIpSlot(activeComicMediaByIp, ip);
+  drainComicMediaWaiters();
+}
+
 async function streamComicPage(request, response, pathname) {
   if (isCrossSiteRequest(request)) return json(response, 403, { error: 'Cross-site media requests are not allowed.' });
   const budget = canSpendEgress('comic_proxy');
   if (!budget.allowed) return json(response, 503, { error: budget.message });
-  if (enforceRateLimit(request, response, 'comic-media', { limit: 120, windowMs: 60_000 })) return;
+  if (enforceRateLimit(request, response, 'comic-media', { limit: 180, windowMs: 60_000 })) return;
   const ip = clientAddress(request);
-  if (activeComicMedia >= maxConcurrentComicMedia || !acquireIpSlot(activeComicMediaByIp, ip, maxConcurrentComicMediaPerIp)) {
+  if (!(await acquireComicMediaSlot(ip, response))) {
+    if (response.destroyed || response.writableEnded) return;
     return json(response, 503, { error: 'Too many active image requests. Try again shortly.' });
   }
-  activeComicMedia++;
   const controller = new AbortController();
   response.once('close', () => { if (!response.writableEnded) controller.abort(); });
   try {
@@ -849,8 +924,7 @@ async function streamComicPage(request, response, pathname) {
     }
     return await pipeline(Readable.fromWeb(image.body), createByteCapStream(maxComicPageBytes, 'comic_proxy'), response);
   } finally {
-    activeComicMedia = Math.max(0, activeComicMedia - 1);
-    releaseIpSlot(activeComicMediaByIp, ip);
+    releaseComicMediaSlot(ip);
   }
 }
 
@@ -858,12 +932,12 @@ async function streamComicCover(request, response, pathname) {
   if (isCrossSiteRequest(request)) return json(response, 403, { error: 'Cross-site media requests are not allowed.' });
   const budget = canSpendEgress('comic_proxy');
   if (!budget.allowed) return json(response, 503, { error: budget.message });
-  if (enforceRateLimit(request, response, 'comic-media', { limit: 120, windowMs: 60_000 })) return;
+  if (enforceRateLimit(request, response, 'comic-cover', { limit: 240, windowMs: 60_000 })) return;
   const ip = clientAddress(request);
-  if (activeComicMedia >= maxConcurrentComicMedia || !acquireIpSlot(activeComicMediaByIp, ip, maxConcurrentComicMediaPerIp)) {
+  if (!(await acquireComicMediaSlot(ip, response))) {
+    if (response.destroyed || response.writableEnded) return;
     return json(response, 503, { error: 'Too many active image requests. Try again shortly.' });
   }
-  activeComicMedia++;
   const controller = new AbortController();
   response.once('close', () => { if (!response.writableEnded) controller.abort(); });
   try {
@@ -886,8 +960,7 @@ async function streamComicCover(request, response, pathname) {
     }
     return await pipeline(Readable.fromWeb(cover.body), createByteCapStream(maxComicCoverBytes, 'comic_proxy'), response);
   } finally {
-    activeComicMedia = Math.max(0, activeComicMedia - 1);
-    releaseIpSlot(activeComicMediaByIp, ip);
+    releaseComicMediaSlot(ip);
   }
 }
 

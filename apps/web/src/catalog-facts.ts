@@ -4,9 +4,11 @@ import { movieAvailability, request, today, type CatalogFact, type CatalogRating
 
 const factCacheLimit = 500;
 const factCache = new Map<string, CatalogFact>();
+const settledMalLookups = new Set<string>();
 
 export function clearCatalogFactsCache() {
   factCache.clear();
+  settledMalLookups.clear();
 }
 
 function readCachedFact(cardKey: string): CatalogFact | undefined {
@@ -23,7 +25,10 @@ function writeCachedFact(cardKey: string, fact: CatalogFact) {
   factCache.delete(cardKey);
   if (factCache.size >= factCacheLimit) {
     const oldest = factCache.keys().next().value;
-    if (oldest) factCache.delete(oldest);
+    if (oldest) {
+      factCache.delete(oldest);
+      settledMalLookups.delete(oldest);
+    }
   }
   factCache.set(cardKey, merged);
 }
@@ -45,7 +50,7 @@ type FactCandidate = Pick<Title, 'key' | 'type' | 'date' | 'status' | 'homeRelea
 export function needsLiveCatalogFact(item: FactCandidate | undefined, cached?: CatalogFact): boolean {
   if (!cached?.rating && cached?.ratingStatus !== 'unrated') return true;
   if (!item) return false;
-  if (isAnimeTitle(item) && cached.mal == null && item.mal == null) return true;
+  if (isAnimeTitle(item) && cached.mal == null && item.mal == null && !settledMalLookups.has(item.key)) return true;
   if (item.type === 'movie' && !cached.status && !item.status && (!item.date || item.date > today())) return true;
   if (item.type === 'movie' && cached.homeReleaseDate === undefined && item.homeReleaseDate === undefined && movieAvailability(item) === 'theatrical') return true;
   return false;
@@ -130,7 +135,10 @@ export async function loadCatalogFacts(
         `/api/catalog/facts?titles=${batch.join(',')}`, { signal },
       ).catch(() => ({ facts: undefined }));
       if (!signal.aborted && facts) {
-        for (const [cardKey, fact] of Object.entries(facts)) writeCachedFact(cardKey, fact);
+        for (const [cardKey, fact] of Object.entries(facts)) {
+          writeCachedFact(cardKey, fact);
+          if (factCache.has(cardKey)) settledMalLookups.add(cardKey);
+        }
         onFacts(facts);
       }
     }

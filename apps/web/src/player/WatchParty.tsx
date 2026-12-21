@@ -676,12 +676,17 @@ export function useWatchParty({
     }
   }, [updateClockOffset]);
 
-  // Automatically follow episode/media change when controller switches episodes
+  // Automatically follow episode/media change when controller switches episodes,
+  // or resync when a guest follows the room to a new episode in the same series.
   useEffect(() => {
     if (lastMediaPathRef.current === mediaPath) return;
     lastMediaPathRef.current = mediaPath;
     if (navigatedByPartyPathRef.current === mediaPath) {
       navigatedByPartyPathRef.current = '';
+      const currentRoom = roomRef.current;
+      if (currentRoom && memberTokenRef.current) {
+        void post(`/api/party/${currentRoom.code}/resync`, { memberToken: memberTokenRef.current }).catch(() => {});
+      }
       return;
     }
     const currentRoom = roomRef.current;

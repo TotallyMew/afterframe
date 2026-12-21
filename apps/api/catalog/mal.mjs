@@ -34,9 +34,10 @@ export async function malRating(type, id, strict = false) {
   });
 }
 
-export async function catalogAnimeRatingDetails(type, id, season, strict = false) {
+export async function catalogAnimeRatingDetails(type, id, season, strict = false, options = undefined) {
   if (!process.env.MAL_CLIENT_ID?.trim()) return { rating: null, malId: null };
-  const source = await animeMalSource(type, id, season, 1).catch(error => {
+  const seasonNum = Number(season) || 1;
+  const source = await animeMalSource(type, id, seasonNum, 1, options).catch(error => {
     if (strict) {
       throw error;
     }
@@ -47,6 +48,6 @@ export async function catalogAnimeRatingDetails(type, id, season, strict = false
   return { rating, malId: source.malId };
 }
 
-export async function catalogAnimeRating(type, id, season, strict = false) {
-  return (await catalogAnimeRatingDetails(type, id, season, strict)).rating;
+export async function catalogAnimeRating(type, id, season, strict = false, options = undefined) {
+  return (await catalogAnimeRatingDetails(type, id, season, strict, options)).rating;
 }

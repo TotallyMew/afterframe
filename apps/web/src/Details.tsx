@@ -3,7 +3,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { isAnimeTitle, videoKindLabel } from '@afterframe/shared/discover';
 import { isSpecialEpisodeKey, regularSeriesCounts } from '@afterframe/shared/library';
 import { samePlaybackLanguage } from '@afterframe/shared/subtitles';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { DetailsSynopsis } from './DetailsSynopsis';
 import {
   episodeKey, episodeLabel, episodePosition, filterEpisodes, formatDate, imagePath, isAired, isMoviePlayable, normalizeTitle,
@@ -20,7 +20,7 @@ import { PersonalNoteCard } from './library/PersonalNoteCard';
 import { RewatchCard } from './library/RewatchCard';
 import { normalizeEpisodeKey, SeriesPacingEstimator } from './PacingEstimator';
 import { readAnimeAudioPreference, writeAnimeAudioPreference } from './player/types';
-import { currentSearchParams } from './router';
+import { currentSearchParams, subscribeRoute } from './router';
 import { SeasonTabs } from './SeasonTabs';
 import { AfSelect, FilterPopover, SwitchField } from './UiControls';
 import { UniverseSection } from './UniverseSection';
@@ -239,6 +239,8 @@ export function EpisodeRatingsHeatmap({
     return { value: String(index), label: first === last ? `Episode ${first}` : `Episodes ${first}–${last}` };
   });
 
+  const effectiveMode = personalRatingsCount > 0 ? sourceMode : 'catalog';
+
   if ((failed && seasons === null) || (seasons !== null && populated.length === 0)) return null;
 
   return <section ref={hostRef} className="af-section af-heatmap-section" id="ratings-map" aria-labelledby="ratings-map-heading">
@@ -252,16 +254,16 @@ export function EpisodeRatingsHeatmap({
           <fieldset className="af-pacing-pills" aria-label="Episode ratings source">
             <button
               type="button"
-              className={`af-pacing-pill ${sourceMode === 'catalog' ? 'is-active' : ''}`}
-              aria-pressed={sourceMode === 'catalog'}
+              className={`af-pacing-pill ${effectiveMode === 'catalog' ? 'is-active' : ''}`}
+              aria-pressed={effectiveMode === 'catalog'}
               onClick={() => setSourceMode('catalog')}
             >
               Catalog
             </button>
             <button
               type="button"
-              className={`af-pacing-pill ${sourceMode === 'personal' ? 'is-active' : ''}`}
-              aria-pressed={sourceMode === 'personal'}
+              className={`af-pacing-pill ${effectiveMode === 'personal' ? 'is-active' : ''}`}
+              aria-pressed={effectiveMode === 'personal'}
               onClick={() => setSourceMode('personal')}
             >
               My ratings ({personalRatingsCount})
@@ -297,14 +299,14 @@ export function EpisodeRatingsHeatmap({
           {visibleEpisodes.map(ep => {
             const season = activeSeason.season_number;
             const myScore = savedRating(controls.library.ratings[episodeKey(item, { episode_number: ep.episode_number, name: ep.name, season_number: season })]);
-            const score = sourceMode === 'personal' ? (myScore > 0 ? myScore : null) : ep.vote_average;
+            const score = effectiveMode === 'personal' ? (myScore > 0 ? myScore : null) : ep.vote_average;
             const playable = isAired(ep);
-            const source = sourceMode === 'personal' ? 'Yours' : ep.rating_source === 'imdb' ? 'IMDb' : 'TMDB';
-            const mySuffix = myScore > 0 && sourceMode === 'catalog' ? ` · Your rating ${myScore}/10` : '';
+            const source = effectiveMode === 'personal' ? 'Yours' : ep.rating_source === 'imdb' ? 'IMDb' : 'TMDB';
+            const mySuffix = myScore > 0 && effectiveMode === 'catalog' ? ` · Your rating ${myScore}/10` : '';
             const label = `S${season} E${ep.episode_number}: ${ep.name}, ${score == null ? 'not rated' : `rated ${score.toFixed(1)} · ${source}${mySuffix}`}`;
             const content = <>
               <span className="af-heatmap-episode">E{ep.episode_number}</span>
-              <strong className="af-heatmap-score">{score == null ? '–' : sourceMode === 'personal' ? score : score.toFixed(1)}</strong>
+              <strong className="af-heatmap-score">{score == null ? '–' : effectiveMode === 'personal' ? score : score.toFixed(1)}</strong>
               <span className="af-heatmap-rating-source" aria-hidden={score == null || undefined}>{score != null ? source : '\u00A0'}</span>
             </>;
             return <li key={ep.episode_number}>
@@ -629,6 +631,7 @@ function Episodes({ item, seasons, season, onSelectSeason, resumeEpisode, contro
       if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, String(value));
     } catch { /* Series overrides are optional local preferences. */ }
   };
+  const manualAudioRef = useRef(false);
   const [audioMode, setAudioMode] = useState<'sub' | 'dub'>(() => {
     if (!isAnimeTitle) return 'sub';
     const saved = readAnimeAudioPreference(item.key);
@@ -637,10 +640,19 @@ function Episodes({ item, seasons, season, onSelectSeason, resumeEpisode, contro
   });
 
   useEffect(() => {
+    if (!isAnimeTitle || !controls.ready || manualAudioRef.current || readAnimeAudioPreference(item.key)) return;
+    setAudioMode(samePlaybackLanguage(controls.library.preferences.audioLanguage, 'English') ? 'dub' : 'sub');
+  }, [isAnimeTitle, controls.ready, controls.library.preferences.audioLanguage, item.key]);
+
+  useEffect(() => {
     if (season == null) return;
     let active = true;
+    setError('');
     readSeason(season).then(episodes => {
-      if (active) setResults({ season, episodes });
+      if (active) {
+        setError('');
+        setResults({ season, episodes });
+      }
     }).catch(error_ => { if (active) setError(error_.message); });
     return () => { active = false; };
   }, [season, readSeason, attempt]);
@@ -667,6 +679,7 @@ function Episodes({ item, seasons, season, onSelectSeason, resumeEpisode, contro
   ].filter(Boolean).join(' · ');
 
   function handleAudioMode(next: 'sub' | 'dub') {
+    manualAudioRef.current = true;
     setAudioMode(next);
     writeAnimeAudioPreference(item.key, next);
   }
@@ -1169,9 +1182,9 @@ function useTitleDetailsData(type: MediaType, id: number) {
   }, [item]);
 
   const imdb = useOptionalRating<CatalogRating>(item?.imdb ? `/api/imdb?id=${encodeURIComponent(item.imdb)}&status=1` : undefined);
-  const isJaAnime = item?.originalLanguage === 'ja' && item.genreIds?.includes(16);
+  const isAnime = Boolean(item && isAnimeTitle(item));
   const firstSeasonNum = details?.seasons?.find(entry => entry.season_number > 0)?.season_number ?? 1;
-  const mal = useOptionalRating<number>(isJaAnime ? `/api/mal/catalog/${type}/${id}?season=${firstSeasonNum}&status=1` : undefined);
+  const mal = useOptionalRating<number>(isAnime ? `/api/mal/catalog/${type}/${id}?season=${firstSeasonNum}&status=1` : undefined);
   const { related, relatedError, retryRelated } = useRelatedTitles(type, id);
   const retryDetails = () => { setError(''); setAttempt(value => value + 1); };
 
@@ -1235,6 +1248,8 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
   const [logoFailed, setLogoFailed] = useState(false);
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const seasonQuery = useSyncExternalStore(subscribeRoute, () => currentSearchParams().get('season') || '');
+  const prevSeasonQueryRef = useRef(seasonQuery);
   const [selectedSeason, setSelectedSeason] = useState<number | undefined>(undefined);
   const seasonLockedRef = useRef(false);
   const seasonCache = useRef(new Map<number, Promise<Episode[]>>());
@@ -1244,6 +1259,7 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
     setTrailerOpen(false);
     setSelectedSeason(undefined);
     seasonLockedRef.current = false;
+    prevSeasonQueryRef.current = currentSearchParams().get('season') || '';
   }, [type, id]);
 
   const orderedSeasons = useMemo(() => orderSeasons(details?.seasons), [details]);
@@ -1286,6 +1302,16 @@ export function DetailsPage({ type, id, controls }: Readonly<{ type: MediaType; 
     && controls.ready
     && (resolveSeasonParam(orderedSeasons) !== undefined || Boolean(resume?.episode) || selectionResolved),
   );
+
+  useEffect(() => {
+    if (seasonQuery === prevSeasonQueryRef.current) return;
+    prevSeasonQueryRef.current = seasonQuery;
+    const fromParam = resolveSeasonParam(orderedSeasons);
+    if (fromParam !== undefined) {
+      seasonLockedRef.current = true;
+      setSelectedSeason(fromParam);
+    }
+  }, [seasonQuery, orderedSeasons]);
 
   useEffect(() => {
     if (!initialSeasonSettled || seasonLockedRef.current || computedInitialSeason === undefined) return;

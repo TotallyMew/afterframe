@@ -6,7 +6,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { Popover } from '@base-ui/react/popover';
 import { videoCategory, videoKindLabel } from '@afterframe/shared/discover';
 import { Children, memo, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { comicCover, comicDetailsHref, formatDate, imagePath, libraryItemHref, movieAvailability, navigate, normalizeTitles, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
+import { comicCover, comicDetailsHref, formatDate, imagePath, libraryItemHref, movieAvailability, navigate, normalizeTitles, readerHref, request, resumeHref, searchHref, titleHref, webHref, type CatalogRating, type Comic, type Title, type TitleResults } from './catalog';
 import { AccountButton } from './Account';
 import { accountDisplayName, accountInitial, resumeEntries, type LibraryControls } from './library';
 import { isComicNotification, notificationDate, notificationHref, notificationMessage, notificationMutationKey } from './notifications';
@@ -545,7 +545,7 @@ function Search({ open, close, finalFocus, controls }: Readonly<{ open: boolean;
       key: `reading-${entry.item.key}`,
       title: entry.item.title,
       subtitle: `Continue reading · ${entry.label} · Page ${entry.page}`,
-      href: webHref(`comic/${encodeURIComponent(entry.item.id)}/read/${encodeURIComponent(entry.chapter)}?lang=${encodeURIComponent(entry.language)}&position=${entry.page}`),
+      href: readerHref(entry.item, entry.chapter, entry.language, entry.listPage, entry.page),
       art: comicCover(entry.item.poster, 256),
       isComic: true,
     })),
@@ -989,7 +989,8 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
       || (link === 'comics' && (path === 'manga' || path.startsWith('comic/')))
       || (link === 'party' && path.startsWith('party/'));
   };
-  const activeNavKey = route === 'home' ? 'home' : (pages.find(([, link]) => isNavCurrent(link))?.[1] ?? '');
+  const isHome = path === 'home' || path === 'main';
+  const activeNavKey = isHome ? 'home' : (pages.find(([, link]) => isNavCurrent(link))?.[1] ?? '');
 
   useLayoutEffect(() => {
     const nav = navRef.current;
@@ -1065,7 +1066,7 @@ export function Header({ controls, route }: Readonly<{ controls: LibraryControls
         style={{ transform: `translateX(${pill.x}px)`, width: `${pill.width}px` }}
         aria-hidden="true"
       />}
-      <a href={webHref('home')} aria-current={route === 'home' ? 'page' : undefined}>Home</a>
+      <a href={webHref('home')} aria-current={isHome ? 'page' : undefined}>Home</a>
       {pages.map(([label, link]) => <a href={webHref(link)} key={link} aria-current={isNavCurrent(link) ? 'page' : undefined}>{label}</a>)}
     </nav>
     <div className="af-tools">

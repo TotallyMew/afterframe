@@ -282,7 +282,7 @@ async function attemptFetch(url, init, config, attempt) {
     updateCircuitFromResponse(response, config);
     return response;
   } catch (error) {
-    if (init.signal?.aborted) throw error;
+    if (init.signal?.aborted || error?.statusCode === 400) throw error;
     if (attempt < config.retries) {
       await delayMs(backoffDelay(config.baseDelayMs, attempt));
       return attemptFetch(url, init, config, attempt + 1);

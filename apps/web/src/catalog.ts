@@ -407,8 +407,9 @@ function recordHref(route: string) {
   const prior = currentLocationHref();
   const targetHref = webHref(route);
   const isDetailPrior = /^\/(?:movie|tv|comic)\//.test(prior);
-  return webHref(prior && !prior.startsWith(targetHref) && !isDetailPrior
-    ? `${route}?back=${encodeURIComponent(prior)}` : route);
+  const forwardedBack = isDetailPrior ? normalizeBackParam(currentSearchParams().get('back')) : null;
+  const backTarget = isDetailPrior ? forwardedBack : (prior && !prior.startsWith(targetHref) ? prior : null);
+  return webHref(backTarget ? `${route}?back=${encodeURIComponent(backTarget)}` : route);
 }
 
 export function comicDetailsHref(id: string) {
@@ -431,13 +432,31 @@ export function comicCoverSet(poster?: string) {
   return small && large && small !== large ? `${small} 256w, ${large} 512w` : undefined;
 }
 
+export function readerHref(item: Pick<Comic, 'id'>, chapter: string, language: string, page = 1, position = 1) {
+  const variables = new URLSearchParams({ lang: language });
+  if (page > 1) variables.set('page', String(page));
+  if (position > 1) variables.set('position', String(position));
+  const prior = currentLocationHref();
+  const back = prior.startsWith('/comic/') ? currentSearchParams().get('back') : prior;
+  if (back) variables.set('back', back);
+  return webHref(routeWithParams(`comic/${encodeURIComponent(item.id)}/read/${encodeURIComponent(chapter)}`, variables));
+}
+
 export function playHref(item: Pick<Title, 'type' | 'id'>, episode?: EpisodePosition) {
   const suffix = episode ? `s${episode.season}e${episode.number}` : 'watch';
   return playerHref(`${item.type}/${item.id}/${suffix}`);
 }
 
 export function resumeHref(item: Title, key: string, episode?: EpisodePosition) {
-  if (Number.isInteger(item.id) && /^(movie|tv)-\d+$/.test(item.key) && !item.archiveId && (item.type === 'movie' || episode)) return playHref(item, episode);
+  if (Number.isInteger(item.id) && /^(movie|tv)-\d+$/.test(item.key) && !item.archiveId) {
+    if (item.type === 'movie') return playHref(item, episode);
+    if (episode) return playHref(item, episode);
+    const epMatch = /\/(?:cinesrc-)?s(\d+)e(\d+)$/i.exec(key);
+    if (epMatch) {
+      return playHref(item, { season: Number(epMatch[1]), number: Number(epMatch[2]), title: '' });
+    }
+    return titleHref(item);
+  }
   const editionEpisode = key.startsWith(`${item.key}/`) ? key.slice(item.key.length + 1) : '';
   const episodeSegment = editionEpisode ? `/${encodeURIComponent(editionEpisode)}` : '';
   return playerHref(`edition/${encodeURIComponent(item.key)}/watch${episodeSegment}`);

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Header } from '../components';
+import { Catalogue } from '../Catalogue';
 import type { Title } from '../catalog';
 import type { LibraryControls } from '../library';
 
@@ -14,6 +15,8 @@ function controls(): LibraryControls {
     library: { saved: {}, watched: {}, ratings: {}, progress: {}, preferences: {}, reading: {}, history: {}, notifications: {} },
     ready: true,
     state: 'guest',
+    isPending: () => false,
+    problems: {},
   } as unknown as LibraryControls;
 }
 
@@ -54,6 +57,23 @@ describe('Search palette', () => {
     cleanup();
     vi.restoreAllMocks();
     window.history.replaceState(null, '', '/');
+  });
+
+  it.each([['', '/search'], ['&type=movie', '/movies']])('can remove the only search filter %s', async (suffix, destination) => {
+    mockSearch();
+    render(<Catalogue route={'search?q=matrix' + suffix} controls={controls()} />);
+    const remove = await screen.findByRole('link', { name: 'Remove filter Search: matrix' });
+    expect(remove.getAttribute('href')).toBe(destination);
+    expect(screen.getAllByRole('link', { name: 'Clear filters' })[0].getAttribute('href')).toBe(destination);
+  });
+
+  it.each([['anime', 'category', 'Drama'], ['comic', 'genre', '00000000-0000-0000-0000-000000000001']])('sends the active genre for %s results', async (type, key, genre) => {
+    const fetch = mockSearch();
+    render(<Catalogue route={`search?q=test&type=${type}&${key}=${genre}`} controls={controls()} />);
+    await waitFor(() => expect(fetch.mock.calls.some(([input]) => {
+      const url = new URL(String(input), window.location.origin);
+      return url.pathname === (type === 'comic' ? '/api/comics' : '/api/search') && url.searchParams.get(key) === genre;
+    })).toBe(true));
   });
 
   it('groups continue items and commands, selects the first item, and opens the keyboard selection', async () => {

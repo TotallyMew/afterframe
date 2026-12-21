@@ -20,7 +20,7 @@ export function comicEditionCredit(chapter) {
 export function groupComicEditions(chapters) {
   const groups = new Map();
   for (const chapter of chapters) {
-    const key = String(chapter.number ?? chapter.id);
+    const key = chapter.number != null && chapter.number !== '' ? String(chapter.number) : String(chapter.id);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(chapter);
   }

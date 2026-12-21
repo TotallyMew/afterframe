@@ -1,7 +1,7 @@
-import { comicCover, comicCoverSet, comicDetailsHref, routeWithParams, webHref, type Comic } from './catalog';
+import { comicCover, comicCoverSet, comicDetailsHref, type Comic } from './catalog';
+export { readerHref } from './catalog';
 import { Artwork, Icon, SaveButton, Score } from './components';
 import type { LibraryControls } from './library';
-import { currentLocationHref, currentSearchParams } from './router';
 
 export const comicFormatOptions = [['', 'All'], ['manga', 'Manga'], ['manhwa', 'Manhwa'], ['manhua', 'Manhua']] as const;
 export const comicStatusOptions = [['ongoing', 'Ongoing'], ['completed', 'Completed'], ['hiatus', 'On hiatus'], ['cancelled', 'Cancelled']] as const;
@@ -43,16 +43,6 @@ function ComicCardMeta({ item }: Readonly<{ item: Comic }>) {
 
 export function comicHref(item: Pick<Comic, 'id'>) {
   return comicDetailsHref(item.id);
-}
-
-export function readerHref(item: Pick<Comic, 'id'>, chapter: string, language: string, page = 1, position = 1) {
-  const variables = new URLSearchParams({ lang: language });
-  if (page > 1) variables.set('page', String(page));
-  if (position > 1) variables.set('position', String(position));
-  const prior = currentLocationHref();
-  const back = prior.startsWith('/comic/') ? currentSearchParams().get('back') : prior;
-  if (back) variables.set('back', back);
-  return webHref(routeWithParams(`comic/${encodeURIComponent(item.id)}/read/${encodeURIComponent(chapter)}`, variables));
 }
 
 export function comicFacts(item: Comic, includeChapters = true) {

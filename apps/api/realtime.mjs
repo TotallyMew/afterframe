@@ -182,9 +182,22 @@ export function createRealtimeHub(options = {}) {
     }
     room.members.delete(memberId);
     room.tokens.delete(member.token);
+    for (const connection of [...member.connections]) {
+      member.connections.delete(connection);
+      room.clients.delete(connection);
+      try {
+        if (!connection.writableEnded && typeof connection.end === 'function') connection.end();
+      } catch { /* Ignore closed sockets. */ }
+    }
     const now = Date.now();
     room.updatedAt = now;
-    if (room.members.size === 0 && room.clients.size === 0) {
+    if (room.members.size === 0) {
+      for (const connection of [...room.clients]) {
+        room.clients.delete(connection);
+        try {
+          if (!connection.writableEnded && typeof connection.end === 'function') connection.end();
+        } catch { /* Ignore closed sockets. */ }
+      }
       parties.delete(room.code);
       return true;
     }
@@ -460,7 +473,7 @@ export function createRealtimeHub(options = {}) {
     return { status: 200, message: entry };
   }
 
-  function subscribeParty(code, request, response, memberToken = '', clientIp = '') {
+  function subscribeParty(code, request, response, memberToken = '', clientIp = '', onAuthorized = undefined) {
     const normalized = String(code || '').trim().toUpperCase();
     const room = CODE_PATTERN.test(normalized) ? parties.get(normalized) : null;
     if (!room) return false;
@@ -469,6 +482,7 @@ export function createRealtimeHub(options = {}) {
     if (room.clients.size >= MAX_CLIENTS_PER_ROOM || !acquireSseSlot(clientIp)) {
       return 'limit';
     }
+    onAuthorized?.();
     response.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-store',
@@ -506,6 +520,9 @@ export function createRealtimeHub(options = {}) {
             member.disconnectTimer.unref?.();
           }
         }
+      }
+      if (room.members.size === 0 && room.clients.size === 0) {
+        parties.delete(room.code);
       }
     };
     const keepalive = setInterval(() => {

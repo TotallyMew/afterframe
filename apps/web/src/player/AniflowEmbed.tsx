@@ -25,7 +25,10 @@ export function buildAniflowEmbedUrl(opts: EmbedOptions, source: AnimeSource | n
     ? `/embed/${source.idType === 'mal' ? 'mal' : 'ani'}/${source.id}/${source.episode}/${opts.audio}`
     : opts.type === 'movie' ? `/embed/movie/${opts.id}` : `/embed/tv/${opts.id}/${opts.season ?? 1}/${opts.episode ?? 1}`;
   const url = new URL(path, aniflowOrigin);
-  if (!source) url.searchParams.set('audio', opts.audio);
+  if (!source) {
+    const fallbackAudio = opts.audio === 'sub' ? 'japanese' : opts.audio === 'dub' ? 'english' : opts.audio;
+    url.searchParams.set('audio', fallbackAudio);
+  }
   if (Number.isFinite(opts.startAt) && opts.startAt > 0) url.searchParams.set('startAt', String(Math.floor(opts.startAt)));
   url.searchParams.set('autoskipIntro', opts.skipIntro ? '1' : '0');
   url.searchParams.set('autoskipOutro', opts.skipOutro ? '1' : '0');
@@ -150,7 +153,8 @@ export function AniflowEmbed({
         if (validPosition) lastMediaTime = currentTime;
         armStallTimer();
       } else if (validPosition) {
-        if (!paused && (advancing || name === 'seeked')) {
+        const rewound = lastMediaTime >= 0 && currentTime < lastMediaTime - 0.5;
+        if (!paused && (advancing || name === 'seeked' || rewound)) {
           hasStartedPlaying = true;
           lastMediaTime = currentTime;
           armStallTimer();

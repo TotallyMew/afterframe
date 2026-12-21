@@ -5,6 +5,7 @@ import { Artwork, Icon } from '../components';
 import { PlayerGlyph } from './PlayerGlyph';
 import { formatClock } from './route';
 import {
+  animePlayers,
   segmentNames,
   type ActiveMedia, type AnimeProvider, type EmnexStreamData, type VideoWithAudioTracks,
 } from './types';
@@ -142,15 +143,29 @@ function buildVideoBoxClassName(opts: {
 function PlaybackUnavailableCard({
   backdrop,
   message,
+  sourceOptions,
+  onRetrySources,
+  onSelectProvider,
 }: Readonly<{
   backdrop?: string;
   message: string;
+  sourceOptions?: readonly AnimeProvider[];
+  onRetrySources?: () => void;
+  onSelectProvider?: (next: AnimeProvider) => void;
 }>) {
   return <div className="af-embed-recovery" role="alert">
     {backdrop && <img src={backdrop} alt="" />}
     <div className="af-embed-recovery-card">
       <strong>Playback unavailable</strong>
       <p>{message}</p>
+      <div className="af-actions">
+        {onRetrySources && <button type="button" className="af-button af-primary" onClick={onRetrySources}>Retry</button>}
+        {sourceOptions && sourceOptions.length > 1 && onSelectProvider && sourceOptions.map(option => (
+          <button key={option} type="button" className="af-button af-secondary" onClick={() => onSelectProvider(option)}>
+            Try {animePlayers[option].label}
+          </button>
+        ))}
+      </div>
     </div>
   </div>;
 }
@@ -306,7 +321,7 @@ function computeStageVisibility(opts: {
   const showCineLoading = !opts.allSourcesFailed && hasMsg && !opts.embedStatus.canRetry && (opts.isCineSrc || ((opts.isEmnex || isAniflow) && !opts.pictureVisible));
   const showAllSourcesFailed = opts.allSourcesFailed && opts.mediaEmbed;
   const showPictureLayer = !opts.allSourcesFailed && (opts.isNativeVideo || (opts.isCineSrc && !opts.providerControls && opts.pictureVisible));
-  const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || isAniflow || (opts.isCineSrc && opts.providerControls) || Boolean(opts.emnexStream?.fallbackFrom) || Boolean(opts.emnexFallbackNotice));
+  const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || isAniflow || (opts.isCineSrc && opts.providerControls) || Boolean(opts.emnexStream?.fallbackFrom) || (opts.isEmnex && Boolean(opts.emnexFallbackNotice)));
   const emnexStreamMeta = opts.isEmnex && opts.emnexStream
     ? `${opts.emnexStream.provider} · ${opts.emnexStream.type.toUpperCase()}`
     : undefined;
@@ -319,6 +334,9 @@ export function StageStatusOverlays({
   showPictureLayer,
   backdrop,
   embedStatusMessage,
+  sourceOptions,
+  onRetrySources,
+  onSelectProvider,
   tapSeek,
   buffering,
   showVideoError,
@@ -332,6 +350,9 @@ export function StageStatusOverlays({
   showPictureLayer: boolean;
   backdrop?: string;
   embedStatusMessage: string;
+  sourceOptions?: readonly AnimeProvider[];
+  onRetrySources?: () => void;
+  onSelectProvider?: (next: AnimeProvider) => void;
   tapSeek: { side: 'left' | 'right'; seconds: number; nonce: number } | null;
   buffering: boolean;
   showVideoError: boolean;
@@ -353,6 +374,9 @@ export function StageStatusOverlays({
     {showAllSourcesFailed && <PlaybackUnavailableCard
       backdrop={backdrop}
       message={embedStatusMessage}
+      sourceOptions={sourceOptions}
+      onRetrySources={onRetrySources}
+      onSelectProvider={onSelectProvider}
     />}
 
     {showPictureLayer && <div

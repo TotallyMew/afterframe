@@ -1725,10 +1725,13 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
     void runAction('migrate', async () => {
       const result = await controls.importLibrary(guestLibrary(), { clearGuest: clearGuestAfterMerge });
       const itemWord = result.totalImported === 1 ? 'item' : 'items';
+      const skippedNote = result.skipped > 0 ? ` (${result.skipped} skipped)` : '';
       const message = result.totalImported > 0
-        ? `Merged ${result.totalImported} browser ${itemWord} into your account.`
-        : 'Your account already has the latest version of those items.';
-      notify({ message, tone: 'success' });
+        ? `Merged ${result.totalImported} browser ${itemWord} into your account${skippedNote}.`
+        : result.skipped > 0
+          ? `Could not merge ${result.skipped} browser ${result.skipped === 1 ? 'item' : 'items'}. Local guest data was kept.`
+          : 'Your account already has the latest version of those items.';
+      notify({ message, tone: result.skipped > 0 ? 'error' : 'success' });
       close();
     });
   }
@@ -1801,11 +1804,14 @@ export function AccountProvider({ controls, children }: Readonly<{ controls: Lib
   async function importLibraryJson(incoming: Partial<Library>): Promise<boolean> {
     return runAction('import-file', async () => {
       const result = await controls.importLibrary(incoming, { expectedAccountId: account?.id ?? null });
+      const skippedNote = result.skipped > 0 ? ` (${result.skipped} skipped)` : '';
       const msg = result.totalImported > 0
-        ? `Imported ${result.totalImported} ${result.totalImported === 1 ? 'entry' : 'entries'} from backup.`
-        : 'Your account already has the latest version of those entries.';
+        ? `Imported ${result.totalImported} ${result.totalImported === 1 ? 'entry' : 'entries'} from backup${skippedNote}.`
+        : result.skipped > 0
+          ? `Skipped ${result.skipped} ${result.skipped === 1 ? 'entry' : 'entries'} (older than existing or storage limit reached).`
+          : 'Your account already has the latest version of those entries.';
       setStatus(msg);
-      notify({ message: msg, tone: 'success' });
+      notify({ message: msg, tone: result.skipped > 0 && result.totalImported === 0 ? 'error' : 'success' });
     });
   }
 

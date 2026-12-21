@@ -20,7 +20,7 @@ const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'
 const formatLanguages = { manga: ['ja'], manhwa: ['ko'], manhua: ['zh', 'zh-hk'] };
 const contentRatings = ['safe', 'suggestive'];
 const publicationStatuses = new Set(['ongoing', 'completed', 'hiatus', 'cancelled']);
-const coverPath = new RegExp(String.raw`^/comic-cover/(${comicIdSource}/${comicIdSource}\.(?:jpe?g|png|webp)\.(?:256|512)\.jpg)$`, 'i');
+const coverPath = new RegExp(String.raw`^/comic-cover/(${comicIdSource}/[\w-]+\.(?:jpe?g|png|webp)\.(?:256|512)\.jpg)$`, 'i');
 const catalogSorts = {
   popular: ['followedCount', 'desc'],
   // MangaDex has no trending order, so rank the most-followed titles added in the trending window.
@@ -253,11 +253,13 @@ function chapter({ id, attributes, relationships }) {
   const pages = Number(attributes.pages);
   if (attributes.translatedLanguage !== 'en' || attributes.externalUrl || Number.isNaN(pages) || pages <= 0 || attributes.isUnavailable
     || groups.some(group => blockedGroups.has(group.id.toLowerCase()))) return null;
-  const label = attributes.chapter == null ? attributes.title || 'Oneshot' : `Chapter ${attributes.chapter}`;
+  const rawChapter = typeof attributes.chapter === 'string' ? attributes.chapter.trim() : attributes.chapter;
+  const normalizedChapter = rawChapter == null || rawChapter === '' ? null : rawChapter;
+  const label = normalizedChapter == null ? attributes.title || 'Oneshot' : `Chapter ${normalizedChapter}`;
   const released = attributes.readableAt || attributes.publishAt;
   return {
-    id, label, title: attributes.chapter == null ? '' : attributes.title,
-    number: attributes.chapter, language: attributes.translatedLanguage,
+    id, label, title: normalizedChapter == null ? '' : attributes.title,
+    number: normalizedChapter, language: attributes.translatedLanguage,
     ...(released && !Number.isNaN(Date.parse(released)) ? { releasedAt: new Date(released).toISOString() } : {}),
     groups: groups.map(group => ({ name: group.attributes?.name || 'Scanlation group', id: group.id })),
   };
@@ -308,9 +310,9 @@ function combineChapters(native, extra) {
     if (releases.has(entry.id)) continue;
     releases.add(entry.id);
     const number = chapterNumber(entry.number);
-    const key = number ?? entry.id;
+    const key = number != null && number !== '' ? number : entry.id;
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push({ ...entry, number });
+    groups.get(key).push({ ...entry, number: number === '' ? null : number });
   }
   const order = number => number != null && number !== '' && Number.isFinite(Number(number)) ? Number(number) : Infinity;
   return [...groups.values()].sort(([a], [b]) => order(a.number) - order(b.number)).slice(0, maxFeed);
@@ -353,7 +355,7 @@ function chapterPageOf(index) {
 
 function buildChapterRanges(groups, pageCount, all) {
   if (all) return [];
-  const rangeLabel = ([entry]) => entry.number ?? entry.label;
+  const rangeLabel = ([entry]) => (entry.number != null && entry.number !== '' ? entry.number : entry.label);
   return Array.from({ length: pageCount }, (_, index) => {
     const first = index * chaptersPerPage;
     const last = Math.min(first + chaptersPerPage, groups.length) - 1;

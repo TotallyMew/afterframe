@@ -1,8 +1,23 @@
-import { animeMalSource } from './anime.mjs';
+import { animeMalSource, animeVirtualEpisodeCoords } from './anime.mjs';
 import { cacheMetadata } from './metadata.mjs';
 import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
 
 const verifiedCuts = {
+  // Wayward Pines, checked against the CineSrc streams including the closing logos.
+  'cinesrc/tv/53425/2/1': {
+    durationMs: 2622334,
+    segments: [
+      { kind: 'intro', start: 412.33, end: 457.097 },
+      { kind: 'credits', start: 2583, end: null },
+    ],
+  },
+  'cinesrc/tv/53425/2/2': {
+    durationMs: 2633834,
+    segments: [
+      { kind: 'intro', start: 215.17, end: 259.511 },
+      { kind: 'credits', start: 2594, end: null },
+    ],
+  },
   // Slow Horses S5E2, checked against the 47:55 CineSrc cut.
   'cinesrc/tv/95480/5/2': {
     durationMs: 2875957,
@@ -31,7 +46,7 @@ const imdbIdPattern = /^tt\d{6,10}$/;
 /**
  * @typedef {'intro' | 'recap' | 'credits' | 'preview'} SegmentKind
  * @typedef {'verified' | 'aniskip' | 'skipdb' | 'theintrodb' | 'introdb'} SegmentSource
- * @typedef {{ kind: SegmentKind, start: number, end: number, autoSkip: boolean, source: SegmentSource, score: number }} SegmentCandidate
+ * @typedef {{ kind: SegmentKind, start: number, end: number, autoSkip: boolean, source: SegmentSource, score: number, hasPostCredits?: boolean, needsCutEvidence?: boolean }} SegmentCandidate
  * @typedef {{ kind: SegmentKind, start: number, end: number, autoSkip: boolean, source: SegmentSource }} SkipSegmentOut
  */
 
@@ -60,6 +75,18 @@ export function isReasonableSegment(kind, start, end, durationSec) {
     return start >= durationSec * 0.65 && length <= 180;
   }
   return false;
+}
+
+// IntroDB is keyed only by IMDb ID and episode. A shorter release can have
+// the same length of closing titles but place them well inside the last scene.
+function hasShorterIntroDbCut(entries, durationSec) {
+  const intro = entries.find(s => s.source === 'theintrodb' && s.kind === 'intro' && s.autoSkip);
+  const otherIntro = entries.find(s => s.source === 'introdb' && s.kind === 'intro');
+  if (!intro || !otherIntro || intro.start - otherIntro.start <= 4 || intro.end - otherIntro.end <= 4) return false;
+  const outro = entries.find(s => s.source === 'introdb' && s.kind === 'credits');
+  if (!outro || outro.hasPostCredits || durationSec - outro.end < 60) return false;
+  return entries.some(s => s.source === 'theintrodb' && s.kind === 'credits'
+    && s.end === durationSec && Math.abs((s.end - s.start) - (outro.end - outro.start)) <= 4);
 }
 
 function hasConflictingSource(entry, group) {
@@ -117,7 +144,7 @@ function collectCreditSegments(scored, source) {
  * @returns {SkipSegmentOut[]}
  */
 export function mergeSkipCandidates(candidates, durationSec) {
-  const valid = candidates.filter(entry =>
+  const usable = candidates.filter(entry =>
     entry && segmentKinds.has(entry.kind)
     && isReasonableSegment(entry.kind, entry.start, Math.min(entry.end, durationSec), durationSec),
   ).map(entry => ({
@@ -125,6 +152,9 @@ export function mergeSkipCandidates(candidates, durationSec) {
     end: Math.min(entry.end, durationSec),
   }));
 
+  const valid = hasShorterIntroDbCut(usable, durationSec)
+    ? usable.filter(entry => entry.source !== 'introdb')
+    : usable.filter(entry => !entry.needsCutEvidence);
   /** @type {SkipSegmentOut[]} */
   const merged = [];
   for (const kind of segmentKindList) {
@@ -151,17 +181,21 @@ export function mergeSkipCandidates(candidates, durationSec) {
 }
 
 /**
- * Resolve IMDb ID from cached TMDB basic title metadata.
+ * Resolve TMDB title context (IMDb ID, TVDB ID, seasons) from cached TMDB basic title metadata.
  * @param {'movie' | 'tv'} type
  * @param {string} id
- * @returns {Promise<string | null>}
+ * @returns {Promise<{ imdbId: string | null, tvdbId: number | undefined, seasons: any } | null>}
  */
-async function resolveImdbId(type, id) {
+async function resolveTitleContext(type, id) {
   const { basicTitle, hasTmdbCredential } = await import('./tmdb.mjs');
   if (!hasTmdbCredential()) return null;
   const details = await basicTitle(type, id).catch(() => null);
   const raw = details?.imdb_id || details?.external_ids?.imdb_id || '';
-  return imdbIdPattern.test(raw) ? raw : null;
+  return {
+    imdbId: imdbIdPattern.test(raw) ? raw : null,
+    tvdbId: details?.external_ids?.tvdb_id,
+    seasons: details?.seasons,
+  };
 }
 
 function scoreAniSkipEntry(isMixed, reportedLen, durationSec) {
@@ -212,8 +246,8 @@ export function parseAniSkipPayload(payload, durationSec) {
  * @param {number} durationSec
  * @returns {Promise<SegmentCandidate[]>}
  */
-async function loadAniSkipSegments(type, id, season, episode, durationSec) {
-  const mapped = await animeMalSource(type, id, Number(season || 1), type === 'tv' ? Number(episode) : 1).catch(() => null);
+async function loadAniSkipSegments(type, id, season, episode, durationSec, mappingOptions = undefined) {
+  const mapped = await animeMalSource(type, id, Number(season || 1), type === 'tv' ? Number(episode) : 1, mappingOptions).catch(() => null);
   if (!mapped?.malId) return [];
   const { malId } = mapped;
   // Fetch with episodeLength=0 so all crowdsourced cuts are returned and scored against durationSec locally.
@@ -337,7 +371,11 @@ function parseTheIntroDbEntry(entry, kind, durationMs, durationSec, deltaMs, exa
   const confidence = Number(entry.confidence);
   const base = theIntroDbBaseScore(exactCut, deltaMs);
   const autoSkip = exactCut && votes >= 2 && confidence >= 0.78;
-  return { kind, start, end, autoSkip, source: /** @type {SegmentSource} */ ('theintrodb'), score: base + Math.min(8, votes * 2) + Math.min(6, confidence * 6) };
+  return {
+    kind, start, end, autoSkip, source: /** @type {SegmentSource} */ ('theintrodb'),
+    score: base + Math.min(8, votes * 2) + Math.min(6, confidence * 6),
+    needsCutEvidence: votes < 2 && confidence < 0.65,
+  };
 }
 
 function parseTheIntroDbKind(data, kind, durationMs, durationSec, deltaMs, exactCut) {
@@ -346,6 +384,8 @@ function parseTheIntroDbKind(data, kind, durationMs, durationSec, deltaMs, exact
   const filtered = entries.filter(entry => {
     if (!Number.isFinite(entry?.confidence)) return false;
     const votes = Number(entry?.submission_count ?? 0);
+    // Keep weak exact-cut terminal markers only for the cut comparison above.
+    if (kind === 'credits' && exactCut && entry.end_ms === null && votes >= 1 && entry.confidence >= 0.6) return true;
     return entry.confidence >= 0.65 || (votes >= 2 && entry.confidence >= 0.6);
   });
   if (kind !== 'credits') {
@@ -392,9 +432,14 @@ export function parseTheIntroDbPayload(data, type, durationMs) {
  * @param {number} durationMs
  * @returns {Promise<SegmentCandidate[]>}
  */
-async function loadTheIntroDbSegments(type, id, season, episode, durationMs) {
+async function loadTheIntroDbSegments(type, id, season, episode, durationMs, mappingOptions = undefined) {
+  const virtualCoords = type === 'tv'
+    ? await animeVirtualEpisodeCoords(id, season, episode, mappingOptions).catch(() => null)
+    : null;
+  const effectiveSeason = virtualCoords ? String(virtualCoords.season) : season;
+  const effectiveEpisode = virtualCoords ? String(virtualCoords.episode) : episode;
   const roundedSec = bucketDurationSec(durationMs / 1000);
-  const scope = type === 'tv' ? `${season}:${episode}` : 'movie';
+  const scope = type === 'tv' ? `${effectiveSeason}:${effectiveEpisode}` : 'movie';
   const cacheKey = `theintrodb:v5:${type}:${id}:${scope}:${roundedSec}`;
   const data = await cacheMetadata(cacheKey, 6 * 3600000, async () => {
     const upstream = new URL('https://api.theintrodb.org/v4/media');
@@ -403,7 +448,7 @@ async function loadTheIntroDbSegments(type, id, season, episode, durationMs) {
       type,
       duration_ms: String(roundedSec * 1000),
       details: 'true',
-      ...(type === 'tv' ? { season, episode } : {}),
+      ...(type === 'tv' ? { season: effectiveSeason, episode: effectiveEpisode } : {}),
     }).toString();
     const response = await fetchWithRetry(upstream, { redirect: 'error' }, { timeoutMs: 5000, retries: 0, hostKey: 'theintrodb' });
     if (!response.ok) {
@@ -430,7 +475,10 @@ function parseIntroDbEntry(entry, kind, durationSec, postCreditsStartMs) {
   if (!Number.isFinite(confidence) || confidence < 0.65 || !isReasonableSegment(kind, start, end, durationSec)) return null;
   const votes = Number(entry.submission_count ?? 1);
   const score = (votes >= 2 ? 78 : 64) + Math.min(6, confidence * 6);
-  return { kind, start, end, autoSkip: false, source: /** @type {SegmentSource} */ ('introdb'), score };
+  return {
+    kind, start, end, autoSkip: false, source: /** @type {SegmentSource} */ ('introdb'), score,
+    hasPostCredits: Number.isFinite(postCreditsStartMs),
+  };
 }
 
 /**
@@ -508,13 +556,13 @@ export async function loadSegments(searchParams) {
     };
   }
 
-  // Resolve IMDb ID from cached TMDB metadata (instant hit during playback) so SkipDB & IntroDB run in parallel with AniSkip & TheIntroDB.
-  const imdbPromise = resolveImdbId(type, id);
+  // Resolve TMDB metadata (instant cached hit during playback) for IMDb ID, TVDB fallback, and virtual season coordinates.
+  const titleContextPromise = resolveTitleContext(type, id);
   const [aniSkipRes, theIntroDbRes, skipDbRes, introDbRes] = await Promise.allSettled([
-    loadAniSkipSegments(type, id, season, episode, durationSec),
-    loadTheIntroDbSegments(type, id, season, episode, duration),
-    imdbPromise.then(imdbId => loadSkipDbSegments(type, imdbId, season, episode, durationSec)),
-    imdbPromise.then(imdbId => loadIntroDbSegments(type, imdbId, season, episode, durationSec)),
+    titleContextPromise.then(ctx => loadAniSkipSegments(type, id, season, episode, durationSec, ctx ?? undefined)),
+    titleContextPromise.then(ctx => loadTheIntroDbSegments(type, id, season, episode, duration, ctx ?? undefined)),
+    titleContextPromise.then(ctx => loadSkipDbSegments(type, ctx?.imdbId ?? null, season, episode, durationSec)),
+    titleContextPromise.then(ctx => loadIntroDbSegments(type, ctx?.imdbId ?? null, season, episode, durationSec)),
   ]);
 
   /** @type {SegmentCandidate[]} */

@@ -552,6 +552,10 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     segmentDurationRef.current = null;
     durationMismatchRef.current = false;
     unidentifiedEpisodeRef.current = false;
+    sourceIdRef.current = null;
+    resumeTimeRef.current = null;
+    endedRef.current = false;
+    setEnded(false);
     restoreVolumeRef.current = true;
     lastUpdateRef.current = 0;
     const lastPauseAtRef = { current: -Infinity };

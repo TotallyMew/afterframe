@@ -166,7 +166,7 @@ const libraryUsage = db.prepare(
 const libraryEtagStats = db.prepare(
   'SELECT COUNT(*) AS total, COALESCE(SUM(length(value)), 0) AS bytes, COALESCE(MAX(rowid), 0) AS max_seq FROM library WHERE account_id = ?',
   'SELECT COUNT(*) AS total, COALESCE(SUM(octet_length(value)), 0) AS bytes, COALESCE(MAX(sequence), 0) AS max_seq FROM library WHERE account_id = ?');
-const versionEtagStats = db.prepare('SELECT COUNT(*) AS total, COALESCE(MAX(updated), 0) AS max_upd FROM playback_versions WHERE account_id = ?');
+const versionEtagStats = db.prepare('SELECT COUNT(*) AS total, COALESCE(MAX(updated), 0) AS max_upd, COALESCE(SUM(updated), 0) AS sum_upd FROM playback_versions WHERE account_id = ?');
 const prunePlaybackVersions = db.prepare(
   'DELETE FROM playback_versions WHERE rowid IN (SELECT rowid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC LIMIT -1 OFFSET ?)',
   'DELETE FROM playback_versions WHERE ctid IN (SELECT ctid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC OFFSET ?)');
@@ -710,7 +710,7 @@ function sanitizeReadingValue(value, key) {
     ? value.chaptersRead
     : undefined;
   const chapterNumber = Number.isFinite(value.chapterNumber) && value.chapterNumber >= 0 && value.chapterNumber <= 100_000
-    ? Math.round(value.chapterNumber * 100) / 100
+    ? Math.round(value.chapterNumber * 10_000) / 10_000
     : undefined;
   const chapterMarks = value.chapterMarks && typeof value.chapterMarks === 'object' && !Array.isArray(value.chapterMarks)
     ? Object.fromEntries(Object.entries(value.chapterMarks).slice(0, 4096).filter(([chapter, read]) =>
@@ -1019,7 +1019,7 @@ async function computeAccountEtag(account) {
   ]);
   const recMeta = `${account.recoveryCode?.active ? 1 : 0}:${account.recoveryCode?.expiresAt ?? 0}`;
   const hash = createHash('sha256')
-    .update(`${account.id}:${account.username}:${account.displayName ?? ''}:${account.avatarColor ?? ''}:${account.sessionCount ?? 1}:${recMeta}:${libStats?.total || 0}:${libStats?.bytes || 0}:${libStats?.max_seq || 0}:${verStats?.total || 0}:${verStats?.max_upd || 0}`);
+    .update(`${account.id}:${account.username}:${account.displayName ?? ''}:${account.avatarColor ?? ''}:${account.sessionCount ?? 1}:${recMeta}:${libStats?.total || 0}:${libStats?.bytes || 0}:${libStats?.max_seq || 0}:${verStats?.total || 0}:${verStats?.max_upd || 0}:${verStats?.sum_upd || 0}`);
   for (const row of notifRows) hash.update(`|${row.key}:${row.value}`);
   return `W/"${hash.digest('hex').slice(0, 16)}"`;
 }
@@ -1617,7 +1617,7 @@ function applyCompleteSeries({ accountId, key, episodes, validTotalEpisodes }) {
     if (previous.type !== 'tv') return status(400, 'This title is not a series.');
     const version = await getVersion.get(accountId, 'saved', key);
     const updated = Math.max(Date.now(), Number(version?.updated ?? 0) + 1);
-    const saved = { ...previous, totalEpisodes: validTotalEpisodes ?? previous.totalEpisodes, watchStatus: 'completed', completedAt: updated };
+    const saved = { ...previous, totalEpisodes: validTotalEpisodes ?? previous.totalEpisodes, watchStatus: 'completed', completedAt: updated, updated };
     const savedSerialized = JSON.stringify(saved);
     const compactWatched = minimalWatchedItem(saved);
     const entry = JSON.stringify({ item: compactWatched, updated });

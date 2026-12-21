@@ -14,10 +14,16 @@ export function validMalEntry(entry) {
 }
 
 function catalogItem(type, data) {
+  const originCountries = Array.isArray(data.origin_country) && data.origin_country.length
+    ? data.origin_country
+    : Array.isArray(data.production_countries)
+      ? data.production_countries.map(country => country?.iso_3166_1).filter(Boolean)
+      : [];
   return { key: `${type}-${data.id}`, id: data.id, type, title: data.title || data.name,
     year: (data.release_date || data.first_air_date || '').slice(0, 4),
     ...(data.poster_path ? { poster: `https://image.tmdb.org/t/p/w342${data.poster_path}` } : {}),
     originalLanguage: data.original_language, genreIds: data.genres?.map(genre => genre.id),
+    ...(originCountries.length ? { originCountries } : {}),
     ...(type === 'tv' ? { totalEpisodes: data.number_of_episodes } : {}),
   };
 }
@@ -70,14 +76,21 @@ export async function resolveMalImportEntry(entry, {
     for (const [index, season] of batch.entries()) {
       const result = loaded[index];
       const episodes = result.status === 'fulfilled' ? result.value.episodes : undefined;
-      if (!Array.isArray(episodes) || episodes.length < season.episode_count) { if (season.season_number > 0) coverageComplete = false; continue; }
+      if (!Array.isArray(episodes) || episodes.length === 0) {
+        if (season.season_number > 0) coverageComplete = false;
+        continue;
+      }
+      if (episodes.length < season.episode_count && season.season_number > 0) coverageComplete = false;
       for (const episode of episodes) {
         signal?.throwIfAborted();
         if (!Number.isSafeInteger(episode.episode_number) || episode.episode_number < 1 || episode.season_number !== season.season_number) continue;
         const key = `${item.key}/cinesrc-s${season.season_number}e${episode.episode_number}`;
         const aired = airedEpisode(episode, details.last_episode_to_air, today);
         if (aired && season.season_number > 0) airedKeys.push(key);
-        const source = await resolveEpisode('tv', id, season.season_number, episode.episode_number);
+        const source = await resolveEpisode('tv', id, season.season_number, episode.episode_number, {
+          tvdbId: details?.external_ids?.tvdb_id,
+          seasons: details?.seasons,
+        });
         signal?.throwIfAborted();
         if (!source && expectedWatched > 0 && aired) records ??= loadMalEpisodes(entry.id).catch(() => ({}));
         const number = source?.malId === entry.id ? source.episode : !source && records ? dateMatch(episode, await records) : null;

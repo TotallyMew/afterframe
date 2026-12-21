@@ -9,6 +9,7 @@ import { post, request, webHref } from './catalog';
 import { Icon, MutationStatus } from './components';
 import type { BooleanPreference, LibraryControls } from './library';
 import { readAutoCacheConfig, writeAutoCacheConfig, type AutoCacheConfig } from './offline-manga';
+import { subscribeRoute } from './router';
 import { SettingsContext, type OpenSettings, type SettingsSection, type SettingsTab } from './settings-context';
 import { AfSelect, ModalPortalContext, SwitchField, type SelectOption } from './UiControls';
 
@@ -193,7 +194,8 @@ function GeneralSettings({
   controls,
   initialSection = 'Playback',
   onSectionChange,
-}: Readonly<{ controls: LibraryControls; initialSection?: SettingsSection; onSectionChange?: () => void }>) {
+  onClose,
+}: Readonly<{ controls: LibraryControls; initialSection?: SettingsSection; onSectionChange?: () => void; onClose?: () => void }>) {
   const [section, setSection] = useState<Section>(initialSection);
   const heading = useRef<HTMLHeadingElement>(null);
   return <>
@@ -225,7 +227,7 @@ function GeneralSettings({
         <div className="af-settings-row">
           <div className="af-settings-field">
             <span>TV &amp; Remote<small>Screen sizing and directional navigation adapt automatically. Connect a phone remote or set an idle screensaver.</small></span>
-            <a className="af-button af-secondary af-control-compact" href={webHref('tv-remote')}>Remote &amp; screensaver</a>
+            <a className="af-button af-secondary af-control-compact" href={webHref('tv-remote')} onClick={onClose}>Remote &amp; screensaver</a>
           </div>
         </div>
       </>}
@@ -347,6 +349,7 @@ export function SettingsProvider({ controls, children }: Readonly<{ controls: Li
   const entry = useRef<SettingsTab>('general');
   const afterCatalogSaved = useRef<(() => void) | undefined>(undefined);
   const resetScroll = () => { contentRef.current?.scrollTo({ top: 0 }); };
+  useEffect(() => subscribeRoute(() => setOpen(false)), []);
   const openSettings: OpenSettings = useCallback((next, source, onSaved, section = 'Playback') => {
     invoker.current = source;
     entry.current = next;
@@ -372,7 +375,7 @@ export function SettingsProvider({ controls, children }: Readonly<{ controls: Li
             </div>
             <div ref={contentRef} className="af-settings-content" key={opening}>
               <div key={tab} className="af-settings-panel-enter">
-                {tab === 'general' ? <GeneralSettings controls={controls} initialSection={initialSection} onSectionChange={resetScroll} />
+                {tab === 'general' ? <GeneralSettings controls={controls} initialSection={initialSection} onSectionChange={resetScroll} onClose={() => setOpen(false)} />
                   : <Integrations expandCatalog={entry.current === 'integrations'} afterCatalogSaved={afterCatalogSaved.current} />}
               </div>
             </div>

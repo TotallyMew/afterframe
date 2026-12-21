@@ -238,7 +238,7 @@ function resolveRoutePageContent(
     return { page: <AiringSchedulePage key={path} type={path} controls={controls} />, fallbackShape: 'rows' };
   }
   if ((path === 'anime' && new URLSearchParams(query).get('view') === 'lineup') || path === 'seasonal') {
-    return { page: <AnimePage key={route} query="" controls={controls} initialLibraryOnly />, fallbackShape: 'posters' };
+    return { page: <AnimePage key={route} query={query} controls={controls} initialLibraryOnly />, fallbackShape: 'posters' };
   }
   if (matches.catalogue) return { page: <Catalogue key={route} route={route} controls={controls} />, fallbackShape: 'posters' };
   if (path === 'anime') return { page: <AnimePage key={route} query={query} controls={controls} />, fallbackShape: 'posters' };
@@ -249,7 +249,7 @@ function resolveRoutePageContent(
   if (path === 'whats-new') return { page: <WhatsNewPage />, fallbackShape: 'rows' };
   if (path === 'tv-remote' || path === 'couch') return { page: <TvToolsPage controls={controls} />, fallbackShape: 'rows' };
   const remoteMatch = /^remote(?:\/([A-Za-z0-9]{6}))?$/.exec(path);
-  if (remoteMatch) return { page: <RemoteCompanionPage initialCode={remoteMatch[1] || ''} controls={controls} />, fallbackShape: 'rows' };
+  if (remoteMatch) return { page: <RemoteCompanionPage key={remoteMatch[1] || 'none'} initialCode={remoteMatch[1] || ''} controls={controls} />, fallbackShape: 'rows' };
   const partyMatch = /^party(?:\/([A-Za-z0-9]{6}))?$/.exec(path);
   if (partyMatch) return { page: <WatchPartyPage initialCode={partyMatch[1] || ''} controls={controls} />, fallbackShape: 'rows' };
   const personMatch = personRoutePattern.exec(path);
@@ -299,11 +299,9 @@ function AppShell() {
   useEffect(() => installDoubleClickGuard(document), []);
 
   useEffect(() => {
-    const app = appRef.current;
-    if (!app) return;
     const onClick = (event: MouseEvent) => handleSpaClick(event, anchor => rememberRoute(anchor));
-    app.addEventListener('click', onClick);
-    return () => app.removeEventListener('click', onClick);
+    document.addEventListener('click', onClick);
+    return () => document.removeEventListener('click', onClick);
   }, []);
 
   useEffect(() => {

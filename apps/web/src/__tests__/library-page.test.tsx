@@ -127,6 +127,9 @@ describe('Reworked Library stats, folders, views, ratings, and history', () => {
     expect(movies.totalEntries).toBe(1);
     expect(movies.counts.completed).toBe(1);
     expect(movies.meanScore).toBe(9);
+    expect(movies.days).toBeCloseTo(9300 / 86400, 6);
+    const duplicate = { ...sampleLibrary.watched, 'tv-2/s1e1': sampleLibrary.watched['tv-2/cinesrc-s1e1'] };
+    expect(computeLibraryStats({ ...sampleLibrary, watched: duplicate }, 'video', 'tv').episodes).toBe(1);
 
     const tv = computeLibraryStats(sampleLibrary, 'video', 'tv');
     expect(tv.totalEntries).toBe(1);

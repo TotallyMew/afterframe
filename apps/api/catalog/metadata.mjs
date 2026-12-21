@@ -302,8 +302,18 @@ export async function cachedRatings(keys) {
 async function refreshMetadataRows(rows, refreshTitle, index = 0) {
   if (index >= rows.length) return;
   const key = rows[index].cache_key;
-  if (key.startsWith('imdb:')) await imdbRating(key.slice(5));
-  else await refreshTitle(key).catch(() => {});
+  if (key.startsWith('imdb:')) {
+    const imdbId = key.slice(5);
+    const official = await imdbDataset.rating(imdbId).catch(() => null);
+    const cachedMiss = omdbMissingCache.get(imdbId);
+    if (official || !omdbKey || (cachedMiss && cachedMiss > Date.now())) {
+      await dbQuery('DELETE FROM afterframe_metadata WHERE cache_key = $1', [key]);
+    } else {
+      await imdbRating(imdbId).catch(() => {});
+    }
+  } else {
+    await refreshTitle(key).catch(() => {});
+  }
   await refreshMetadataRows(rows, refreshTitle, index + 1);
 }
 

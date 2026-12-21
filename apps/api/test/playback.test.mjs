@@ -4,6 +4,7 @@ import { activeSkipSegment, bufferedIntervals, completionReached, movieDurationM
 import { findSubtitles, isClosedCaptionSubtitle, isDubScriptSubtitle, isForcedSubtitle, isHearingImpairedSubtitle, orderTracksForAudio, playbackLanguage, samePlaybackLanguage } from '@afterframe/shared/subtitles';
 import {
   isReasonableSegment,
+  loadSegments,
   mergeSkipCandidates,
   parseAniSkipPayload,
   parseIntroDbPayload,
@@ -322,6 +323,49 @@ test('multi-source skip parser & merger combines SkipDB, IntroDB, TheIntroDB, an
   assert.equal(clampedOutro[0].kind, 'credits');
   assert.equal(clampedOutro[0].end, 1425);
   assert.equal(clampedOutro[0].autoSkip, false);
+});
+
+test('Wayward Pines CineSrc cuts skip the title sequence and keep the last scene', async () => {
+  for (const [episode, duration, start, end, credits] of [
+    [1, 2622334, 412.33, 457.097, 2583],
+    [2, 2633834, 215.17, 259.511, 2594],
+  ]) {
+    const result = await loadSegments(new URLSearchParams({
+      type: 'tv', id: '53425', source: 'cinesrc', season: '2', episode: String(episode), duration: String(duration),
+    }));
+    assert.deepEqual(result.body.segments, [
+      { kind: 'intro', start, end, source: 'verified', autoSkip: true },
+      { kind: 'credits', start: credits, end: duration / 1000, source: 'verified', autoSkip: true },
+    ]);
+  }
+});
+
+test('a shorter release with matching credits length cannot veto the exact intro or cut off dialogue', () => {
+  const duration = 2622.334;
+  const exact = parseTheIntroDbPayload({
+    type: 'tv', group_duration_ms: 2622000,
+    intro: [{ start_ms: 412330, end_ms: 457097, confidence: 0.99, submission_count: 10 }],
+    credits: [{ start_ms: 2583000, end_ms: null, confidence: 0.6, submission_count: 1 }],
+  }, 'tv', duration * 1000);
+  const shorter = {
+    intro: { start_ms: 391330, end_ms: 433560 },
+    outro: { start_ms: 2472480, end_ms: 2511930 },
+  };
+  const merge = data => mergeSkipCandidates([...exact, ...parseIntroDbPayload(data, duration)], duration);
+  assert.deepEqual(merge(shorter), [
+    { kind: 'intro', start: 412.33, end: 457.097, source: 'theintrodb', autoSkip: true },
+    { kind: 'credits', start: 2583, end: duration, source: 'theintrodb', autoSkip: false },
+  ]);
+  assert.equal(merge({}).length, 1);
+  for (const other of [
+    { ...shorter, post_credits: { start_ms: 2511930 } },
+    { ...shorter, outro: { start_ms: 2472480, end_ms: 2540000 } },
+  ]) {
+    const [intro, credits] = merge(other);
+    assert.equal(intro.autoSkip, false);
+    assert.equal(credits.source, 'introdb');
+    assert.equal(credits.autoSkip, false);
+  }
 });
 
 test('conflicting TV cuts demote autoSkip to manual while keeping unconflicted consensus', () => {

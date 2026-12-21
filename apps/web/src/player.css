@@ -1360,6 +1360,9 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
     visibility: hidden;
     pointer-events: none;
   }
+  .af-video-box.is-autoplay-blocked .af-pause-center-play {
+    display: inline-flex;
+  }
 
   .af-player-controls { --seek-size: 44px; margin: 0 8px 8px; padding: 4px 8px; }
   .af-player-transport {
@@ -1484,6 +1487,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   .af-video-box:has(.af-player-menu[open], .af-embed-loading, .af-embed-recovery, .af-video-error, .af-player-drawer) > .af-mobile-transport {
     opacity: 0; visibility: hidden; pointer-events: none;
   }
+  .af-video-box.is-autoplay-blocked .af-pause-center-play { display: inline-flex; }
   .af-player-transport { grid-template-columns: minmax(0, 1fr) auto; }
   .af-player-btn { width: 44px; height: 44px; }
   .af-player-controls { --seek-size: 44px; }

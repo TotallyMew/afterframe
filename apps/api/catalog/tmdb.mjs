@@ -210,7 +210,10 @@ async function loadTvSeasonMetadata(id, season, refresh) {
   const virtualSeason = await loadVirtualAnimeSeason(id, seasonNumber, parent, refresh);
   if (virtualSeason) return virtualSeason;
   const data = await rawTitleMetadata('tv', id, season, refresh);
-  return enrichAnimeSeason(id, seasonNumber, data).catch(() => data);
+  return enrichAnimeSeason(id, seasonNumber, data, new Date(), {
+    tvdbId: parent?.external_ids?.tvdb_id,
+    seasons: parent?.seasons,
+  }).catch(() => data);
 }
 
 export async function titleMetadata(type, id, season, refresh = false) {
@@ -254,7 +257,9 @@ function fetchFactSignals(type, id, details, cachedRating, hasMal) {
       .then(rating => ({ rating, ratingStatus: rating ? 'rated' : 'unrated' }))
       .catch(() => ({ rating: null, ratingStatus: 'unavailable' }))
       : Promise.resolve({ rating: null, ratingStatus: details ? 'unrated' : 'unavailable' });
-  const malPromise = anime && hasMal ? catalogAnimeRating(type, id, 1).catch(() => null) : Promise.resolve(null);
+  const malPromise = anime && hasMal ? catalogAnimeRating(type, id, 1, false, {
+    tvdbId: details?.external_ids?.tvdb_id, seasons: details?.seasons,
+  }).catch(() => null) : Promise.resolve(null);
   const vPlanPromise = anime && type === 'tv' && regularSeriesCounts(details).seasons === 1
     ? animeVirtualSeasonPlan(id).catch(() => null)
     : Promise.resolve(null);
@@ -304,7 +309,7 @@ export async function discover(type, page, filters, collection) {
   const params = { language: 'en-US', page, include_adult: 'false', ...discoverParams(type, filters, collection) };
   const data = await cacheMetadata(`discover:${type}:${JSON.stringify(params)}`, 30 * 60000, () => tmdb(`/discover/${type}`, params));
   let results = data.results
-    .filter(item => !item.adult && (filters.category === 'Anime' || !isAnimeTitle(item)))
+    .filter(item => !item.adult && isAnimeTitle(item) === (filters.category === 'Anime'))
     .map(item => ({ ...item, media_type: type }));
   let ratingCoverage;
   if (filters.imdb) {

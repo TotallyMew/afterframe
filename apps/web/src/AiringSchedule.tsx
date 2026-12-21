@@ -94,10 +94,16 @@ export function AiringSchedulePage({ type, controls }: Readonly<{ type: 'anime' 
     return () => { clearInterval(timer); clearInterval(refresh); };
   }, []);
 
+  const lastScopeKey = useRef('');
+
   useEffect(() => {
     const task = new AbortController();
-    setLoading(true);
-    setData(undefined);
+    const scopeKey = `${type}:${from}:${to}:${showUnavailable ? 1 : 0}:${includeShortsAndKids ? 1 : 0}`;
+    if (lastScopeKey.current !== scopeKey) {
+      lastScopeKey.current = '';
+      setLoading(true);
+      setData(undefined);
+    }
     setError('');
     const params = new URLSearchParams({ type, from: String(from), to: String(to) });
     if (type === 'anime' && showUnavailable) params.set('includeUnavailable', '1');
@@ -108,6 +114,7 @@ export function AiringSchedulePage({ type, controls }: Readonly<{ type: 'anime' 
           throw new Error('Could not read the airing schedule. Please try again.');
         }
         if (!task.signal.aborted) {
+          lastScopeKey.current = scopeKey;
           setData(result.results);
           setUnavailableCount(result.unavailableCount ?? 0);
         }

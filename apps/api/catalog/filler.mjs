@@ -89,7 +89,10 @@ export async function animeFillerGuide(id, details, { resolveSource = animeMalSo
     for (let start = 0; start < rows.length; start += 25) {
       const batch = await Promise.all(rows.slice(start, start + 25).map(async row => {
         const episode = row.episode_number;
-        const mapped = await resolveSource('tv', id, season.season_number, episode);
+        const mapped = await resolveSource('tv', id, season.season_number, episode, {
+          tvdbId: details?.external_ids?.tvdb_id,
+          seasons: details?.seasons,
+        });
         return mapped && Number.isSafeInteger(mapped.malId) && mapped.malId > 0 && Number.isSafeInteger(mapped.episode) && mapped.episode > 0
           ? { key: `s${season.season_number}e${episode}`, ...mapped } : null;
       }));

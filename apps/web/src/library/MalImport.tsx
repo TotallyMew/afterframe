@@ -54,13 +54,17 @@ export function MalImport({ controls }: Readonly<{ controls: LibraryControls }>)
   const incoming = buildMalLibraryImport(selected, controls.library, overwrite);
   const titleCount = Object.keys(incoming.saved ?? {}).length;
   const watchedCount = Object.keys(incoming.watched ?? {}).length;
-  const watchedMovieCount = Object.keys(incoming.watched ?? {}).filter(key => !key.includes('/')).length;
   const ratingCount = Object.keys(incoming.ratings ?? {}).length;
   const countLabel = (count: number, noun: string, plural = `${noun}s`) => `${count} ${count === 1 ? noun : plural}`;
   async function apply() {
     if (!selected.length || busy || !controls.ready || controls.libraryBusy || previewOwner.current !== owner) return;
     const targetOwner = previewOwner.current;
-    const batches = malImportBatches(incoming);
+    const latestIncoming = buildMalLibraryImport(selected, controls.library, overwrite);
+    const latestTitles = Object.keys(latestIncoming.saved ?? {}).length;
+    const latestWatched = Object.keys(latestIncoming.watched ?? {}).length;
+    const latestMovies = Object.keys(latestIncoming.watched ?? {}).filter(key => !key.includes('/')).length;
+    const latestRatings = Object.keys(latestIncoming.ratings ?? {}).length;
+    const batches = malImportBatches(latestIncoming);
     setPhase('importing'); setError('');
     let skipped = 0;
     try {
@@ -72,8 +76,9 @@ export function MalImport({ controls }: Readonly<{ controls: LibraryControls }>)
       }
       setPhase('done');
       setMessage(skipped ? 'Import finished. Some existing or newer data was kept, or your library has reached its limit.'
-        : `Imported ${countLabel(titleCount, 'title')}, ${countLabel(watchedCount - watchedMovieCount, 'watched episode')}${watchedMovieCount ? ` and ${countLabel(watchedMovieCount, 'watched movie')}` : ''}, and ${countLabel(ratingCount, 'rating')}.`);
+        : `Imported ${countLabel(latestTitles, 'title')}, ${countLabel(latestWatched - latestMovies, 'watched episode')}${latestMovies ? ` and ${countLabel(latestMovies, 'watched movie')}` : ''}, and ${countLabel(latestRatings, 'rating')}.`);
     } catch (problem) {
+      if (previewOwner.current !== targetOwner) return;
       setPhase('review'); setMessage('');
       setError(`${problem instanceof Error ? problem.message : 'Import stopped.'} Completed changes are saved. You can retry to merge the remaining entries.`);
     }

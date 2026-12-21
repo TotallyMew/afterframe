@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider, useConfirm } from '../ConfirmDialog';
 import { clearGuestLibrary, guestSummary, isWatchedKey, resumeEntries, resumeFor, titleCoverage, useLibrary, watchedEpisodeCount } from '../library';
@@ -68,6 +68,33 @@ function Harness({ series = sampleSeries }: Readonly<{ series?: Title }>) {
 }
 
 describe('useLibrary and ConfirmProvider', () => {
+  it('batches large imports and preserves guest data if a later batch skips an entry', async () => {
+    localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleMovie.key]: { ...sampleMovie, added: 1 } }));
+    const sizes: number[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input) === '/api/account/import') {
+        const body = String(init?.body);
+        expect(new TextEncoder().encode(body).length).toBeLessThan(2_097_152);
+        const count = Object.keys(JSON.parse(body).library.saved).length;
+        sizes.push(count);
+        const skipped = sizes.length === 2 ? 1 : 0;
+        return Response.json({ ok: true, totalImported: count - skipped, skipped, library: {} });
+      }
+      return Response.json({ account: { id: 31, username: 'reader' }, library: {} });
+    });
+    const { result } = renderHook(() => useLibrary());
+    await waitFor(() => expect(result.current.state).toBe('account'));
+    const saved = Object.fromEntries(Array.from({ length: 5100 }, (_, id) => [
+      'movie-' + id, { ...sampleMovie, id, key: 'movie-' + id, title: '映'.repeat(240), added: 1 },
+    ]));
+    await act(async () => {
+      expect(await result.current.importLibrary({ saved }, { clearGuest: true })).toEqual({ totalImported: 5099, skipped: 1 });
+    });
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(sizes.every(size => size <= 5000)).toBe(true);
+    expect(guestSummary().saved).toBe(1);
+  });
+
   it('completes only regular episodes, corrects the total, and leaves specials and their playback progress alone', async () => {
     localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: 'watching' } }));
     const special = { item: sampleSeries, episode: { season: 0, number: 1 }, time: 100, duration: 200, ranges: [[0, 100]], updated: 1 };
@@ -536,6 +563,12 @@ describe('useLibrary and ConfirmProvider', () => {
     expect(isWatchedKey(baseLibrary.watched, 'tv-99/cinesrc-s1e1')).toBe(true);
     expect(resumeEntries(baseLibrary).map(([k]) => k)).toEqual(['tv-99/cinesrc-s3e9']);
     expect(resumeFor(baseLibrary, series)?.episode).toEqual({ season: 3, number: 9 });
+    const rewatch = {
+      ...baseLibrary, progress: { 'tv-99/cinesrc-s1e1': baseLibrary.progress['tv-99/cinesrc-s1e1'] },
+      rewatches: { 'tv-99': { itemKey: series.key, title: series.title, count: 0, history: [], updated: 500,
+        activeRun: { runNumber: 1, startedAt: 500, episodes: [] } } },
+    };
+    expect(resumeFor(rewatch, series)?.episode).toEqual({ season: 1, number: 1 });
 
     // Without S3 progress, opening an unwatched S1 episode still returns undefined instead of S1
     const withoutS3Progress = {

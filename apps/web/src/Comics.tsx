@@ -598,7 +598,7 @@ function ComicDetailsHero({
               <progress aria-label="Chapter reading progress" value={readCount} max={totalChapters} />
             </div>}
             <div className="af-actions">
-              <PrimaryReadAction item={item} recent={recent?.chapterMarks?.[readingChapterKey(recent.chapterNumber, recent.chapter)] ? undefined : recent} first={first} chapterPending={chapterPending} />
+              <PrimaryReadAction item={item} recent={saved?.watchStatus === 'completed' || recent?.chapterMarks?.[readingChapterKey(recent.chapterNumber, recent.chapter)] ? undefined : recent} first={first} chapterPending={chapterPending} />
               {!saved && <button type="button" className="af-button af-secondary" disabled={!controls.ready || controls.isPending(item.key)}
                 onClick={() => void controls.toggleSaved(item)}><Icon name="plus" /> Library</button>}
               {saved && <AfSelect
@@ -713,11 +713,11 @@ function ComicChaptersSection({
 
 function ComicOfflineBar({
   item,
-  chaptersList,
+  groupedChapters,
   recentChapterId,
 }: Readonly<{
   item: ComicRecord;
-  chaptersList: Chapter[];
+  groupedChapters: Chapter[][];
   recentChapterId?: string;
 }>) {
   const [cachedCount, setCachedCount] = useState(0);
@@ -743,7 +743,14 @@ function ComicOfflineBar({
     });
   }, [item.id]);
 
-  const list = chaptersList;
+  const matchedGroup = recentChapterId
+    ? groupedChapters.find(group => group.some(ch => ch.id === recentChapterId))
+    : undefined;
+  const preferredEdition = matchedGroup?.find(ch => ch.id === recentChapterId);
+  const preferredPrefix = preferredEdition?.id.match(/^([a-z]+-)/)?.[1] ?? '';
+  const list = groupedChapters.map(group =>
+    (preferredPrefix ? group.find(ch => ch.id.startsWith(preferredPrefix)) : undefined) ?? group[0],
+  );
   if (!list.length && cachedCount === 0) return null;
 
   async function cacheNextFive() {
@@ -753,7 +760,8 @@ function ComicOfflineBar({
     try {
       const existing = await listOfflineChapters(item.id);
       const existingIds = new Set(existing.map(entry => entry.chapterId));
-      const startIndex = recentChapterId ? Math.max(0, list.findIndex(c => c.id === recentChapterId)) : 0;
+      const matchedIndex = recentChapterId ? groupedChapters.findIndex(group => group.some(ch => ch.id === recentChapterId)) : -1;
+      const startIndex = Math.max(0, matchedIndex);
       const targets = list.slice(startIndex).filter(ch => !existingIds.has(ch.id)).slice(0, 5);
       for (const ch of targets) {
         const res = await request<{ pages: string[] }>(`/api/comics/${item.id}/chapters/${ch.id}`);
@@ -908,7 +916,7 @@ export function ComicDetailsPage({ id, controls }: Readonly<{ id: string; query:
       <ComicChaptersSection
         item={item}
         controls={controls}
-        downloads={<ComicOfflineBar item={item} chaptersList={groupedChapters.map(group => group[0])} recentChapterId={recent?.chapter} />}
+        downloads={<ComicOfflineBar item={item} groupedChapters={groupedChapters} recentChapterId={recent?.chapter} />}
         chapters={chapters}
         filteredChapters={filteredChapters}
         chapterQuery={chapterQuery}

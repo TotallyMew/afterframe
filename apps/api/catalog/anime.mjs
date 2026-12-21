@@ -1,4 +1,5 @@
 import { cacheMetadata, loadMetadataSnapshot, saveMetadataSnapshot } from './metadata.mjs';
+import { consumeProviderBudget } from '../budget.mjs';
 import { fetchPublic, fetchWithRetry, isCircuitOpen, readJsonWithLimit } from '../http-client.mjs';
 
 const allowedMappingHosts = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
@@ -99,9 +100,9 @@ function mergeAnilistIndexEntry(byAnilist, id, catalog, season) {
   }
 }
 
-function indexSourceRules(byAnilist, byTmdbShow, source, rules) {
+function indexSourceRules(byAnilist, byTmdbShow, multiSeasonShows, source, rules) {
   if (source[1] === 'show' && source[3]) recordTmdbShowSeason(byTmdbShow, source[2], source[3], rules);
-  const vSeasons = source[1] === 'show' && source[3] === '1' ? virtualSeasonsFromTargets(rules) : null;
+  const vSeasons = source[1] === 'show' && source[3] === '1' && !multiSeasonShows.has(source[2]) ? virtualSeasonsFromTargets(rules) : null;
   const catalog = `${source[1] === 'show' ? 'tv' : 'movie'}/${source[2]}`;
   const baseSeason = source[3] ? Number(source[3]) : null;
   for (const [target, epRules] of Object.entries(rules || {})) {
@@ -147,10 +148,17 @@ function buildMappingIndexes(entries) {
   const byAnilist = new Map();
   const byTmdbShow = new Map();
   const tvdbCandidates = new Map();
+  const multiSeasonShows = new Set();
+  for (const [descriptor] of entries) {
+    const source = tmdbDescriptorPattern.exec(descriptor);
+    if (source && source[1] === 'show' && Number(source[3]) > 1) {
+      multiSeasonShows.add(source[2]);
+    }
+  }
   for (const [descriptor, rules] of entries) {
     const source = tmdbDescriptorPattern.exec(descriptor);
     if (!source) continue;
-    indexSourceRules(byAnilist, byTmdbShow, source, rules);
+    indexSourceRules(byAnilist, byTmdbShow, multiSeasonShows, source, rules);
     if (source[1] === 'show' && source[3]) recordTvdbLinkForShow(tvdbCandidates, source[2], source[3], rules);
   }
   const tvdbLinks = new Map();
@@ -568,6 +576,7 @@ export function applyVirtualAnimeSeasons(details, rawS1Data, vSeasons) {
   const specials = (details.seasons ?? []).filter(entry => entry.season_number === 0);
   const virtualSeasonEntries = populated.map(({ vSeason, sliced }) => ({
     ...baseS1,
+    virtual: true,
     id: baseS1.id ? baseS1.id * 100 + vSeason.season : vSeason.season,
     season_number: vSeason.season,
     name: `Season ${vSeason.season}`,
@@ -644,21 +653,53 @@ function resolveTvdbFallbackTargets(mappings, id, season, options = {}) {
   return tvdbTargets;
 }
 
+function isVirtualSeasonEligible(id, options = {}) {
+  if (Array.isArray(options?.seasons) && options.seasons.length > 0) {
+    const regular = options.seasons.filter(entry => Number.isSafeInteger(entry?.season_number) && entry.season_number > 0);
+    return regular.length > 0 && (regular.every(entry => entry.virtual === true)
+      || (regular.length === 1 && regular[0].season_number === 1));
+  }
+  const showSeasons = mappingByTmdbShow?.get(String(id)) || [];
+  return !showSeasons.some(([seasonNum]) => seasonNum > 1);
+}
+
 function resolveSeasonMapping(mappings, type, id, season, episode, options = {}) {
+  episode = Number(episode);
   if (type !== 'tv') return { targets: mappings.get(`tmdb_movie:${id}`), episode };
-  const direct = mappings.get(`tmdb_show:${id}:s${season}`);
+  const seasonNum = Number(season);
+  if (!Number.isSafeInteger(seasonNum) || seasonNum < 0) return { targets: undefined, episode };
+  const direct = mappings.get(`tmdb_show:${id}:s${seasonNum}`);
   if (direct) return { targets: direct, episode };
   const s1Targets = mappings.get(`tmdb_show:${id}:s1`);
-  const vSeasons = virtualSeasonsFromTargets(s1Targets);
+  const vSeasons = isVirtualSeasonEligible(id, options) ? virtualSeasonsFromTargets(s1Targets) : null;
   if (vSeasons) {
-    const vSeason = vSeasons.find(entry => entry.season === season);
-    if (!vSeason) return { targets: undefined, episode };
-    const absEpisode = vSeason.start + episode - 1;
-    return absEpisode <= vSeason.end ? { targets: s1Targets, episode: absEpisode } : { targets: undefined, episode };
+    const vSeason = vSeasons.find(entry => entry.season === seasonNum);
+    if (vSeason) {
+      const absEpisode = vSeason.start + episode - 1;
+      return absEpisode <= vSeason.end ? { targets: s1Targets, episode: absEpisode } : { targets: undefined, episode };
+    }
+    if (Array.isArray(options?.seasons) && options.seasons.length > 0) {
+      return { targets: undefined, episode };
+    }
   }
-  const fallback = resolveTvdbFallbackTargets(mappings, id, season, options);
+  const fallback = resolveTvdbFallbackTargets(mappings, id, seasonNum, options);
   if (fallback) return { targets: fallback, episode };
   return { targets: undefined, episode };
+}
+
+export async function animeVirtualEpisodeCoords(id, season, episode, options = {}) {
+  const mappings = await animeMappings().catch(() => null);
+  if (!mappings) return null;
+  const seasonNum = Number(season);
+  const episodeNum = Number(episode);
+  if (!Number.isSafeInteger(seasonNum) || seasonNum < 2 || !Number.isSafeInteger(episodeNum) || episodeNum < 1) return null;
+  if (mappings.get(`tmdb_show:${id}:s${seasonNum}`)) return null;
+  if (!isVirtualSeasonEligible(id, options)) return null;
+  const vSeasons = virtualSeasonsFromTargets(mappings.get(`tmdb_show:${id}:s1`));
+  const vSeason = vSeasons?.find(entry => entry.season === seasonNum);
+  if (!vSeason) return null;
+  const absEpisode = vSeason.start + episodeNum - 1;
+  return absEpisode <= vSeason.end ? { season: 1, episode: absEpisode } : null;
 }
 
 export async function animeSource(type, id, season, episode, options) {
@@ -681,7 +722,7 @@ export async function animeMalSource(type, id, season, episode, options) {
   if (mal) return { malId: mal.id, episode: mal.episode };
   const anilist = matchAnimeEpisode(targets, resolvedEp, 'anilist', { allowCompiled: true });
   if (!anilist) return null;
-  const malId = await cacheMetadata(`anilist-mal:${anilist.id}`, 7 * 86400000, async () => {
+  const malId = await cacheMetadata(`anilist-mal:${anilist.id}`, value => (value ? 7 * 86400000 : 15 * 60_000), async () => {
     const response = await fetchWithRetry('https://graphql.anilist.co', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -692,7 +733,11 @@ export async function animeMalSource(type, id, season, episode, options) {
       if (response.status === 404) return null;
       throw new Error('AniList ID lookup is temporarily unavailable.');
     }
-    return (await readJsonWithLimit(response, 256 * 1024)).data?.Media?.idMal || null;
+    const payload = await readJsonWithLimit(response, 256 * 1024);
+    if (Array.isArray(payload?.errors) && payload.errors.length) {
+      throw new Error('AniList ID lookup returned an error.');
+    }
+    return payload?.data?.Media?.idMal || null;
   }).catch(() => null);
   return malId ? { malId, episode: anilist.episode } : null;
 }
@@ -713,7 +758,7 @@ export async function animeCatalogForMal(malId) {
   };
   const direct = collect(`mal:${malId}`);
   if (direct.length) return direct;
-  const anilistId = await cacheMetadata(`mal-anilist:${malId}`, 7 * 86400000, async () => {
+  const anilistId = await cacheMetadata(`mal-anilist:${malId}`, value => (value ? 7 * 86400000 : 15 * 60_000), async () => {
     const response = await fetchWithRetry('https://graphql.anilist.co', {
       method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ query: 'query($id:Int!) { Media(idMal:$id,type:ANIME) { id } }', variables: { id: malId } }),
@@ -726,7 +771,11 @@ export async function animeCatalogForMal(malId) {
       await response.body?.cancel();
       throw new Error('Anime ID matching is temporarily unavailable.');
     }
-    return (await readJsonWithLimit(response, 256 * 1024)).data?.Media?.id ?? null;
+    const payload = await readJsonWithLimit(response, 256 * 1024);
+    if (Array.isArray(payload?.errors) && payload.errors.length) {
+      throw new Error('Anime ID matching returned an error.');
+    }
+    return payload?.data?.Media?.id ?? null;
   });
   return anilistId ? collect(`anilist:${anilistId}`) : [];
 }
@@ -966,7 +1015,7 @@ export function applyAnimeDetailsSchedule(details, seasonNumber, seasonResult, n
   return updated;
 }
 
-async function resolveAnimeSeasonSchedule(id, season, seasonData, now = new Date(), { sourceSeason = season, episodeOffset = 0 } = {}) {
+async function resolveAnimeSeasonSchedule(id, season, seasonData, now = new Date(), { sourceSeason = season, episodeOffset = 0, tvdbId = undefined, seasons = undefined } = {}) {
   if (!Number.isSafeInteger(season) || season < 1 || !Array.isArray(seasonData?.episodes) || !seasonData.episodes.length) {
     return { season: seasonData, changed: false, airingAt: new Map() };
   }
@@ -976,7 +1025,7 @@ async function resolveAnimeSeasonSchedule(id, season, seasonData, now = new Date
   }
   const mappings = await animeMappings();
   const targets = mappings.get(`tmdb_show:${id}:s${sourceSeason}`)
-    ?? (episodeOffset === 0 ? resolveTvdbFallbackTargets(mappings, id, sourceSeason) : undefined);
+    ?? (episodeOffset === 0 ? resolveTvdbFallbackTargets(mappings, id, sourceSeason, { tvdbId, seasons }) : undefined);
   if (!targets) return { season: seasonData, changed: false, airingAt: new Map() };
   const anilistIds = new Set();
   for (const episode of seasonData.episodes) {
@@ -993,15 +1042,15 @@ async function resolveAnimeSeasonSchedule(id, season, seasonData, now = new Date
   return applyAnimeSeasonSchedule(seasonData, targets, schedules, episodeOffset);
 }
 
-export async function enrichAnimeSeason(id, season, seasonData, now = new Date(), { sourceSeason = season, episodeOffset = 0 } = {}) {
+export async function enrichAnimeSeason(id, season, seasonData, now = new Date(), { sourceSeason = season, episodeOffset = 0, tvdbId = undefined, seasons = undefined } = {}) {
   const [subResult, mappings, dubInfo, dubSchedules] = await Promise.all([
-    resolveAnimeSeasonSchedule(id, season, seasonData, now, { sourceSeason, episodeOffset }),
+    resolveAnimeSeasonSchedule(id, season, seasonData, now, { sourceSeason, episodeOffset, tvdbId, seasons }),
     animeMappings().catch(() => null),
     animeDubInfo().catch(() => ({ dubbed: new Set(), incomplete: new Set() })),
     animeDubSchedules().catch(() => ({ feedByAnilist: new Map(), feedByMal: new Map(), schedByAnilist: new Map(), schedByMal: new Map() })),
   ]);
   const targets = mappings?.get(`tmdb_show:${id}:s${sourceSeason}`)
-    ?? (mappings && episodeOffset === 0 ? resolveTvdbFallbackTargets(mappings, id, sourceSeason) : undefined);
+    ?? (mappings && episodeOffset === 0 ? resolveTvdbFallbackTargets(mappings, id, sourceSeason, { tvdbId, seasons }) : undefined);
   if (!targets) return subResult.season;
   return applyAnimeDubSchedule(subResult.season, targets, { dubInfo, dubSchedules }, { episodeOffset, now }).season;
 }
@@ -1063,12 +1112,21 @@ function normalizeServerStreamType(value) {
   return '';
 }
 
-export async function emnexServers(animeId, episode, idType = 'anilist', refresh = false) {
+function chargeEmnexBudget(clientIp) {
+  if (!clientIp) return;
+  const budget = consumeProviderBudget('emnex', clientIp, { dailyGlobal: 1500, dailyPerIp: 120 });
+  if (!budget.allowed) {
+    throw Object.assign(new Error('Daily anime stream lookup quota reached. Try again later.'), { statusCode: 429 });
+  }
+}
+
+export async function emnexServers(animeId, episode, idType = 'anilist', refresh = false, { clientIp = '' } = {}) {
   const key = emnexApiKey();
   if (!key) throw Object.assign(new Error('EmnexAnime is not configured.'), { statusCode: 503 });
   const kind = idType === 'mal' ? 'mal' : 'anilist';
   const pathPrefix = kind === 'mal' ? '/api/servers/mal' : '/api/servers';
   return cacheMetadata(`emnex-servers:v1:${kind}:${animeId}:${episode}`, 6 * 3_600_000, async () => {
+    chargeEmnexBudget(clientIp);
     const response = await fetchEmnex(`${emnexOrigin}${pathPrefix}/${animeId}/${episode}`, key, 10_000);
     if (!response.ok) {
       await response.body?.cancel();
@@ -1091,7 +1149,7 @@ export async function emnexServers(animeId, episode, idType = 'anilist', refresh
   }, refresh);
 }
 
-export async function emnexStream(animeId, episode, { type = 'sub', provider = '', refresh = false, idType = 'anilist' } = {}) {
+export async function emnexStream(animeId, episode, { type = 'sub', provider = '', refresh = false, idType = 'anilist', clientIp = '' } = {}) {
   const key = emnexApiKey();
   if (!key) throw Object.assign(new Error('EmnexAnime is not configured.'), { statusCode: 503 });
   const kind = idType === 'mal' ? 'mal' : 'anilist';
@@ -1100,6 +1158,7 @@ export async function emnexStream(animeId, episode, { type = 'sub', provider = '
   const normalizedProvider = typeof provider === 'string' && emnexServerPattern.test(provider.trim()) ? provider.trim() : '';
   const cacheKey = `emnex-source:v1:${kind}:${animeId}:${episode}:${normalizedType}:${normalizedProvider}`;
   return cacheMetadata(cacheKey, 15 * 60_000, async () => {
+    chargeEmnexBudget(clientIp);
     const url = new URL(`${pathPrefix}/${animeId}/${episode}`, emnexOrigin);
     url.searchParams.set('type', normalizedType);
     if (normalizedProvider) url.searchParams.set('provider', normalizedProvider);
@@ -1134,28 +1193,27 @@ export async function emnexStream(animeId, episode, { type = 'sub', provider = '
   }, refresh);
 }
 
-export async function emnexEpisode(animeId, episode, { type = 'sub', provider = '', refresh = false, idType = 'anilist' } = {}) {
+export async function emnexEpisode(animeId, episode, { type = 'sub', provider = '', refresh = false, idType = 'anilist', clientIp = '' } = {}) {
   const requestedType = type === 'dub' ? 'dub' : 'sub';
-  const serverInfo = await emnexServers(animeId, episode, idType, refresh).catch(() => null);
+  const serverInfo = await emnexServers(animeId, episode, idType, refresh, { clientIp }).catch(error => {
+    if (error?.statusCode === 429) throw error;
+    return null;
+  });
   const servers = serverInfo?.servers ?? [];
   const hasSub = servers.length ? servers.some(entry => entry.type === 'sub') : true;
   const hasDub = servers.length ? servers.some(entry => entry.type === 'dub') : true;
   let effectiveType = requestedType;
   let fallbackFrom = null;
-  let effectiveProvider = provider;
+  let effectiveProvider = '';
   if (servers.length) {
     if (requestedType === 'dub' && !hasDub && hasSub) {
       effectiveType = 'sub';
       fallbackFrom = 'dub';
-      effectiveProvider = '';
     } else if (requestedType === 'sub' && !hasSub && hasDub) {
       effectiveType = 'dub';
       fallbackFrom = 'sub';
-      effectiveProvider = '';
-    }
-    // Never forward arbitrary unverified provider names into Emnex cache keys or upstream calls.
-    if (effectiveProvider && !servers.some(entry => entry.provider === effectiveProvider && entry.type === effectiveType)) {
-      effectiveProvider = '';
+    } else if (provider && servers.some(entry => entry.provider === provider && entry.type === effectiveType)) {
+      effectiveProvider = provider;
     }
   }
   const stream = await emnexStream(animeId, episode, {
@@ -1163,6 +1221,7 @@ export async function emnexEpisode(animeId, episode, { type = 'sub', provider = 
     provider: effectiveProvider,
     refresh,
     idType,
+    clientIp,
   });
   return {
     ...stream,
@@ -1231,11 +1290,28 @@ function scanSeasonTargetsForDub(targets, seasonNum, dubInfo, dubSchedules, virt
   }
 }
 
-function scanShowDubSummary(id, dubInfo, dubSchedules, virtualSeasons, today) {
+function scanShowDubSummary(id, details, mappings, dubInfo, dubSchedules, virtualSeasons, today) {
   const state = { showHasDub: false, nextDubEpisode: null };
-  const showSeasons = mappingByTmdbShow?.get(String(id)) || [];
-  for (const [seasonNum, targets] of showSeasons) {
-    scanSeasonTargetsForDub(targets, seasonNum, dubInfo, dubSchedules, virtualSeasons, today, state);
+  const seasonList = Array.isArray(details?.seasons)
+    ? details.seasons.filter(entry => Number.isSafeInteger(entry?.season_number) && entry.season_number > 0)
+    : [];
+  if (seasonList.length && mappings) {
+    const seenSeasons = new Set();
+    for (const entry of seasonList) {
+      if (seenSeasons.has(entry.season_number)) continue;
+      seenSeasons.add(entry.season_number);
+      const targets = mappings.get(`tmdb_show:${id}:s${entry.season_number}`)
+        ?? resolveTvdbFallbackTargets(mappings, id, entry.season_number, {
+          tvdbId: details?.external_ids?.tvdb_id,
+          seasons: details?.seasons,
+        });
+      if (targets) scanSeasonTargetsForDub(targets, entry.season_number, dubInfo, dubSchedules, virtualSeasons, today, state);
+    }
+  } else {
+    const showSeasons = mappingByTmdbShow?.get(String(id)) || [];
+    for (const [seasonNum, targets] of showSeasons) {
+      scanSeasonTargetsForDub(targets, seasonNum, dubInfo, dubSchedules, virtualSeasons, today, state);
+    }
   }
   return state.showHasDub ? { available: true, next_episode_to_air: state.nextDubEpisode } : null;
 }
@@ -1268,11 +1344,20 @@ async function applyActiveSeasonSchedule(id, working, virtualSeasons, mappings, 
   const vMatch = virtualSeasons?.find(entry => entry.vSeason.season === seasonNumber);
   const sourceSeason = vMatch ? 1 : seasonNumber;
   const episodeOffset = vMatch ? vMatch.vSeason.start - 1 : 0;
-  const targets = mappings.get(`tmdb_show:${id}:s${sourceSeason}`);
+  const targets = mappings.get(`tmdb_show:${id}:s${sourceSeason}`)
+    ?? (episodeOffset === 0 ? resolveTvdbFallbackTargets(mappings, id, sourceSeason, {
+      tvdbId: working?.external_ids?.tvdb_id,
+      seasons: working?.seasons,
+    }) : undefined);
   if (!targets) return working;
   const seasonData = vMatch ? vMatch.sliced : await loadSeason(seasonNumber).catch(() => null);
   if (!seasonData) return working;
-  const seasonResult = await resolveAnimeSeasonSchedule(id, seasonNumber, seasonData, now, { sourceSeason, episodeOffset });
+  const seasonResult = await resolveAnimeSeasonSchedule(id, seasonNumber, seasonData, now, {
+    sourceSeason,
+    episodeOffset,
+    tvdbId: working?.external_ids?.tvdb_id,
+    seasons: working?.seasons,
+  });
   return applyAnimeDetailsSchedule(working, seasonNumber, seasonResult, now);
 }
 
@@ -1290,7 +1375,7 @@ export async function enrichAnimeDetails(id, details, loadSeason, now = new Date
   // Attach show-level dub availability & upcoming dub episode summary for DetailsPage.
   if (mappings) {
     const [dubInfo, dubSchedules] = await dubDataPromise;
-    const animeDub = scanShowDubSummary(id, dubInfo, dubSchedules, virtualSeasons, today);
+    const animeDub = scanShowDubSummary(id, withVirtual, mappings, dubInfo, dubSchedules, virtualSeasons, today);
     if (animeDub) working = { ...working, anime_dub: animeDub };
   }
 

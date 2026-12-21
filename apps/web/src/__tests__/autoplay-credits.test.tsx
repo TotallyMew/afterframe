@@ -28,6 +28,17 @@ function options(segments: SkipSegment[], time: number, overrides: Partial<Playb
 }
 
 describe('credits-aware next episode', () => {
+  it('counts completed coverage through credits followed by a preview', () => {
+    const { opts } = options([
+      { kind: 'credits', start: 1200, end: 1400, autoSkip: true },
+      { kind: 'preview', start: 1400, end: 1440, autoSkip: true },
+    ], 1200);
+    opts.trackingRef.current.ranges = [[0, 1200]];
+    const { result } = renderHook(() => usePlaybackTracking(opts));
+    act(() => result.current.checkForCompletion(opts.position));
+    expect(opts.controlsRef.current.toggleWatched).toHaveBeenCalledWith(opts.media.item, opts.media.progressKey, expect.objectContaining({ force: true }));
+  });
+
   it('starts at trusted credits, never before, and advances after the countdown', () => {
     const { opts, navigate } = options([{ kind: 'credits', start: 1350, end: 1440, autoSkip: true }], 1349);
     const { result, rerender } = renderHook(props => usePlaybackTracking(props), { initialProps: opts });

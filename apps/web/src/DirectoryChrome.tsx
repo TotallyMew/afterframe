@@ -69,8 +69,8 @@ const resultFilterLabels: Record<string, (value: string) => string> = {
   coverage: value => ({ unstarted: 'Unstarted', started: 'Started', complete: 'Complete' })[value] ?? '',
 };
 
-export function ResultsSummary({ count, route, filters, clear, labels = {}, loading = false }: Readonly<{
-  count?: number | null; route: string; filters: URLSearchParams; clear: string; loading?: boolean;
+export function ResultsSummary({ count, route, filters, clear, clearSearch, labels = {}, loading = false }: Readonly<{
+  count?: number | null; route: string; filters: URLSearchParams; clear: string; clearSearch?: string; loading?: boolean;
   labels?: Record<string, (value: string) => string>;
 }>) {
   const display = { ...resultFilterLabels, ...labels };
@@ -80,6 +80,7 @@ export function ResultsSummary({ count, route, filters, clear, labels = {}, load
     return label ? [{ key, label }] : [];
   });
   const remove = (key: string) => {
+    if (key === 'q' && clearSearch) return clearSearch;
     const remaining = new URLSearchParams(filters);
     remaining.delete(key);
     remaining.delete('page');

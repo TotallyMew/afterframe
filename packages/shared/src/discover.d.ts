@@ -35,7 +35,7 @@ export function catalogFilters(params: URLSearchParams): {
 };
 export function discoverParams(
   type: 'movie' | 'tv',
-  filters: { category?: string; decade?: number; sort?: string; from?: number; to?: number; runtime?: string },
+  filters: { category?: string; extraCategory?: string; decade?: number; sort?: string; from?: number; to?: number; runtime?: string },
   collection?: string,
 ): Record<string, string | number>;
 export function matchesCatalog(

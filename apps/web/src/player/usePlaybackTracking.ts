@@ -104,8 +104,9 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
 
     const watchedKey = hasEpisode ? media.progressKey : media.item.key;
     const alreadyWatched = isWatchedKey(lib.library.watched, watchedKey);
+    const activeRewatch = Boolean(lib.library.rewatches?.[media.item.key]?.activeRun);
     const hasCoveredRange = trackingRef.current.ranges.some(([start, end]) => pos.currentTime >= start && pos.currentTime <= end + 2);
-    if (!alreadyWatched && !completedRef.current && !endedRef.current && pos.currentTime >= 5 && pos.currentTime < pos.duration
+    if ((!alreadyWatched || activeRewatch) && !completedRef.current && !endedRef.current && pos.currentTime >= 5 && pos.currentTime < pos.duration
       && (hasCoveredRange || hasObservedPlaybackRef.current)) {
       const shouldSaveProgress = force
         ? Math.abs(lastProgressTimeRef.current - pos.currentTime) >= 0.5
@@ -154,7 +155,7 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
 
   const checkForCompletion = useCallback((pos: PlaybackPosition, isEnded = false) => {
     if (completedRef.current || unidentifiedEpisodeRef.current || !Number.isFinite(pos.duration) || pos.duration <= 0) return;
-    const credits = segmentsRef.current.filter(s => s.kind === 'credits');
+    const credits = segmentsRef.current.filter(s => s.kind === 'credits' || s.kind === 'preview');
     if (!completionReached(trackingRef.current.ranges, pos, credits, isEnded, trackingRef.current.skipped)) return;
     completedRef.current = true;
     persistPlayback(pos, true, true);
@@ -183,12 +184,10 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     }
     if (providerRef.current === 'emnex') {
       const clamped = clampEmnexSegments(emnexTimingsRef.current.intro, emnexTimingsRef.current.outro, duration);
-      if (clamped.length) {
-        setSegments(current => {
-          const otherKinds = current.filter(s => !clamped.some(c => c.kind === s.kind));
-          return [...clamped, ...otherKinds];
-        });
-      }
+      setSegments(current => {
+        const nonEmnex = current.filter(s => Boolean(s.source) && !clamped.some(c => c.kind === s.kind));
+        return [...clamped, ...nonEmnex];
+      });
     }
     const revision = sourceRevisionRef.current;
     const params = new URLSearchParams({ id: String(media.item.id), type: media.item.type, duration: String(Math.round(duration * 1000)) });
