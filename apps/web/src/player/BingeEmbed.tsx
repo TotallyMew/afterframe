@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from 'react';
 import { request } from '../catalog';
 import type { AniflowEmbed } from './AniflowEmbed';
 import { bingeOrigin } from './types';
@@ -28,7 +28,8 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
     }).finally(() => clearTimeout(timer));
     return () => { clearTimeout(timer); controller.abort(); };
   }, []);
-  useEffect(() => {
+  // Listen in the iframe's mount commit so its first duration/time messages cannot be lost.
+  useLayoutEffect(() => {
     if (!enabled) return;
     if (!src) { callbacks.current.onStatus({ message: 'BingeAPI does not support this episode.', canRetry: true }); return; }
     callbacks.current.onStatus({ message: 'Connecting to BingeAPI…', canRetry: false });
