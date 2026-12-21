@@ -4,7 +4,7 @@ import {
   type PlaybackPosition, type SkipSegment, type ViewingSession,
 } from '@afterframe/shared/playback';
 import type { SubtitleCue } from '@afterframe/shared/subtitles';
-import { useEffect, type RefObject } from 'react';
+import { useLayoutEffect, type RefObject } from 'react';
 import { navigate, type EpisodePosition, type Title } from '../catalog';
 import type { LibraryControls } from '../library';
 import { preferredCineServerFor, rememberHealthyCineServer } from './route';
@@ -541,8 +541,8 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
 
   const hasEpisode = Boolean(media.episode);
 
-  // Listen to CineSrc postMessage events (stable deps — ONLY resets when embedSrc changes!)
-  useEffect(() => {
+  // Attach before the browser can deliver metadata from the newly mounted iframe.
+  useLayoutEffect(() => {
     if (!isCineSrc || !embedSrc) return;
     const saved = initialProgressRef.current;
     if (!trackingRef.current.ranges.length && !completedRef.current && saved && (saved.provider || 'cinesrc') === 'cinesrc') {
