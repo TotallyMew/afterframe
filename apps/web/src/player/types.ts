@@ -5,6 +5,17 @@ export const cineSrcOrigin = 'https://cinesrc.st';
 export const bingeOrigin = 'https://bingeapi.st';
 export const aniflowOrigin = 'https://api.aniflow.cc';
 
+// Bound startup separately from rebuffering. The provider's default counts as an attempt.
+export const SERVER_STARTUP_MS = 8_000;
+export const MAX_SERVER_ATTEMPTS = 3;
+
+export function serverAttemptMessage(provider: 'CineSrc' | 'AniFlow', server: string | null | undefined, attempt: number): string {
+  const label = server
+    ? server.slice(0, 100).replace(/[-_]/g, ' ').replace(/\b[a-z]/g, letter => letter.toUpperCase())
+    : 'Default server (awaiting server name)';
+  return `${provider} · ${label} · attempt ${attempt} of ${MAX_SERVER_ATTEMPTS}`;
+}
+
 export const animePlayers = {
   binge: { label: 'BingeAPI', origin: bingeOrigin },
   emnex: { label: 'EmnexAnime', origin: 'https://api.emnexanime.site' },

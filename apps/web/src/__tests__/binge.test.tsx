@@ -2,9 +2,21 @@ import { createRef } from 'react';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BingeEmbed, buildBingeEmbedUrl } from '../player/BingeEmbed';
-import { bingeOrigin } from '../player/types';
+import { bingeOrigin, SERVER_STARTUP_MS } from '../player/types';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
+it('reports failure if the availability check never returns', () => {
+  vi.useFakeTimers();
+  vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}));
+  const onStatus = vi.fn();
+  const { unmount } = render(<BingeEmbed frameRef={createRef()} title="Test" type="movie" id={550} anime={false} audio="english" startAt={0} skipIntro={false} skipOutro={false} onStatus={onStatus} onPlayback={vi.fn()} />);
+  act(() => vi.advanceTimersByTime(SERVER_STARTUP_MS));
+  expect(onStatus).toHaveBeenLastCalledWith({ message: 'Could not verify whether BingeAPI is enabled.', canRetry: true });
+  unmount();
+  const calls = onStatus.mock.calls.length;
+  act(() => vi.advanceTimersByTime(SERVER_STARTUP_MS));
+  expect(onStatus).toHaveBeenCalledTimes(calls);
+});
 it('uses TMDB episode routes without app credentials and excludes specials', () => {
   expect(new URL(buildBingeEmbedUrl('tv', 1396, 2, 3)!).pathname).toBe('/embed/tv/1396/2/3');
   expect(buildBingeEmbedUrl('tv', 1396, 0, 1)).toBeNull();

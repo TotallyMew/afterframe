@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from 'react';
 import { request } from '../catalog';
 import type { AniflowEmbed } from './AniflowEmbed';
-import { bingeOrigin } from './types';
+import { bingeOrigin, SERVER_STARTUP_MS } from './types';
 
 export function buildBingeEmbedUrl(type: 'movie' | 'tv', id: number, season = 1, episode = 1) {
   if (!Number.isSafeInteger(id) || id < 1 || (type === 'tv' && (!Number.isSafeInteger(season) || season < 1 || !Number.isSafeInteger(episode) || episode < 1))) return null;
@@ -18,7 +18,10 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), 10_000);
+    const timer = window.setTimeout(() => {
+      callbacks.current.onStatus({ message: 'Could not verify whether BingeAPI is enabled.', canRetry: true });
+      controller.abort(new DOMException('Timed out', 'TimeoutError'));
+    }, SERVER_STARTUP_MS);
     void request<{ providers?: { binge?: boolean } }>('/api/status', { signal: controller.signal }).then(config => {
       if (controller.signal.aborted) return;
       if (config.providers?.binge === true) setEnabled(true);
@@ -51,7 +54,7 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
     const timer = window.setTimeout(() => {
       clearStallTimer();
       callbacks.current.onStatus({ message: 'BingeAPI timed out.', canRetry: true });
-    }, 12_000);
+    }, SERVER_STARTUP_MS);
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== bingeOrigin || !initial.frameRef.current || event.source !== initial.frameRef.current.contentWindow) return;
       const data = event.data;

@@ -2,6 +2,7 @@ import { createRef } from 'react';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AniflowEmbed, buildAniflowEmbedUrl } from '../player/AniflowEmbed';
+import { SERVER_STARTUP_MS } from '../player/types';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -73,12 +74,92 @@ describe('AniFlow integration', () => {
     const onStatus = vi.fn();
     const { unmount } = render(<AniflowEmbed {...defaults} frameRef={createRef()} title="TV" anime={false} onStatus={onStatus} onPlayback={vi.fn()} />);
     await act(async () => {});
-    act(() => vi.advanceTimersByTime(30_000));
+    for (const server of [null, 'nimbus', 'citadel']) {
+      expect(new URL(document.querySelector('iframe')!.src).searchParams.get('server')).toBe(server);
+      act(() => vi.advanceTimersByTime(SERVER_STARTUP_MS - 1));
+      expect(onStatus).not.toHaveBeenCalledWith(expect.objectContaining({ canRetry: true }));
+      act(() => vi.advanceTimersByTime(1));
+    }
     expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ canRetry: true }));
     const calls = onStatus.mock.calls.length;
     unmount();
     act(() => vi.advanceTimersByTime(60_000));
     expect(onStatus).toHaveBeenCalledTimes(calls);
+  });
+
+  it('recovers Yellowjackets on Nimbus, ignores the old frame, and resumes on another server after a stall', () => {
+    vi.useFakeTimers();
+    const frameRef = createRef<HTMLIFrameElement>();
+    const onStatus = vi.fn();
+    const onPlayback = vi.fn();
+    render(<AniflowEmbed {...defaults} id={117488} season={1} episode={2} audio="english"
+      frameRef={frameRef} title="F Sharp" anime={false} onStatus={onStatus} onPlayback={onPlayback} />);
+    const send = (source: Window, data: object) => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://api.aniflow.cc', source, data: { type: 'PLAYER_EVENT', data },
+    }));
+    const first = frameRef.current!.contentWindow!;
+    expect(onStatus).toHaveBeenLastCalledWith({
+      message: 'AniFlow · Default server (awaiting server name) · attempt 1 of 3', canRetry: false, ready: false,
+    });
+    act(() => send(first, { type: 'ready', server: 'prism' }));
+    expect(onStatus).toHaveBeenLastCalledWith({
+      message: 'AniFlow · Prism · attempt 1 of 3', canRetry: false, ready: true,
+    });
+    act(() => {
+      send(first, { type: 'ready', server: 'prism' });
+      send(first, { type: 'error' });
+      send(first, { type: 'error' });
+    });
+    const backup = frameRef.current!;
+    expect(onStatus).toHaveBeenLastCalledWith({
+      message: 'AniFlow · Nimbus · attempt 2 of 3', canRetry: false, ready: false,
+    });
+    const url = new URL(backup.src);
+    expect(url.pathname).toBe('/embed/tv/117488/1/2');
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      server: 'nimbus', audio: 'english', startAt: '123', autoskipIntro: '0', autoskipOutro: '1',
+    });
+    act(() => {
+      send(first, { type: 'error' });
+      send(first, { type: 'progress', currentTime: 500, duration: 3393 });
+    });
+    expect(onPlayback).not.toHaveBeenCalled();
+    const progress = (currentTime: number) => act(() => {
+      send(backup.contentWindow!, { type: 'progress', currentTime, duration: 3393, paused: false });
+    });
+    progress(124);
+    progress(125);
+    act(() => vi.advanceTimersByTime(SERVER_STARTUP_MS));
+    expect(frameRef.current).toBe(backup);
+    act(() => vi.advanceTimersByTime(25_000));
+    expect(Object.fromEntries(new URL(frameRef.current!.src).searchParams)).toMatchObject({ server: 'citadel', startAt: '125' });
+    expect(onStatus).not.toHaveBeenCalledWith(expect.objectContaining({ canRetry: true }));
+  });
+
+  it('skips the default server reported by AniFlow even if it is already Nimbus', () => {
+    vi.useFakeTimers();
+    const frameRef = createRef<HTMLIFrameElement>();
+    render(<AniflowEmbed {...defaults} frameRef={frameRef} title="TV" anime={false} onStatus={vi.fn()} onPlayback={vi.fn()} />);
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://api.aniflow.cc', source: frameRef.current!.contentWindow,
+      data: { type: 'PLAYER_EVENT', data: { type: 'status', provider: { providerId: 'nimbus-en' }, duration: 0 } },
+    })));
+    act(() => vi.advanceTimersByTime(SERVER_STARTUP_MS));
+    expect(new URL(frameRef.current!.src).searchParams.get('server')).toBe('citadel');
+  });
+
+  it('keeps the MAL mapping and audio when rotating anime servers', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ source: { id: 40748, episode: 15, idType: 'mal' } }));
+    const frameRef = createRef<HTMLIFrameElement>();
+    render(<AniflowEmbed {...defaults} frameRef={frameRef} title="Anime" anime onStatus={vi.fn()} onPlayback={vi.fn()} />);
+    await waitFor(() => expect(frameRef.current).toBeTruthy());
+    for (const server of ['flow', 'kitty']) {
+      act(() => { frameRef.current!.dispatchEvent(new Event('error')); });
+      const url = new URL(frameRef.current!.src);
+      expect(url.pathname).toBe('/embed/mal/40748/15/sub');
+      expect(url.searchParams.get('server')).toBe(server);
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('clears the connection timeout for loaded media even when waiting for user play', async () => {

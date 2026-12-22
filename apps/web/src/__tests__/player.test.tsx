@@ -2,11 +2,22 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlayerPage, parsePlayerRoute, playerTitleKey } from '../PlayerPage';
 import { resetActionCooldowns } from '../double-click-guard';
-import { CINESRC_SERVER_DEADLOCK_MS, CINESRC_STALL_TIMEOUT_MS } from '../player/cineSrcProtocol';
+import { CINESRC_STALL_TIMEOUT_MS } from '../player/cineSrcProtocol';
 import { pickPreferredHlsLevel } from '../player/emnexController';
 import { preferredCineServerFor, resetCineServerMemory } from '../player/route';
-import { CINESRC_BACKUP_SERVERS, eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider } from '../player/types';
+import { CINESRC_BACKUP_SERVERS, eligibleEmbedProviders, MAX_SERVER_ATTEMPTS, nextUntriedProvider, pickInitialProvider, SERVER_STARTUP_MS } from '../player/types';
 import type { LibraryControls } from '../library';
+
+function failAniFlowServers(container: HTMLElement) {
+  for (let i = 0; i < MAX_SERVER_ATTEMPTS; i++) {
+    const frame = container.querySelector('iframe')!;
+    expect(frame.src).toContain('api.aniflow.cc');
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://api.aniflow.cc', source: frame.contentWindow,
+      data: { type: 'PLAYER_EVENT', data: { type: 'error' } },
+    })));
+  }
+}
 
 function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls {
   return {
@@ -119,16 +130,15 @@ describe('PlayerPage regressions', () => {
     const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={controls} />);
     await act(async () => {});
     expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
-    // At 8s slow threshold, keep loading without popping up manual recovery controls
-    act(() => vi.advanceTimersByTime(8_000));
+    act(() => vi.advanceTimersByTime(SERVER_STARTUP_MS / 2));
     expect(container.querySelector('.af-embed-recovery')).toBeNull();
     expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
-    act(() => vi.advanceTimersByTime(11_999));
+    act(() => vi.advanceTimersByTime(SERVER_STARTUP_MS / 2 - 1));
     expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
     await act(async () => vi.advanceTimersByTime(1));
     expect(container.querySelector('iframe')?.src).toContain('lastserver=light');
     // Two completely silent frames must not cost a timeout per backup.
-    await act(async () => vi.advanceTimersByTime(20_000));
+    await act(async () => vi.advanceTimersByTime(SERVER_STARTUP_MS));
     const frame = container.querySelector('iframe')!;
     expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
     expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
@@ -144,7 +154,7 @@ describe('PlayerPage regressions', () => {
     message('seeked', 8339);
     message('ended', 8340);
     expect(controls.toggleWatched).not.toHaveBeenCalled();
-    await act(async () => { message('error', 8340); });
+    failAniFlowServers(container);
     await act(async () => vi.advanceTimersByTime(60_000));
     expect(container.querySelector('iframe')).toBeNull();
     expect(screen.getByText(/Playback unavailable/)).toBeTruthy();
@@ -1296,15 +1306,12 @@ describe('PlayerPage regressions', () => {
     act(() => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://cinesrc.st', source: cine1.contentWindow, data: { type: 'cinesrc:error' },
     })));
-    const ani1 = await waitFor(() => {
+    await waitFor(() => {
       const node = container.querySelector('iframe');
       expect(node?.src).toContain('api.aniflow.cc');
       return node!;
     });
-    act(() => window.dispatchEvent(new MessageEvent('message', {
-      origin: 'https://api.aniflow.cc', source: ani1.contentWindow,
-      data: { type: 'PLAYER_EVENT', data: { type: 'error' } },
-    })));
+    failAniFlowServers(container);
     const binge1 = await waitFor(() => {
       const node = container.querySelector('iframe');
       expect(node?.src).toContain('bingeapi.st/embed/tv/1396/1/1');
@@ -1352,17 +1359,14 @@ describe('PlayerPage regressions', () => {
     act(() => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://cinesrc.st', source: cine2.contentWindow, data: { type: 'cinesrc:error' },
     })));
-    const ani2 = await waitFor(() => {
+    await waitFor(() => {
       const node = container.querySelector('iframe');
       expect(node?.src).toContain('api.aniflow.cc/embed/tv/1396/1/2');
       expect(node?.src).toContain('startAt=420');
       return node!;
     });
     // Final failure on AniFlow stops without looping back to BingeAPI
-    act(() => window.dispatchEvent(new MessageEvent('message', {
-      origin: 'https://api.aniflow.cc', source: ani2.contentWindow,
-      data: { type: 'PLAYER_EVENT', data: { type: 'error' } },
-    })));
+    failAniFlowServers(container);
     await waitFor(() => {
       expect(container.querySelector('iframe')).toBeNull();
       expect(screen.getByText(/Playback unavailable/)).toBeTruthy();
@@ -1520,11 +1524,7 @@ describe('PlayerPage regressions', () => {
     await act(async () => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://cinesrc.st', source: cine2.contentWindow, data: { type: 'cinesrc:error' },
     })));
-    const ani2 = bingeContainer.querySelector('iframe')!;
-    await act(async () => window.dispatchEvent(new MessageEvent('message', {
-      origin: 'https://api.aniflow.cc', source: ani2.contentWindow,
-      data: { type: 'PLAYER_EVENT', data: { type: 'error' } },
-    })));
+    failAniFlowServers(bingeContainer);
     await act(async () => {});
     const bingeFrame = bingeContainer.querySelector('iframe')!;
     expect(bingeFrame.src).toContain('bingeapi.st/embed/tv/1396/1/2');
@@ -2109,9 +2109,11 @@ describe('PlayerPage regressions', () => {
     await act(async () => {});
     const first = container.querySelector('iframe')!;
     expect(first.src).not.toContain('lastserver=');
-    await act(async () => vi.advanceTimersByTime(20_000));
+    expect(screen.getAllByText('CineSrc · Default server (awaiting server name) · attempt 1 of 3').length).toBeGreaterThan(0);
+    await act(async () => vi.advanceTimersByTime(SERVER_STARTUP_MS));
     const backup = container.querySelector('iframe')!;
     expect(backup).not.toBe(first);
+    expect(screen.getAllByText('CineSrc · Light · attempt 2 of 3').length).toBeGreaterThan(0);
     const url = new URL(backup.src);
     expect(url.pathname).toBe('/embed/tv/53425');
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ s: '2', e: '1', prioritize: 'true', lastserver: 'light' });
@@ -2119,6 +2121,7 @@ describe('PlayerPage regressions', () => {
       origin: url.origin, source: backup.contentWindow, data,
     })));
     send({ type: 'cinesrc:sourceused', sourceId: 'light' });
+    expect(screen.getAllByText('CineSrc · Light · attempt 2 of 3').length).toBeGreaterThan(0);
     send({ type: 'cinesrc:loadedmetadata', duration: 2622 });
     send({ type: 'cinesrc:timeupdate', currentTime: 1, duration: 2622 });
     send({ type: 'cinesrc:timeupdate', currentTime: 2, duration: 2622 });
@@ -2154,10 +2157,10 @@ describe('PlayerPage regressions', () => {
       }));
     });
 
-    // Default nebula server emits ready with null duration and stalls -> after 7s rotates to light
+    // Default nebula server emits ready with null duration and stalls.
     sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
     sendCine({ type: 'cinesrc:ready' });
-    await act(async () => { vi.advanceTimersByTime(CINESRC_SERVER_DEADLOCK_MS); });
+    await act(async () => { vi.advanceTimersByTime(SERVER_STARTUP_MS); });
 
     frame = container.querySelector('iframe')!;
     expect(frame.src).toContain('prioritize=true');
@@ -2334,15 +2337,15 @@ describe('PlayerPage regressions', () => {
 
     sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
     sendCine({ type: 'cinesrc:ready' });
-    await act(async () => { vi.advanceTimersByTime(CINESRC_SERVER_DEADLOCK_MS); });
+    await act(async () => { vi.advanceTimersByTime(SERVER_STARTUP_MS); });
 
-    for (const expectedServer of CINESRC_BACKUP_SERVERS) {
+    for (const expectedServer of ['light', 'erebus']) {
       frame = container.querySelector('iframe')!;
       expect(frame.src).toContain(`lastserver=${expectedServer}`);
       sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
     }
 
-    // All backup servers exhausted -> switches to AniFlow
+    // Move on before trying the entire CineSrc list.
     frame = container.querySelector('iframe')!;
     expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
 
@@ -2353,14 +2356,18 @@ describe('PlayerPage regressions', () => {
         data: { type: 'PLAYER_EVENT', data: { type, currentTime: 0, duration: 0, paused: true } },
       }));
     });
-    aniMessage('ready');
-    expect(container.querySelector('.af-embed-loading')).toBeNull();
-    for (let i = 0; i < 14; i++) {
-      act(() => vi.advanceTimersByTime(2000));
-      aniMessage('status');
+    for (const server of [null, 'nimbus', 'citadel']) {
+      frame = container.querySelector('iframe')!;
+      expect(new URL(frame.src).searchParams.get('server')).toBe(server);
+      aniMessage('ready');
+      expect(container.querySelector('.af-embed-loading')).toBeNull();
+      for (let i = 0; i < SERVER_STARTUP_MS / 2000 - 1; i++) {
+        act(() => vi.advanceTimersByTime(2000));
+        aniMessage('status');
+      }
+      expect(container.querySelector('iframe')).toBe(frame);
+      await act(async () => { vi.advanceTimersByTime(2000); });
     }
-    expect(container.querySelector('iframe')).toBe(frame);
-    await act(async () => { vi.advanceTimersByTime(2000); });
     expect(container.querySelector('iframe')?.src).toContain('bingeapi.st/embed/movie/550');
   });
 

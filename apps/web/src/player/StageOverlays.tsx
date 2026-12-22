@@ -366,7 +366,7 @@ export function StageStatusOverlays({
       {backdrop && <img src={backdrop} alt="" />}
       <div className="af-player-loading-content">
         <progress className="af-playback-spinner" aria-label="Loading video" />
-        <p className="af-player-loading-title">Preparing your video</p>
+        <p className="af-player-loading-title">Finding a working server</p>
         <output className="af-player-loading-detail">{embedStatusMessage}</output>
       </div>
     </div>}

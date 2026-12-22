@@ -10,11 +10,10 @@ import type { LibraryControls } from '../library';
 import { preferredCineServerFor, rememberHealthyCineServer } from './route';
 import { readCaptionTiming, type CaptionStyle } from './SubtitleMenu';
 import {
-  cineSrcOrigin, cineSrcServers,
+  cineSrcOrigin, cineSrcServers, SERVER_STARTUP_MS, serverAttemptMessage,
   type ActiveMedia, type AnimeProvider, type CineRestoreState,
 } from './types';
 
-export const CINESRC_SERVER_DEADLOCK_MS = 7_000;
 export const CINESRC_STALL_TIMEOUT_MS = 20_000;
 
 function resolveCineResumeTime(
@@ -118,8 +117,7 @@ interface CineMessageContext {
   onSourceReady?: () => void;
   onRotateCineServer: (failedServerId: string | null) => boolean;
   startStallTimeout: () => void;
-  startServerDeadlockTimeout: () => void;
-  waitForCineStream: (message?: string, restart?: boolean) => void;
+  waitForCineStream: (restart?: boolean) => void;
   restoreAudioAndRate: () => void;
   checkMovieDuration: (duration: number) => boolean;
   resumeAfterSourceChange: (duration: number) => void;
@@ -317,7 +315,7 @@ function handleCineSourceUsed(data: Record<string, unknown>, ctx: CineMessageCon
     ctx.unidentifiedEpisodeRef.current = true;
     ctx.setEmbedStatus({ message: 'Playback changed without an episode update. Select the episode below to reconnect your progress.', canRetry: false });
   } else {
-    ctx.waitForCineStream('Connecting to the video source…', hadSource);
+    ctx.waitForCineStream(hadSource);
   }
   ctx.trackingRef.current.sample = null;
   ctx.sourceRevisionRef.current += 1;
@@ -417,11 +415,13 @@ const cineMessageHandlers: Record<string, (data: Record<string, unknown>, ctx: C
   'cinesrc:ready': (_data, ctx) => {
     ctx.restoreAudioAndRate();
     if (ctx.providerControlsRef.current) {
-      ctx.setEmbedStatus({ message: '', canRetry: false });
-      ctx.onSourceReady?.();
-      if (ctx.pausedRef.current) ctx.clearTimers();
-    } else if (ctx.positionRef.current.duration <= 0 && ctx.sourceIdRef.current) {
-      ctx.startServerDeadlockTimeout();
+      if (ctx.positionRef.current.duration > 0) {
+        ctx.setEmbedStatus({ message: '', canRetry: false });
+        ctx.onSourceReady?.();
+        if (ctx.pausedRef.current) ctx.clearTimers();
+      } else {
+        ctx.waitForCineStream(false);
+      }
     }
     ctx.sendCommand('getDuration');
     ctx.sendCommand('getCurrentTime');
@@ -461,6 +461,7 @@ const cineMessageHandlers: Record<string, (data: Record<string, unknown>, ctx: C
 
 export interface CineSrcControllerOptions {
   isCineSrc: boolean;
+  serverAttempt: number;
   media: ActiveMedia;
   epSeason?: number;
   epNumber?: number;
@@ -527,7 +528,7 @@ export interface CineSrcControllerOptions {
 
 export function useCineSrcController(opts: CineSrcControllerOptions) {
   const {
-    isCineSrc, media, epSeason, epNumber, embedSrc,
+    isCineSrc, serverAttempt, media, epSeason, epNumber, embedSrc,
     frameRef, providerRef, initialProgressRef, restoreStateRef, controlsRef, adjacentRef, displayItemRef,
     positionRef, segmentsRef, trackingRef, historyRef, completedRef, endedRef, pausedRef,
     durationMismatchRef, unidentifiedEpisodeRef, restoreVolumeRef, cineDurationRef, lastUpdateRef,
@@ -568,36 +569,15 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     positionRef.current = resetPos;
     setPosition(resetPos);
     setPictureVisible(false);
-    setEmbedStatus({ message: 'Loading player…', canRetry: false });
-
-    let slowTimer: number | undefined;
     let failTimer: number | undefined;
-    let serverDeadlockTimer: number | undefined;
 
     const clearTimers = () => {
-      clearTimeout(slowTimer);
       clearTimeout(failTimer);
-      clearTimeout(serverDeadlockTimer);
-      slowTimer = failTimer = serverDeadlockTimer = undefined;
-    };
-
-    const startServerDeadlockTimeout = () => {
-      if (serverDeadlockTimer !== undefined) return;
-      serverDeadlockTimer = window.setTimeout(() => {
-        serverDeadlockTimer = undefined;
-        if (positionRef.current.duration > 0 || !sourceIdRef.current) return;
-        const failedServer = sourceIdRef.current;
-        if (!onRotateCineServer(failedServer)) {
-          cineSrcServers.delete(media.item.key);
-          onProviderFail('cinesrc', 'CineSrc servers timed out.');
-        }
-      }, CINESRC_SERVER_DEADLOCK_MS);
+      failTimer = undefined;
     };
 
     const startStallTimeout = () => {
-      clearTimeout(slowTimer);
       clearTimeout(failTimer);
-      slowTimer = undefined;
       failTimer = window.setTimeout(() => {
         if (positionRef.current.duration > 0) persistPlayback(positionRef.current, true);
         const failedServer = sourceIdRef.current;
@@ -607,25 +587,20 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       }, CINESRC_STALL_TIMEOUT_MS);
     };
 
-    const waitForCineStream = (message = 'Loading player…', restart = true) => {
+    const waitForCineStream = (restart = true) => {
+      const server = sourceIdRef.current ?? new URL(embedSrc, window.location.href).searchParams.get('lastserver');
+      setEmbedStatus({ message: serverAttemptMessage('CineSrc', server, serverAttempt), canRetry: false });
       if (!restart && failTimer !== undefined) {
-        if (slowTimer !== undefined) setEmbedStatus({ message, canRetry: false });
         return;
       }
-      clearTimeout(slowTimer);
       clearTimeout(failTimer);
-      setEmbedStatus({ message, canRetry: false });
-      slowTimer = window.setTimeout(() => {
-        slowTimer = undefined;
-        setEmbedStatus({ message: 'Still connecting to CineSrc…', canRetry: false });
-      }, 8000);
       failTimer = window.setTimeout(() => {
         const failedServer = sourceIdRef.current;
         // The default server can hang before CineSrc sends its first sourceused event.
         if (onRotateCineServer(failedServer)) return;
         cineSrcServers.delete(media.item.key);
         onProviderFail('cinesrc', 'CineSrc timed out.');
-      }, 20000);
+      }, SERVER_STARTUP_MS);
     };
 
     waitForCineStream();
@@ -759,7 +734,6 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       failedCineServersRef,
       clearTimers,
       startStallTimeout,
-      startServerDeadlockTimeout,
       onRotateCineServer,
       waitForCineStream,
       restoreAudioAndRate,
@@ -812,5 +786,5 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     };
   // Refs and state setters are stable across renders; only source/callback identity restarts CineSrc.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCineSrc, media.item.key, media.item.type, hasEpisode, media.progressKey, epSeason, epNumber, embedSrc, sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, onRotateCineServer, onProviderFail, onProviderReady]);
+  }, [isCineSrc, serverAttempt, media.item.key, media.item.type, hasEpisode, media.progressKey, epSeason, epNumber, embedSrc, sendCommand, persistPlayback, handleSample, checkForCompletion, revealControls, rememberAudioPref, onRotateCineServer, onProviderFail, onProviderReady]);
 }

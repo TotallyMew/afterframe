@@ -38,7 +38,7 @@ import { MobileTrackCaptions, SubtitleOverlay } from './SubtitleOverlay';
 import { getDemotedCineServers, markCineServerDeadlocked, preferredCineServerFor } from './route';
 import {
   aniflowOrigin, animePlayers, bingeOrigin, CINESRC_BACKUP_SERVERS, cineSrcOrigin, cineSrcServers,
-  eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider, segmentNames,
+  eligibleEmbedProviders, MAX_SERVER_ATTEMPTS, nextUntriedProvider, pickInitialProvider, segmentNames, serverAttemptMessage,
   type ActiveMedia, type AnimeProvider, type CineRestoreState, type VideoWithAudioTracks,
 } from './types';
 import { usePlaybackTracking } from './usePlaybackTracking';
@@ -351,6 +351,7 @@ export function VideoStage({
   providerControlsRef.current = isCineSrc && providerControls;
   const failedProvidersRef = useRef(new Set<AnimeProvider>());
   const cineServerOverrideRef = useRef<string | null>(null);
+  const cineAttemptsRef = useRef(1);
   const [initialCineState] = useState(() => {
     const preferred = preferredCineServerFor(media.item.key);
     const demoted = getDemotedCineServers();
@@ -421,16 +422,17 @@ export function VideoStage({
     if (cineServerOverrideRef.current) {
       triedCineServersRef.current.add(cineServerOverrideRef.current);
     }
+    if (cineAttemptsRef.current >= MAX_SERVER_ATTEMPTS) return false;
     const candidate = CINESRC_BACKUP_SERVERS.find(
       server => !triedCineServersRef.current.has(server) && !failedCineServersRef.current.has(server),
     );
     if (!candidate) return false;
+    cineAttemptsRef.current++;
     triedCineServersRef.current.add(candidate);
     sourceIdRef.current = null;
     cineServerOverrideRef.current = candidate;
     setCineServerOverride(candidate);
-    const serverLabel = candidate.charAt(0).toUpperCase() + candidate.slice(1);
-    setEmbedStatus({ message: `Trying CineSrc server ${serverLabel}…`, canRetry: false });
+    setEmbedStatus({ message: serverAttemptMessage('CineSrc', candidate, cineAttemptsRef.current), canRetry: false });
     return true;
   }, [media.item.key]);
 
@@ -532,7 +534,8 @@ export function VideoStage({
     setAutoplayBlocked(false);
     if (next === 'cinesrc') {
       onProviderControlsChange(false);
-      if (CINESRC_BACKUP_SERVERS.every(server => triedCineServersRef.current.has(server))) {
+      cineAttemptsRef.current = 1;
+      if (CINESRC_BACKUP_SERVERS.every(server => triedCineServersRef.current.has(server) || failedCineServersRef.current.has(server))) {
         triedCineServersRef.current.clear();
         failedCineServersRef.current.clear();
         cineServerOverrideRef.current = null;
@@ -877,6 +880,7 @@ export function VideoStage({
   const handleRetryAllSources = (requested?: AnimeProvider) => {
     resetEmnexForSwitchRef.current();
     failedProvidersRef.current.clear();
+    cineAttemptsRef.current = 1;
     triedCineServersRef.current.clear();
     failedCineServersRef.current.clear();
     cineServerOverrideRef.current = null;
@@ -933,6 +937,7 @@ export function VideoStage({
 
   useCineSrcController({
     isCineSrc: isCineSrc && !allSourcesFailed,
+    serverAttempt: cineAttemptsRef.current,
     media,
     epSeason,
     epNumber,
@@ -2148,7 +2153,7 @@ export function VideoStage({
           }
           if (!status.message && provider === 'binge') confirmProviderWorking(provider);
           setEmbedStatus(status);
-          setPictureVisible(!status.message);
+          setPictureVisible(status.ready ?? !status.message);
         }}
         onPlayback={(pos, event) => {
           if (event === 'play' || (pos && !pos.paused)) {
