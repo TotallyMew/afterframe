@@ -73,6 +73,17 @@ test('extracts details as text and sorts episodes while preserving episode IDs a
   assert.throws(() => parseEpisodes('<a class="ep-item" data-id="3" data-number="NaN"></a>'), { code: 'NO_EPISODES' });
 });
 
+test('preserves nested text, lazy posters, pagination and episode titles in HTML fragments', () => {
+  const parsed = parseSearch(search.replaceAll('src=', 'data-src=') +
+    '<div class="pagination"><span class="page-item"><a rel="next">Next</a></span></div>', origin);
+  assert.equal(parsed.hasNextPage, true);
+  assert.equal(parsed.results[0].poster, 'https://images.example/poster.jpg');
+  const [episode] = parseEpisodes('<a class="ep-item" data-id="7" data-number="1.5"><span class="ep-name">A <b>short</b> &amp; special</span></a>');
+  assert.equal(episode.title, 'A short & special');
+  assert.equal(episode.number, 1.5);
+  assert.equal(episode.filler, false);
+});
+
 test('exposes only servers supported by the local extractor and safely decodes the player configuration', () => {
   const servers = parseServers(
     server() + server() + server('dub', embed.replace('/sub', '/dub')) + server('sub', 'https://unknown.example/embed'),

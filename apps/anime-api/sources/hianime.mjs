@@ -1,4 +1,6 @@
-import { load } from 'cheerio';
+import { selectAll, selectOne } from 'css-select';
+import { textContent } from 'domutils';
+import { parseDocument } from 'htmlparser2';
 import { Cache } from '../cache.mjs';
 import { publicUrl, readPublic, expectOk } from '../http.mjs';
 import { ScraperError, requireValue } from '../errors.mjs';
@@ -16,101 +18,102 @@ const providerName = (value) =>
     .replace(/^-|-$/g, '')
     .slice(0, 32);
 
+function firstText(root, selector) {
+  const node = selectOne(selector, root);
+  return node ? text(textContent(node)) : '';
+}
+
 export function parseSearch(html, origin) {
-  const $ = load(html);
+  const document = parseDocument(html);
   const results = new Map();
-  $('.film_list-wrap .flw-item').each((_, node) => {
-    const card = $(node);
-    const link = card.find('.film-name a').first();
+  for (const card of selectAll('.film_list-wrap .flw-item', document)) {
+    const link = selectOne('.film-name a', card);
+    if (!link?.attribs.href) continue;
     let url;
     try {
-      url = new URL(link.attr('href'), origin);
+      url = new URL(link.attribs.href, origin);
     } catch {
-      return;
+      continue;
     }
     const id = url.pathname.replace(/^\/(?:watch\/)?/, '');
-    if (url.origin !== origin || !slugPattern.test(id) || !text(link.text())) return;
-    const image = card.find('img.film-poster-img');
+    const title = text(textContent(link));
+    if (url.origin !== origin || !slugPattern.test(id) || !title) continue;
+    const image = selectOne('img.film-poster-img', card)?.attribs;
     results.set(id, {
       id,
-      title: text(link.text()),
-      japaneseTitle: text(link.attr('data-jname')) || null,
-      poster: image.attr('data-src') || image.attr('src') || null,
+      title,
+      japaneseTitle: text(link.attribs['data-jname']) || null,
+      poster: image?.['data-src'] || image?.src || null,
       episodes: {
-        sub: Number(text(card.find('.tick-sub').text())) || 0,
-        dub: Number(text(card.find('.tick-dub').text())) || 0,
+        sub: Number(firstText(card, '.tick-sub')) || 0,
+        dub: Number(firstText(card, '.tick-dub')) || 0,
       },
-      format: text(card.find('.fdi-item').first().text()) || null,
+      format: firstText(card, '.fdi-item') || null,
     });
-  });
-  if (!results.size && !$('.film_list-wrap, .no-results, .alert').length)
+  }
+  if (!results.size && !selectOne('.film_list-wrap, .no-results, .alert', document))
     throw new ScraperError('SOURCE_CHANGED', 'Search markup changed or the source returned a challenge page.');
   return {
     results: [...results.values()],
-    hasNextPage: Boolean($('.pagination .page-item a[rel="next"], .pagination .page-item .fa-angle-right').length),
+    hasNextPage: Boolean(selectOne('.pagination .page-item a[rel="next"], .pagination .page-item .fa-angle-right', document)),
   };
 }
 
 export function parseDetails(html, id) {
-  const $ = load(html);
-  const title = text($('.anisc-detail .film-name').first().text());
+  const document = parseDocument(html);
+  const title = firstText(document, '.anisc-detail .film-name');
   if (!title) throw new ScraperError('SOURCE_CHANGED', 'Title markup changed or the source returned a challenge page.');
   const fields = {};
-  $('.anisc-info .item-title').each((_, node) => {
-    fields[text($(node).find('.item-head').text()).replace(/:$/, '').toLowerCase()] = text(
-      $(node).find('.name').text(),
-    );
-  });
+  for (const node of selectAll('.anisc-info .item-title', document)) {
+    const name = firstText(node, '.item-head').replace(/:$/, '').toLowerCase();
+    fields[name] = text(textContent(selectAll('.name', node)));
+  }
   return {
     id,
     title,
     japaneseTitle: fields.japanese || null,
     aliases: (fields.synonyms || '').split(',').map(text).filter(Boolean),
     year: Number(fields.aired?.match(/\b(?:19|20)\d{2}\b/)?.[0]) || null,
-    description: text($('.anisc-detail .film-description .text').first().text()),
-    poster: $('.anisc-poster img').attr('src') || null,
+    description: firstText(document, '.anisc-detail .film-description .text'),
+    poster: selectOne('.anisc-poster img', document)?.attribs.src || null,
     status: fields.status || null,
   };
 }
 
 export function parseEpisodes(html) {
-  const $ = load(html);
   const episodes = new Map();
-  $('.ep-item').each((_, node) => {
-    const item = $(node);
-    const id = item.attr('data-id');
-    const number = item.attr('data-number');
-    if (!/^[1-9]\d{0,11}$/.test(id || '') || !numberPattern.test(number || '')) return;
+  for (const item of selectAll('.ep-item', parseDocument(html))) {
+    const id = item.attribs['data-id'];
+    const number = item.attribs['data-number'];
+    if (!/^[1-9]\d{0,11}$/.test(id || '') || !numberPattern.test(number || '')) continue;
     episodes.set(number, {
       id,
       number: Number(number),
-      title: text(item.attr('title') || item.find('.ep-name').text()),
-      filler: item.hasClass('ssl-item-filler'),
+      title: text(item.attribs.title || firstText(item, '.ep-name')),
+      filler: /(?:^|\s)ssl-item-filler(?:\s|$)/.test(item.attribs.class),
     });
-  });
+  }
   if (!episodes.size) throw new ScraperError('NO_EPISODES', 'No episodes were found.', 404);
   return [...episodes.values()].sort((a, b) => a.number - b.number);
 }
 
 export function parseServers(html, allowedHosts) {
-  const $ = load(html);
   const servers = new Map();
-  $('.server-item').each((_, node) => {
-    const item = $(node);
-    const type = item.attr('data-type');
-    const name = text(item.attr('data-server-name'));
-    if (!['sub', 'dub'].includes(type) || !name) return;
+  for (const item of selectAll('.server-item', parseDocument(html))) {
+    const type = item.attribs['data-type'];
+    const name = text(item.attribs['data-server-name']);
+    if (!['sub', 'dub'].includes(type) || !name) continue;
     let embed;
     try {
-      embed = publicUrl(Buffer.from(item.attr('data-hash') || '', 'base64').toString('utf8'));
+      embed = publicUrl(Buffer.from(item.attribs['data-hash'] || '', 'base64').toString('utf8'));
     } catch {
-      return;
+      continue;
     }
     // Unknown players are deliberately excluded until a local extractor exists for them.
-    if (!allowedHosts.has(embed.hostname)) return;
+    if (!allowedHosts.has(embed.hostname)) continue;
     const provider = providerName(name);
     if (provider) servers.set(`${provider}:${type}`, { provider, name, type, embed: embed.href });
-  });
+  }
   return [...servers.values()];
 }
 

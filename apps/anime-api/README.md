@@ -1,6 +1,6 @@
 # Afterframe Anime
 
-An independent scraper written in this repository. It reads anime website HTML and episode fragments, extracts the video host's player configuration locally, and relays HLS and subtitles. It does not call Emnex, Consumet, AniWatch APIs, hosted extractors, or remote key services. Cheerio parses HTML; the extractor is our code.
+An independent scraper written in this repository. It reads anime website HTML and episode fragments, extracts the video host's player configuration locally, and relays HLS and subtitles. It does not call Emnex, Consumet, AniWatch APIs, hosted extractors, or remote key services. It parses HTML with htmlparser2 and uses css-select to find elements.
 
 The first source adapter targets the markup currently served at `https://hianime.fm`. This is a source website using the HiAnime name, not a claim that it is the original HiAnime service. Video files remain hosted by that website's media hosts; self-hosting this service does not make copies of an anime library.
 
