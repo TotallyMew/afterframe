@@ -90,13 +90,17 @@ async function processAnnouncements(announcements, targets, delivered = null, in
   await processAnnouncements(announcements, targets, delivered, index + 1);
 }
 
-async function checkSeriesRelease(seriesId, followers, loadDetails, loadSeason) {
+export async function checkSeriesRelease(seriesId, followers, loadDetails, loadSeason) {
   try {
     const details = await loadDetails(seriesId);
     const now = new Date();
     const last = details.last_episode_to_air;
     const baseline = await releaseSnapshot(seriesId);
     const change = releaseEvents(seriesId, last, baseline, now);
+    // Unchanged shows only need a transaction if a completed record might
+    // reopen. The transaction still checks the current saved and watched rows.
+    if (change.snapshot === baseline && !change.events.length
+      && (!last || !followers.some(follower => follower.completed))) return;
     const crossedSeason = Boolean(change.events.length && baseline && baseline.season > 0 && last.season_number > baseline.season);
     const crossedMultiple = Boolean(change.events.length && last.episode_number > (last.season_number === baseline.season ? baseline.episode + 1 : 1));
     const confirmed = [];

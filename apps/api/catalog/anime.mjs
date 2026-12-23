@@ -48,6 +48,7 @@ const airingScheduleQuery = `query($id:Int!, $page:Int!) {
 let mapping;
 let tvdbMapping;
 let mappingByAnilist;
+let catalogsByTarget;
 let mappingByTmdbShow;
 let tvdbByTmdbShow;
 let mappingEtag = '';
@@ -67,7 +68,7 @@ const tmdbDescriptorPattern = /^tmdb_(show|movie):([1-9]\d*)(?::s(\d+))?$/;
 const anilistDescriptorPattern = /^anilist:([1-9]\d*)$/;
 const malDescriptorPattern = /^mal:([1-9]\d*)$/;
 
-function recordTmdbShowSeason(byTmdbShow, showId, seasonStr, rules) {
+function recordTmdbShowSeason(byTmdbShow, showId, seasonStr) {
   const sNum = Number(seasonStr);
   if (!Number.isSafeInteger(sNum) || sNum < 1) return;
   let list = byTmdbShow.get(showId);
@@ -75,7 +76,7 @@ function recordTmdbShowSeason(byTmdbShow, showId, seasonStr, rules) {
     list = [];
     byTmdbShow.set(showId, list);
   }
-  list.push([sNum, rules]);
+  list.push(sNum);
 }
 
 function resolveAnilistSeason(baseSeason, vSeasons, epRules) {
@@ -102,12 +103,19 @@ function mergeAnilistIndexEntry(byAnilist, id, catalog, season) {
   }
 }
 
-function indexSourceRules(byAnilist, byTmdbShow, multiSeasonShows, source, rules) {
-  if (source[1] === 'show' && source[3]) recordTmdbShowSeason(byTmdbShow, source[2], source[3], rules);
+function indexSourceRules(byAnilist, byTmdbShow, byTarget, multiSeasonShows, source, rules) {
+  if (source[1] === 'show' && source[3]) recordTmdbShowSeason(byTmdbShow, source[2], source[3]);
   const vSeasons = source[1] === 'show' && source[3] === '1' && !multiSeasonShows.has(source[2]) ? virtualSeasonsFromTargets(rules) : null;
   const catalog = `${source[1] === 'show' ? 'tv' : 'movie'}/${source[2]}`;
   const baseSeason = source[3] ? Number(source[3]) : null;
   for (const [target, epRules] of Object.entries(rules || {})) {
+    // Imports need every distinct match, including ambiguous movies and shows.
+    if (epRules && (malDescriptorPattern.test(target) || anilistDescriptorPattern.test(target))) {
+      const previous = byTarget.get(target);
+      if (!previous) byTarget.set(target, catalog);
+      else if (typeof previous !== 'string') previous.add(catalog);
+      else if (previous !== catalog) byTarget.set(target, new Set([previous, catalog]));
+    }
     const id = Number(anilistDescriptorPattern.exec(target)?.[1]);
     if (!Number.isSafeInteger(id) || id < 1) continue;
     const season = resolveAnilistSeason(baseSeason, vSeasons, epRules);
@@ -148,6 +156,7 @@ function recordTvdbLinkForShow(tvdbCandidates, showId, seasonStr, rules) {
 
 function buildMappingIndexes(entries) {
   const byAnilist = new Map();
+  const byTarget = new Map();
   const byTmdbShow = new Map();
   const tvdbCandidates = new Map();
   const multiSeasonShows = new Set();
@@ -160,7 +169,7 @@ function buildMappingIndexes(entries) {
   for (const [descriptor, rules] of entries) {
     const source = tmdbDescriptorPattern.exec(descriptor);
     if (!source) continue;
-    indexSourceRules(byAnilist, byTmdbShow, multiSeasonShows, source, rules);
+    indexSourceRules(byAnilist, byTmdbShow, byTarget, multiSeasonShows, source, rules);
     if (source[1] === 'show' && source[3]) recordTvdbLinkForShow(tvdbCandidates, source[2], source[3], rules);
   }
   const tvdbLinks = new Map();
@@ -169,7 +178,7 @@ function buildMappingIndexes(entries) {
       tvdbLinks.set(showId, state.id);
     }
   }
-  return { byAnilist, byTmdbShow, tvdbByTmdbShow: tvdbLinks };
+  return { byAnilist, byTarget, byTmdbShow, tvdbByTmdbShow: tvdbLinks };
 }
 
 export async function animeDubInfo() {
@@ -323,6 +332,20 @@ export async function animeDubSchedules() {
   return dubSchedulesRequest;
 }
 
+// A title only needs a handful of seasons. Keep the remaining rules encoded
+// instead of retaining tens of thousands of nested objects between requests.
+function seasonRules(entries) {
+  const encoded = new Map();
+  for (const [key, rules] of entries) encoded.set(key, JSON.stringify(rules));
+  return {
+    has: key => encoded.has(key),
+    get(key) {
+      const json = encoded.get(key);
+      return json === undefined ? undefined : JSON.parse(json);
+    },
+  };
+}
+
 function hydrateMappings(data) {
   if (!data || typeof data !== 'object') return null;
   /** @type {Array<[string, any]>} */
@@ -334,10 +357,11 @@ function hydrateMappings(data) {
     else if (tvdbSeasonPattern.test(key)) tvdbEntries.push([key, value]);
   }
   if (!tmdbEntries.length) return null;
-  mapping = new Map(tmdbEntries);
-  tvdbMapping = new Map(tvdbEntries);
   const indexes = buildMappingIndexes(tmdbEntries);
+  mapping = seasonRules(tmdbEntries);
+  tvdbMapping = seasonRules(tvdbEntries);
   mappingByAnilist = indexes.byAnilist;
+  catalogsByTarget = indexes.byTarget;
   mappingByTmdbShow = indexes.byTmdbShow;
   tvdbByTmdbShow = indexes.tvdbByTmdbShow;
   return { tmdbEntries, tvdbEntries };
@@ -346,6 +370,17 @@ function hydrateMappings(data) {
 async function animeMappings() {
   if (mapping && Date.now() < mappingExpiry) return mapping;
   mappingRequest ??= (async () => {
+    if (!mapping) {
+      const snapshot = await loadMetadataSnapshot('anime:mappings:v2');
+      if (snapshot && hydrateMappings(snapshot.data)) {
+        mappingEtag = snapshot.etag || '';
+        const now = Date.now();
+        if (snapshot.updatedAt <= now && snapshot.updatedAt + day > now) {
+          mappingExpiry = snapshot.updatedAt + day;
+          return mapping;
+        }
+      }
+    }
     const response = await fetchMappingWithValidatedRedirects(mappingUrl, mapping ? mappingEtag : '');
     if (response.status === 304 && mapping) {
       await response.body?.cancel();
@@ -661,7 +696,7 @@ function isVirtualSeasonEligible(id, options = {}) {
       || (regular.length === 1 && regular[0].season_number === 1));
   }
   const showSeasons = mappingByTmdbShow?.get(String(id)) || [];
-  return !showSeasons.some(([seasonNum]) => seasonNum > 1);
+  return !showSeasons.some(seasonNum => seasonNum > 1);
 }
 
 function resolveSeasonMapping(mappings, type, id, season, episode, options = {}) {
@@ -744,18 +779,14 @@ export async function animeMalSource(type, id, season, episode, options) {
 }
 
 export async function animeCatalogForMal(malId) {
-  const mappings = await animeMappings();
+  await animeMappings();
   const collect = descriptor => {
-    const matches = new Map();
-    for (const [key, targets] of mappings) {
-      if (!targets?.[descriptor]) continue;
-      const source = tmdbDescriptorPattern.exec(key);
-      if (!source) continue;
-      const type = source[1] === 'show' ? 'tv' : 'movie';
-      const id = Number(source[2]);
-      matches.set(`${type}/${id}`, { type, id });
-    }
-    return [...matches.values()];
+    const matches = catalogsByTarget.get(descriptor);
+    if (!matches) return [];
+    return (typeof matches === 'string' ? [matches] : [...matches]).map(catalog => {
+      const [type, id] = catalog.split('/');
+      return { type, id: Number(id) };
+    });
   };
   const direct = collect(`mal:${malId}`);
   if (direct.length) return direct;
@@ -1310,7 +1341,8 @@ function scanShowDubSummary(id, details, mappings, dubInfo, dubSchedules, virtua
     }
   } else {
     const showSeasons = mappingByTmdbShow?.get(String(id)) || [];
-    for (const [seasonNum, targets] of showSeasons) {
+    for (const seasonNum of showSeasons) {
+      const targets = mappings.get(`tmdb_show:${id}:s${seasonNum}`);
       scanSeasonTargetsForDub(targets, seasonNum, dubInfo, dubSchedules, virtualSeasons, today, state);
     }
   }

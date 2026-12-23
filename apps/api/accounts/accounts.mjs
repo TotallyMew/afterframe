@@ -173,6 +173,15 @@ const prunePlaybackVersions = db.prepare(
 const setEntry = db.prepare('INSERT INTO library (account_id, kind, key, value) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, kind, key) DO UPDATE SET value = excluded.value');
 const removeEntry = db.prepare('DELETE FROM library WHERE account_id = ? AND kind = ? AND key = ?');
 const getEntry = db.prepare('SELECT value FROM library WHERE account_id = ? AND kind = ? AND key = ?');
+// Start with the requested keys so a deleted entry still returns its revision.
+function prepareRevisions(values) {
+  return db.prepare(`WITH wanted(kind, key) AS (VALUES ${values})
+    SELECT w.kind, l.value, v.updated FROM wanted w
+    LEFT JOIN library l ON l.account_id = ? AND l.kind = w.kind AND l.key = w.key
+    LEFT JOIN playback_versions v ON v.account_id = ? AND v.kind = w.kind AND v.key = w.key`);
+}
+const singleRevision = prepareRevisions('(?, ?)');
+const playbackRevisions = prepareRevisions("('progress', ?), ('history', ?)");
 const clearKindEntries = db.prepare('DELETE FROM library WHERE account_id = ? AND kind = ?');
 const clearKindVersions = db.prepare('DELETE FROM playback_versions WHERE account_id = ? AND kind = ?');
 const listAccountNotifications = db.prepare("SELECT key, value FROM library WHERE account_id = ? AND kind = 'notifications'");
@@ -373,9 +382,9 @@ export async function releaseTargets() {
   }
   const targets = new Map();
   for (const [accountId, candidates] of perAccount) {
-    for (const { item } of sortFollowCandidates(candidates).slice(0, maxFollowedSeriesPerAccount)) {
+    for (const { item, status } of sortFollowCandidates(candidates).slice(0, maxFollowedSeriesPerAccount)) {
       if (!targets.has(item.id)) targets.set(item.id, []);
-      targets.get(item.id).push({ accountId, title: item.title, watchKey: item.key });
+      targets.get(item.id).push({ accountId, title: item.title, watchKey: item.key, completed: status === 'completed' });
     }
   }
   return targets;
@@ -465,7 +474,7 @@ export function storeReleaseEvents(seriesId, followers, makeEvents, lastEpisode 
       sortedFollowers.sort((a, b) => a.accountId - b.accountId);
       await notifyFollowersSequentially(seriesId, sortedFollowers, events, lastEpisode);
     }
-    if (snapshot) await setReleaseSnapshot.run(seriesId, JSON.stringify(snapshot));
+    if (snapshot && snapshot !== previous) await setReleaseSnapshot.run(seriesId, JSON.stringify(snapshot));
   });
 }
 
@@ -539,7 +548,7 @@ export function storeComicReleaseEvents(comicId, language, followers, makeEvents
         if (addedAny) await pruneAccountNotifications(follower.accountId);
       }
     }
-    if (snapshot) await setReleaseSnapshot.run(snapId, JSON.stringify(snapshot));
+    if (snapshot && snapshot !== previous) await setReleaseSnapshot.run(snapId, JSON.stringify(snapshot));
   });
 }
 
@@ -1375,7 +1384,7 @@ async function handleNotificationDismiss(account, body) {
 }
 
 function resolvePreviousRevision(version, prior) {
-  const rawPrevious = version ? Number(version.updated) : Number(prior?.updated ?? prior?.added ?? 0);
+  const rawPrevious = Number(version?.updated ?? prior?.updated ?? prior?.added ?? 0);
   return Number.isFinite(rawPrevious) ? Math.trunc(rawPrevious) : 0;
 }
 
@@ -1410,17 +1419,20 @@ async function handleLibraryUpdate(account, body) {
   return db.transaction(async () => {
     await db.lockAccount(accountId);
     const writes = [];
+    const revisions = paired
+      ? await playbackRevisions.all(changes[0].key, changes[1].key, accountId, accountId)
+      : await singleRevision.all(changes[0].kind, changes[0].key, accountId, accountId);
     let prior, stale = false, addedRows = 0, addedBytes = 0;
     for (const { kind, key, serialized, bytes, timestamp, expectedAt } of changes) {
-      const before = await getEntry.get(accountId, kind, key);
-      prior = JSON.parse(before?.value || 'null');
-      const previous = resolvePreviousRevision(await getVersion.get(accountId, kind, key), prior);
+      const before = revisions.find(row => row.kind === kind);
+      prior = paired && before.updated != null ? null : JSON.parse(before.value || 'null');
+      const previous = resolvePreviousRevision(before, prior);
       if (timestamp < previous || (expectedAt != null && expectedAt !== previous)) {
         stale = true;
         continue;
       }
-      if (!before) addedRows++;
-      addedBytes += bytes - Buffer.byteLength(before?.value || '', 'utf8');
+      if (before.value == null) addedRows++;
+      addedBytes += bytes - Buffer.byteLength(before.value || '', 'utf8');
       writes.push({ kind, key, serialized, version: Math.max(previous + 1, timestamp) });
     }
     if (!writes.length) return { code: 200, body: { ok: true, stale: true } };

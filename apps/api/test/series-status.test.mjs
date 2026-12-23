@@ -27,7 +27,8 @@ test('release checks persist Watching without notifications or new events and pr
   process.env.AFTERFRAME_DB = ':memory:';
   if (process.env.AFTERFRAME_TEST_POSTGRES_URL) process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL = process.env.AFTERFRAME_TEST_POSTGRES_URL;
   else delete process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
-  const { accountApi, readLibrary, storeReleaseEvents } = await import('../accounts/accounts.mjs');
+  const { accountApi, readLibrary, releaseTargets, storeReleaseEvents } = await import('../accounts/accounts.mjs');
+  const { checkSeriesRelease } = await import('../catalog/releases.mjs');
   let cookie;
   const response = { setHeader: (_, value) => { cookie = value.split(';')[0]; } };
   const call = (path, body) => accountApi({ method: 'POST', headers: { cookie } }, response, `/api/account/${path}`, body);
@@ -43,9 +44,13 @@ test('release checks persist Watching without notifications or new events and pr
   await write('saved', series.key, series, savedAt);
   await write('watched', 'tv-99/cinesrc-s1e1', { item: series, updated: Date.now() });
   const followers = [{ accountId, title: series.title, watchKey: series.key }];
-  // A first poll or an unchanged snapshot has no notification events. It still
-  // needs to repair existing completed records once a new episode is available.
-  await storeReleaseEvents(99, followers, () => ({ snapshot: null, events: [] }), aired);
+  // An unchanged snapshot must still repair a completed record with an unseen episode.
+  const poll = async () => checkSeriesRelease(99, (await releaseTargets()).get(99),
+    async () => ({ last_episode_to_air: aired }), async () => ({ episodes: [] }));
+  await storeReleaseEvents(99, [], () => ({
+    snapshot: { date: aired.air_date, season: 2, episode: 1 }, events: [],
+  }));
+  await poll();
   let library = await readLibrary(accountId);
   assert.equal(library.saved[series.key].watchStatus, 'watching');
   assert.equal(library.saved[series.key].completedAt, undefined);
@@ -53,11 +58,14 @@ test('release checks persist Watching without notifications or new events and pr
   assert.ok(library.watched['tv-99/cinesrc-s1e1']);
   assert.deepEqual(Object.keys(library.notifications), []);
   assert.equal((await write('saved', series.key, series, savedAt)).body.stale, true);
+  assert.equal((await releaseTargets()).get(99).find(f => f.accountId === accountId).completed, false);
+  await poll();
+  assert.deepEqual((await readLibrary(accountId)).saved[series.key], library.saved[series.key]);
 
   // Completing the now-aired episode keeps the series Completed on later polls.
   await write('watched', 'tv-99/cinesrc-s2e1', { item: series, updated: Date.now() });
   await write('saved', series.key, { ...series, completedAt: Date.now() }, Date.now() + 10);
-  await storeReleaseEvents(99, followers, () => ({ snapshot: null, events: [] }), aired);
+  await poll();
   assert.equal((await readLibrary(accountId)).saved[series.key].watchStatus, 'completed');
 
   // A new season announcement cannot reopen it, nor can a future dated episode.
