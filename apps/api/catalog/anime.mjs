@@ -4,17 +4,19 @@ import { fetchPublic, fetchWithRetry, isCircuitOpen, readJsonWithLimit } from '.
 
 const allowedMappingHosts = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
 
-async function fetchMappingWithValidatedRedirects(startUrl, headers) {
+async function fetchMappingWithValidatedRedirects(startUrl, etag) {
   let current = new URL(startUrl);
   for (let hop = 0; hop <= 3; hop++) {
     if (current.protocol !== 'https:' || current.username || current.password || !allowedMappingHosts.has(current.hostname.toLowerCase())) {
       throw new Error('Anime mapping redirect target is not allowed.');
     }
     const response = await fetchPublic(current, {
-      headers: hop === 0 ? headers : {},
+      // The release file, reached after GitHub redirects, owns the validator.
+      headers: etag ? { 'if-none-match': etag } : {},
       redirect: 'manual',
       signal: AbortSignal.timeout(12_000),
     });
+    if (response.status === 304) return response;
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       await response.body?.cancel();
@@ -344,8 +346,7 @@ function hydrateMappings(data) {
 async function animeMappings() {
   if (mapping && Date.now() < mappingExpiry) return mapping;
   mappingRequest ??= (async () => {
-    const headers = mappingEtag && mapping ? { 'if-none-match': mappingEtag } : {};
-    const response = await fetchMappingWithValidatedRedirects(mappingUrl, headers);
+    const response = await fetchMappingWithValidatedRedirects(mappingUrl, mapping ? mappingEtag : '');
     if (response.status === 304 && mapping) {
       await response.body?.cancel();
       mappingExpiry = Date.now() + day;

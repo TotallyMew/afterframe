@@ -82,12 +82,41 @@ export async function saveMetadataSnapshot(key, data, etag = '') {
 }
 
 const memoryLimit = 600;
+// Full title responses include cast, artwork and videos. An entry count alone
+// allows hundreds of large responses to stay resident for twelve hours.
+const memoryByteLimit = 8 * 1024 * 1024;
+const idleByteLimit = 2 * 1024 * 1024;
+let memoryBytes = 0;
 
-function writeMemory(key, payload, expires) {
+function evict(key) {
+  const saved = memory.get(key);
+  if (!saved) return;
+  memoryBytes -= saved.bytes;
   memory.delete(key);
-  if (memory.size >= memoryLimit) memory.delete(memory.keys().next().value);
-  memory.set(key, { payload, expires });
+}
+
+function writeMemory(key, payload, expires, serialized, persisted = false) {
+  evict(key);
   if (key.startsWith('imdb:') || key.startsWith('title:v2:')) missingRatings.clear();
+  const bytes = Buffer.byteLength(serialized ?? '', 'utf8');
+  if (bytes > memoryByteLimit) return;
+  while (memory.size >= memoryLimit || memoryBytes + bytes > memoryByteLimit) {
+    evict(memory.keys().next().value);
+  }
+  memory.set(key, { payload, expires, bytes, persisted });
+  memoryBytes += bytes;
+}
+
+function trimIdleMetadata() {
+  const now = Date.now();
+  for (const [key, entry] of memory) {
+    // Keep stale fallbacks for upstream outages when no database backs them.
+    if (entry.persisted && entry.expires <= now) evict(key);
+  }
+  for (const [key, entry] of memory) {
+    if (memoryBytes <= idleByteLimit) break;
+    if (entry.persisted) evict(key);
+  }
 }
 
 export function peekMetadata(key) {
@@ -110,16 +139,20 @@ export function closeMetadataPool() {
   return pool?.end();
 }
 
-function persistMetadata(key, payload, expires) {
+function persistMetadata(key, serialized, expires) {
   if (!pool || !isPersistableMetadataKey(key) || (writes.size >= 100 && !writes.has(key))) return;
-  const serialized = JSON.stringify(payload);
   if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSISTED_PAYLOAD_BYTES) return;
   const write = (writes.get(key) || Promise.resolve()).then(() => dbQuery(`
     INSERT INTO afterframe_metadata (cache_key, payload, expires_at) VALUES ($1, $2, $3)
     ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at`,
   [key, serialized, new Date(expires)]));
   writes.set(key, write);
-  const finish = () => { if (writes.get(key) === write) writes.delete(key); };
+  const finish = result => {
+    if (writes.get(key) !== write) return;
+    writes.delete(key);
+    const entry = memory.get(key);
+    if (result?.rowCount && entry?.expires === expires) entry.persisted = true;
+  };
   void write.then(finish, finish);
 }
 
@@ -140,7 +173,7 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
       : undefined;
     const stored = result?.rows[0];
     if (!refresh && stored && isFresh(stored.payload, stored.expires_at.getTime())) {
-      writeMemory(key, stored.payload, stored.expires_at.getTime());
+      writeMemory(key, stored.payload, stored.expires_at.getTime(), JSON.stringify(stored.payload), true);
       return stored.payload;
     }
     try {
@@ -148,8 +181,9 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
       const ttlMs = typeof ttl === 'function' ? ttl(payload) : ttl;
       if (ttlMs > 0) {
         const expires = Date.now() + ttlMs;
-        writeMemory(key, payload, expires);
-        if (persistable) persistMetadata(key, payload, expires);
+        const serialized = JSON.stringify(payload);
+        writeMemory(key, payload, expires, serialized);
+        if (persistable && serialized !== undefined) persistMetadata(key, serialized, expires);
       }
       return payload;
     } catch (error) {
@@ -317,21 +351,32 @@ async function refreshMetadataRows(rows, refreshTitle, index = 0) {
   await refreshMetadataRows(rows, refreshTitle, index + 1);
 }
 
-export function refreshMetadataPeriodically(refreshTitle, extraRefresh = null) {
+export function refreshMetadataPeriodically(refreshTitle, extraRefresh = null, isActive = () => true) {
   if (!pool && !extraRefresh) return () => {};
-  const timer = setInterval(async () => {
+  let running = false;
+  async function refresh() {
+    const active = isActive();
+    if (!active) trimIdleMetadata();
     if (pool) {
       await dbQuery("DELETE FROM afterframe_metadata WHERE expires_at < now() - interval '7 days'");
       await dbQuery(`DELETE FROM afterframe_metadata WHERE cache_key IN (
         SELECT cache_key FROM afterframe_metadata ORDER BY expires_at DESC OFFSET $1
       )`, [MAX_PERSISTED_METADATA_ROWS]);
+      if (!active) return;
       const result = await dbQuery(`SELECT cache_key FROM afterframe_metadata
         WHERE (cache_key LIKE 'title:v2:%' OR cache_key LIKE 'imdb:%')
         AND expires_at <= now() AND expires_at >= $1
         ORDER BY expires_at LIMIT 12`, [new Date(Date.now() - refreshWindow)]);
       await refreshMetadataRows(result?.rows || [], refreshTitle);
     }
-    if (extraRefresh) await extraRefresh().catch(() => {});
+    if (active && extraRefresh) await extraRefresh();
+  }
+  const timer = setInterval(() => {
+    if (running) return;
+    running = true;
+    void refresh().catch(() => {
+      console.warn('Background metadata refresh failed. Retrying on the next interval.');
+    }).finally(() => { running = false; });
   }, 30 * 60000);
   timer.unref();
   return () => clearInterval(timer);

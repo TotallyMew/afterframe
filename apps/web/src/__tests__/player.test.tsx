@@ -137,8 +137,12 @@ describe('PlayerPage regressions', () => {
     expect(container.querySelector('iframe')?.src).toContain('cinesrc.st');
     await act(async () => vi.advanceTimersByTime(1));
     expect(container.querySelector('iframe')?.src).toContain('lastserver=light');
-    // Two completely silent frames must not cost a timeout per backup.
     await act(async () => vi.advanceTimersByTime(SERVER_STARTUP_MS));
+    expect(container.querySelector('iframe')?.src).toContain('lastserver=erebus');
+    expect(screen.getAllByText('CineSrc · Erebus · attempt 3 of 3').length).toBeGreaterThan(0);
+    await act(async () => vi.advanceTimersByTime(SERVER_STARTUP_MS - 1));
+    expect(container.querySelector('iframe')?.src).toContain('lastserver=erebus');
+    await act(async () => vi.advanceTimersByTime(1));
     const frame = container.querySelector('iframe')!;
     expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
     expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
@@ -1730,6 +1734,18 @@ describe('PlayerPage regressions', () => {
         expect.objectContaining({ time: 1804, duration: 2800 }),
         { immediate: true },
       );
+      act(() => vi.advanceTimersByTime(2000));
+      sendResponse('getCurrentTime', 1806);
+      sendResponse('getPaused', true);
+      expect(controls.recordHistory).toHaveBeenCalled();
+      const progressCount = vi.mocked(controls.recordProgress).mock.calls.length;
+      const historyCount = vi.mocked(controls.recordHistory).mock.calls.length;
+      for (let i = 0; i < 4; i++) {
+        act(() => vi.advanceTimersByTime(9000));
+        sendResponse('getCurrentTime', 1806);
+      }
+      expect(controls.recordProgress).toHaveBeenCalledTimes(progressCount + 1);
+      expect(controls.recordHistory).toHaveBeenCalledTimes(historyCount);
     } finally {
       vi.useRealTimers();
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -2192,7 +2208,7 @@ describe('PlayerPage regressions', () => {
     expect(movieFrame.src).toContain('lastserver=erebus');
   });
 
-  it('rotates through CineSrc backup servers on mid-playback stalls and source errors while preserving playback position', async () => {
+  it.each(['named error', 'unnamed error', 'unnamed stall', 'iframe error'])('preserves playback position when Light fails (%s)', async failure => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (/^\/api\/tv\/124364(?:\/playback)?$/.test(url)) {
@@ -2242,9 +2258,17 @@ describe('PlayerPage regressions', () => {
     expect(frame.src).toContain('t=900');
     expect(frame.src).toContain('autoplay=true');
 
-    // If light emits cinesrc:error, rotates to erebus still preserving t=900 and autoplay=true
-    sendCine({ type: 'cinesrc:sourceused', sourceId: 'light' });
-    sendCine({ type: 'cinesrc:error' });
+    if (failure === 'unnamed stall') {
+      sendCine({ type: 'cinesrc:loadedmetadata', duration: 3238 });
+      sendCine({ type: 'cinesrc:play' });
+      sendCine({ type: 'cinesrc:timeupdate', currentTime: 900, duration: 3238 });
+      await act(async () => vi.advanceTimersByTime(CINESRC_STALL_TIMEOUT_MS));
+    } else if (failure === 'iframe error') {
+      fireEvent.error(frame);
+    } else {
+      if (failure === 'named error') sendCine({ type: 'cinesrc:sourceused', sourceId: 'light' });
+      sendCine({ type: 'cinesrc:error' });
+    }
     frame = container.querySelector('iframe')!;
     expect(frame.src).toContain('https://cinesrc.st/embed/tv/124364');
     expect(frame.src).toContain('lastserver=erebus');

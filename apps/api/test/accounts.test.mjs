@@ -24,6 +24,37 @@ function makeRes() {
   };
 }
 
+test('paired playback validates both entries, preserves newer progress and applies fresh history', async () => {
+  const res = makeRes();
+  const created = await accountApi({ method: 'POST', headers: {}, socket: { remoteAddress: '10.20.0.99' } },
+    res, '/api/account/create', { username: 'checkpoint-user', password: 'strong-password-1' });
+  const accountId = created.body.account.id;
+  const headers = { cookie: res.cookie };
+  const post = data => accountApi({ method: 'POST', headers }, makeRes(), '/api/account/library', { accountId, ...data });
+  const read = async () => (await accountApi({ method: 'GET', headers }, makeRes(), '/api/account')).body.library;
+  const item = { key: 'tv-42', type: 'tv', id: 42, title: 'Test' };
+  const key = 'tv-42/cinesrc-s1e1';
+  const at = Date.now() - 5000;
+  const progress = { kind: 'progress', key, at, value: { item, time: 23, duration: 100, updated: at } };
+  const history = { kind: 'history', key: crypto.randomUUID(), at, value: {
+    ...progress.value, mediaKey: key, coverage: 22, completed: false, started: at - 23000,
+  } };
+  assert.equal((await post({ playback: [progress, { ...history, key: 'bad' }] })).code, 400);
+  assert.equal((await post({ playback: [progress, progress] })).code, 400);
+  assert.equal((await post({ accountId: accountId + 1, playback: [progress, history] })).code, 409);
+  assert.equal((await read()).progress[key], undefined);
+  assert.equal((await post({ playback: [progress, history] })).body.stale, false);
+  const first = await read();
+  assert.equal(first.progress[key].time, 23);
+  assert.equal(first.history[history.key].coverage, 22);
+  await post({ ...progress, value: null, at: at + 1000 });
+  const next = { ...history, at: at + 2000, value: { ...history.value, updated: at + 2000, coverage: 25 } };
+  assert.equal((await post({ playback: [progress, next] })).body.stale, true);
+  const latest = await read();
+  assert.equal(latest.progress[key], undefined);
+  assert.equal(latest.history[history.key].coverage, 25);
+});
+
 test('signup recovery code, profile customization, username rename, sessions, clear-library, and synced reader preferences', async () => {
   const res1 = makeRes();
   const created = await accountApi(

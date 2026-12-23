@@ -46,10 +46,13 @@ test('first import is shared, validates before publication, and restores from pe
   await Promise.all([dataset.refresh(), dataset.refresh()]);
   assert.equal(fetches, 1);
   assert.equal(writes.length, 1);
+  assert.equal(dataset.snapshot.payload, undefined);
+  assert.equal(writes[0].value.payload.byteLength, payload.byteLength);
   assert.deepEqual(dataset.peek('tt0137523'), { score: 8.8, votes: 2688463 });
   const restored = fixture({ store, fetcher: async () => { throw new Error('Fresh snapshot must not download'); } }).dataset;
   await restored.refresh();
   assert.equal(restored.index.count, 2);
+  assert.equal(restored.snapshot.payload, undefined);
   assert.deepEqual(await restored.rating('tt37267166'), { score: 6.1, votes: 2107 });
   await restored.close(); await dataset.close();
 });
@@ -97,8 +100,10 @@ test('a storage outage still serves fresh ratings and retries persistence withou
   await dataset.refresh();
   assert.equal(dataset.peek('tt0137523').score, 8.8);
   assert.equal(dataset.unpersisted, true);
+  assert.equal(dataset.snapshot.payload.byteLength, payload.byteLength);
   await dataset.refresh();
   assert.equal(dataset.unpersisted, false);
+  assert.equal(dataset.snapshot.payload, undefined);
   assert.equal(saves, 2); assert.equal(downloads, 1);
   await dataset.close();
 });

@@ -1379,60 +1379,76 @@ function resolvePreviousRevision(version, prior) {
   return Number.isFinite(rawPrevious) ? Math.trunc(rawPrevious) : 0;
 }
 
-function applyLibraryEntryChange({ accountId, kind, key, entry, timestamp, expectedAt }) {
-  const serialized = entry === null ? null : JSON.stringify(entry);
-  const nextBytes = serialized === null ? 0 : Buffer.byteLength(serialized, 'utf8');
-  if (nextBytes > maxRowBytesForKind(kind)) {
-    return Promise.resolve(status(413, 'This library entry exceeds the maximum allowed size.'));
-  }
-  return db.transaction(async () => {
-    await db.lockAccount(accountId);
-    const entryBefore = await getEntry.get(accountId, kind, key);
-    const prevBytes = entryBefore?.value ? Buffer.byteLength(entryBefore.value, 'utf8') : 0;
-    if (serialized !== null) {
-      const usage = await libraryUsage.get(accountId);
-      const totalRows = Number(usage?.total || 0);
-      const totalBytes = Number(usage?.bytes || 0);
-      if (!entryBefore && totalRows >= maxLibraryRowsPerAccount) {
-        logSecurityEvent('storage_quota_exceeded', { accountId, kind, reason: 'rows' });
-        return status(400, 'Library storage limit reached.');
-      }
-      if (totalBytes - prevBytes + nextBytes > maxLibraryBytesPerAccount) {
-        logSecurityEvent('storage_quota_exceeded', { accountId, kind, reason: 'bytes' });
-        return status(400, 'Library storage limit reached.');
-      }
-    }
-    const prior = JSON.parse(entryBefore?.value || 'null');
-    const previous = resolvePreviousRevision(await getVersion.get(accountId, kind, key), prior);
-    if (timestamp < previous || (expectedAt != null && expectedAt !== previous)) {
-      return { code: 200, body: { ok: true, stale: true } };
-    }
-    const revision = Math.max(previous + 1, timestamp);
-    if (serialized === null) await removeEntry.run(accountId, kind, key);
-    else await setEntry.run(accountId, kind, key, serialized);
-    await setVersion.run(accountId, kind, key, revision);
-    if (serialized === null) {
-      await prunePlaybackVersions.run(accountId, maxPlaybackVersionsPerAccount);
-    }
-    return { code: 200, body: { ok: true, revision, prior } };
-  });
-}
-
 const VALID_LIBRARY_KINDS = new Set(['saved', 'ratings', 'progress', 'reading', 'skips', 'subtitles', 'watched', 'preferences', 'history', 'folders', 'notes', 'rewatches', 'smartFolders']);
 
 async function handleLibraryUpdate(account, body) {
   if (!account) return status(401, 'Sign in to update this library.');
-  const { accountId, kind, key, value, at, expectedAt } = body || {};
+  const { accountId, playback } = body || {};
   if (account.id !== accountId) return status(409, 'The signed-in account changed. Reload to update the library.');
-  if (!VALID_LIBRARY_KINDS.has(kind) || typeof key !== 'string' || !/^[a-z0-9][\w.-]*(?:\/[\w-]+)?$/i.test(key) || key.length > 145) {
-    return status(400, 'Invalid library entry.');
+  // The only batch is a playback checkpoint for a single title and session.
+  const paired = playback !== undefined;
+  if (paired && (!Array.isArray(playback) || playback.length !== 2
+    || playback[0]?.kind !== 'progress' || playback[1]?.kind !== 'history'
+    || !playback[0].value || playback[1].value?.mediaKey !== playback[0].key)) {
+    return status(400, 'Invalid playback checkpoint.');
   }
-  const entry = libraryValue(kind, value, key);
-  if (entry === undefined) return status(400, 'Invalid library entry.');
-  if (expectedAt != null && !Number.isSafeInteger(expectedAt)) return status(400, 'Invalid library revision.');
   const now = Date.now();
-  const timestamp = safeTimestamp(Number.isSafeInteger(at) ? at : entry?.updated, now, now + 60000);
-  return applyLibraryEntryChange({ accountId: account.id, kind, key, entry, timestamp, expectedAt });
+  const changes = [];
+  for (const { kind, key, value, at, expectedAt } of paired ? playback : [body]) {
+    if (!VALID_LIBRARY_KINDS.has(kind) || typeof key !== 'string' || !LIBRARY_KEY_PATTERN.test(key) || key.length > 145) {
+      return status(400, 'Invalid library entry.');
+    }
+    const entry = libraryValue(kind, value, key);
+    if (entry === undefined) return status(400, 'Invalid library entry.');
+    if (expectedAt != null && !Number.isSafeInteger(expectedAt)) return status(400, 'Invalid library revision.');
+    const timestamp = safeTimestamp(Number.isSafeInteger(at) ? at : entry?.updated, now, now + 60000);
+    const serialized = entry === null ? null : JSON.stringify(entry);
+    const bytes = serialized === null ? 0 : Buffer.byteLength(serialized, 'utf8');
+    if (bytes > maxRowBytesForKind(kind)) return status(413, 'This library entry exceeds the maximum allowed size.');
+    changes.push({ kind, key, serialized, bytes, timestamp, expectedAt });
+  }
+  return db.transaction(async () => {
+    await db.lockAccount(accountId);
+    const writes = [];
+    let prior, stale = false, addedRows = 0, addedBytes = 0;
+    for (const { kind, key, serialized, bytes, timestamp, expectedAt } of changes) {
+      const before = await getEntry.get(accountId, kind, key);
+      prior = JSON.parse(before?.value || 'null');
+      const previous = resolvePreviousRevision(await getVersion.get(accountId, kind, key), prior);
+      if (timestamp < previous || (expectedAt != null && expectedAt !== previous)) {
+        stale = true;
+        continue;
+      }
+      if (!before) addedRows++;
+      addedBytes += bytes - Buffer.byteLength(before?.value || '', 'utf8');
+      writes.push({ kind, key, serialized, version: Math.max(previous + 1, timestamp) });
+    }
+    if (!writes.length) return { code: 200, body: { ok: true, stale: true } };
+    const [first] = writes;
+    if (first.serialized === null) {
+      await removeEntry.run(accountId, first.kind, first.key);
+      await setVersion.run(accountId, first.kind, first.key, first.version);
+      await prunePlaybackVersions.run(accountId, maxPlaybackVersionsPerAccount);
+    } else {
+      if (addedRows > 0 || addedBytes > 0) {
+        const usage = await libraryUsage.get(accountId);
+        const exceedsRows = Number(usage?.total || 0) + addedRows > maxLibraryRowsPerAccount;
+        if (exceedsRows || Number(usage?.bytes || 0) + addedBytes > maxLibraryBytesPerAccount) {
+          logSecurityEvent('storage_quota_exceeded', { accountId, kind: first.kind, reason: exceedsRows ? 'rows' : 'bytes' });
+          return status(400, 'Library storage limit reached.');
+        }
+      }
+      if (paired) {
+        const payload = JSON.stringify(writes);
+        await setImportEntries.run(accountId, payload);
+        await setImportVersions.run(accountId, payload);
+      } else {
+        await setEntry.run(accountId, first.kind, first.key, first.serialized);
+        await setVersion.run(accountId, first.kind, first.key, first.version);
+      }
+    }
+    return { code: 200, body: paired ? { ok: true, stale } : { ok: true, revision: first.version, prior } };
+  });
 }
 
 const IMPORT_ALLOWED_KINDS = ['saved', 'watched', 'ratings', 'progress', 'reading', 'subtitles', 'history', 'preferences', 'folders', 'notes', 'rewatches', 'smartFolders'];

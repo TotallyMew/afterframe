@@ -402,8 +402,7 @@ function handleCineError(_data: Record<string, unknown>, ctx: CineMessageContext
   ctx.setPictureVisible(false);
   if (ctx.positionRef.current.duration > 0) ctx.persistPlayback(ctx.positionRef.current, true);
   ctx.trackingRef.current.sample = null;
-  const failedServer = ctx.sourceIdRef.current;
-  if (failedServer && ctx.onRotateCineServer(failedServer)) return;
+  if (ctx.onRotateCineServer(ctx.sourceIdRef.current)) return;
   cineSrcServers.delete(ctx.mediaItemKey);
   ctx.pausedRef.current = true;
   ctx.lastPauseAtRef.current = performance.now();
@@ -510,7 +509,7 @@ export interface CineSrcControllerOptions {
   checkForCompletion: (pos: PlaybackPosition, isEnded?: boolean) => void;
   revealControls: () => void;
   rememberAudioPref: (nextVol: number, nextMuted: boolean) => void;
-  onRotateCineServer: (failedServerId: string | null) => boolean;
+  onRotateCineServer: (failedServerId: string | null, requestedServer: string | null) => boolean;
   onProviderFail: (provider: AnimeProvider, reason?: string) => void;
   onProviderReady?: (provider: AnimeProvider) => void;
   setPictureVisible: (v: boolean) => void;
@@ -570,6 +569,9 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     setPosition(resetPos);
     setPictureVisible(false);
     let failTimer: number | undefined;
+    const requestedServer = new URL(embedSrc, window.location.href).searchParams.get('lastserver');
+    const rotateKnownServer = (reportedServer: string | null) =>
+      Boolean(reportedServer || requestedServer) && onRotateCineServer(reportedServer, requestedServer);
 
     const clearTimers = () => {
       clearTimeout(failTimer);
@@ -580,24 +582,22 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       clearTimeout(failTimer);
       failTimer = window.setTimeout(() => {
         if (positionRef.current.duration > 0) persistPlayback(positionRef.current, true);
-        const failedServer = sourceIdRef.current;
-        if (failedServer && onRotateCineServer(failedServer)) return;
+        if (rotateKnownServer(sourceIdRef.current)) return;
         cineSrcServers.delete(media.item.key);
         onProviderFail('cinesrc', 'CineSrc stalled during playback.');
       }, CINESRC_STALL_TIMEOUT_MS);
     };
 
     const waitForCineStream = (restart = true) => {
-      const server = sourceIdRef.current ?? new URL(embedSrc, window.location.href).searchParams.get('lastserver');
+      const server = sourceIdRef.current ?? requestedServer;
       setEmbedStatus({ message: serverAttemptMessage('CineSrc', server, serverAttempt), canRetry: false });
       if (!restart && failTimer !== undefined) {
         return;
       }
       clearTimeout(failTimer);
       failTimer = window.setTimeout(() => {
-        const failedServer = sourceIdRef.current;
         // The default server can hang before CineSrc sends its first sourceused event.
-        if (onRotateCineServer(failedServer)) return;
+        if (onRotateCineServer(sourceIdRef.current, requestedServer)) return;
         cineSrcServers.delete(media.item.key);
         onProviderFail('cinesrc', 'CineSrc timed out.');
       }, SERVER_STARTUP_MS);
@@ -734,7 +734,7 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       failedCineServersRef,
       clearTimers,
       startStallTimeout,
-      onRotateCineServer,
+      onRotateCineServer: rotateKnownServer,
       waitForCineStream,
       restoreAudioAndRate,
       checkMovieDuration,
@@ -766,6 +766,9 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       }
     };
 
+    const frame = frameRef.current;
+    const onFrameError = () => handleCineError({}, cineCtx);
+    frame?.addEventListener('error', onFrameError);
     window.addEventListener('message', onMessage);
     let lastStatePoll = -Infinity;
     const poll = window.setInterval(() => {
@@ -782,6 +785,7 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     return () => {
       clearTimers();
       clearInterval(poll);
+      frame?.removeEventListener('error', onFrameError);
       window.removeEventListener('message', onMessage);
     };
   // Refs and state setters are stable across renders; only source/callback identity restarts CineSrc.

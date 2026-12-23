@@ -409,6 +409,31 @@ describe('useLibrary and ConfirmProvider', () => {
     expect(localStorage.getItem('afterframe.pendingPlayback.42')).toBeNull();
   });
 
+  it.each(['current', 'legacy', 'offline'])('saves one paired playback checkpoint with a %s API', async mode => {
+    const posted: Array<{ kind?: string; playback?: Array<{ kind: string }> }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input) === '/api/account') return Response.json({ account: { id: 12, username: 'syncer' }, library: {} });
+      const body = JSON.parse(String(init?.body));
+      posted.push(body);
+      if (mode === 'legacy' && body.playback) return Response.json({ error: 'Invalid library entry.' }, { status: 400 });
+      if (mode === 'offline') throw new Error('offline');
+      return Response.json({ ok: true });
+    });
+    const { result } = renderHook(() => useLibrary());
+    await waitFor(() => expect(result.current.state).toBe('account'));
+    const mediaKey = 'movie-42/cinesrc';
+    const id = '11111111-2222-3333-4444-555555555555';
+    const progress = { item: sampleMovie, updated: Date.now(), time: 12, duration: 7200 };
+    await act(async () => {
+      result.current.recordProgress(mediaKey, progress);
+      result.current.recordHistory(id, { ...progress, mediaKey, coverage: 12, started: progress.updated - 12000, completed: false });
+    });
+    expect(posted[0].playback?.map(edit => edit.kind)).toEqual(['progress', 'history']);
+    expect(posted.slice(1).map(edit => edit.kind)).toEqual(mode === 'legacy' ? ['progress', 'history'] : []);
+    const pending = JSON.parse(localStorage.getItem('afterframe.pendingPlayback.12') || '{}');
+    expect(Object.keys(pending)).toEqual(mode === 'offline' ? [`progress/${mediaKey}`, `history/${id}`] : []);
+  });
+
   it('flushes immediate progress ahead of queued history, coalesces progress updates, refreshes on focus, and syncs subtitles', async () => {
     let resolveHistory!: (res: Response) => void;
     const posted: Array<{ kind: string; key: string; value: Record<string, unknown>; keepalive?: boolean }> = [];

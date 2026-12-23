@@ -102,16 +102,17 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     const item = displayItemRef.current;
     const episode = displayEpisodeRef.current;
 
+    let savedProgress = false;
     const watchedKey = hasEpisode ? media.progressKey : media.item.key;
     const alreadyWatched = isWatchedKey(lib.library.watched, watchedKey);
     const activeRewatch = Boolean(lib.library.rewatches?.[media.item.key]?.activeRun);
     const hasCoveredRange = trackingRef.current.ranges.some(([start, end]) => pos.currentTime >= start && pos.currentTime <= end + 2);
     if ((!alreadyWatched || activeRewatch) && !completedRef.current && !endedRef.current && pos.currentTime >= 5 && pos.currentTime < pos.duration
       && (hasCoveredRange || hasObservedPlaybackRef.current)) {
-      const shouldSaveProgress = force
-        ? Math.abs(lastProgressTimeRef.current - pos.currentTime) >= 0.5
-        : now - lastProgressSavedRef.current >= 8000;
+      const shouldSaveProgress = Math.abs(lastProgressTimeRef.current - pos.currentTime) >= 0.5
+        && (force || now - lastProgressSavedRef.current >= 8000);
       if (shouldSaveProgress) {
+        savedProgress = true;
         lastProgressSavedRef.current = now;
         lastProgressTimeRef.current = pos.currentTime;
         const payload = {
@@ -131,7 +132,8 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
 
     if (historyRef.current) {
       const cov = Math.min(pos.duration, watchedSeconds(historyRef.current.tracking.ranges, pos.duration));
-      const historyChanged = markCompleted || (force ? cov > historyRef.current.lastCoverage : now - historyRef.current.lastSaved >= 8000);
+      const historyChanged = markCompleted || (cov > historyRef.current.lastCoverage
+        && (force || savedProgress || now - historyRef.current.lastSaved >= 8000));
       if (cov >= Math.min(5, pos.duration / 2) && historyChanged) {
         historyRef.current.lastSaved = now;
         historyRef.current.lastCoverage = cov;

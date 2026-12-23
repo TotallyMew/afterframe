@@ -32,6 +32,10 @@ const localHosts = new Set([`localhost:${localPort}`, `127.0.0.1:${localPort}`])
 const allowedImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']);
 const publicCatalogCache = { 'cache-control': 'public, max-age=60, stale-while-revalidate=300' };
 const longCatalogCache = { 'cache-control': 'public, max-age=3600, stale-while-revalidate=3600' };
+const catalogActivityWindow = 30 * 60_000;
+let lastCatalogRequest = -Infinity;
+let lastAnimeScheduleRequest = -Infinity;
+let lastAnimeDiscoveryRequest = -Infinity;
 let activeArchiveStreams = 0;
 const activeArchiveByIp = new Map();
 const maxConcurrentArchiveStreams = 6;
@@ -266,10 +270,12 @@ async function handleRecommendationsRoute(request, response, send) {
 async function dispatchPreGetRoutes(request, response, pathname, searchParams, send) {
   if (pathname === '/api/airing-schedule' && request.method === 'GET') {
     if (enforceRateLimit(request, response, 'airing-schedule', { limit: 20, windowMs: 60_000 })) return;
+    if (searchParams.get('type') === 'anime') lastAnimeScheduleRequest = Date.now();
     return send(200, await weeklyAiringSchedule(searchParams, Date.now(), hasTmdbCredential() ? tmdb : null), publicCatalogCache);
   }
   if (pathname === '/api/anime-discovery' && request.method === 'GET') {
     if (enforceRateLimit(request, response, 'anime-discovery', { limit: 20, windowMs: 60_000 })) return;
+    lastAnimeDiscoveryRequest = Date.now();
     return send(200, await seasonalAnime(searchParams, tmdb, hasTmdbCredential()), publicCatalogCache);
   }
   if (request.method === 'GET') {
@@ -717,6 +723,10 @@ export async function handleApi(request, response, url) {
   const { pathname, searchParams } = url;
   if (pathname === '/api/health' && request.method === 'GET') return handleHealthRoute(request, response, send);
   if (enforceApiRateLimit(request, response, pathname)) return;
+  // Health probes, playback saves and background jobs aren't catalog activity.
+  if (request.method === 'GET' && /^\/api\/(?:home|movie|tv|catalog|discover|search|anime-discovery|airing-schedule)(?:\/|$)/.test(pathname)) {
+    lastCatalogRequest = Date.now();
+  }
   if (pathname === '/api/status' && request.method === 'GET') return send(200, { ...connectionStatus(), providers: { binge: !isFeatureDisabled('binge') } });
   if (request.method === 'GET') {
     const partyEvents = /^\/api\/party\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
@@ -1035,16 +1045,15 @@ export async function startApiServer() {
   imdbDataset.start();
   const server = createApiServer();
   const prewarmHotAnime = async () => {
+    const now = Date.now();
     const tmdbClient = hasTmdbCredential() ? tmdb : null;
-    await prewarmAnimeSchedule(Date.now(), tmdbClient);
-    await prewarmSeasonalAnime(Date.now(), tmdbClient, Boolean(tmdbClient));
+    if (now - lastAnimeScheduleRequest < catalogActivityWindow) await prewarmAnimeSchedule(now, tmdbClient);
+    if (now - lastAnimeDiscoveryRequest < catalogActivityWindow) await prewarmSeasonalAnime(now, tmdbClient, Boolean(tmdbClient));
   };
   const stopRefresh = refreshMetadataPeriodically(async key => {
     const match = key.match(/^title:v2:(movie|tv):(\d{1,10}):(\d{0,4})$/);
     if (match && hasTmdbCredential()) await titleMetadata(match[1], match[2], match[3], true);
-  }, prewarmHotAnime);
-  const warmupTimer = setTimeout(() => { void prewarmHotAnime().catch(() => {}); }, 15_000);
-  warmupTimer.unref();
+  }, prewarmHotAnime, () => Date.now() - lastCatalogRequest < catalogActivityWindow);
   const stopReleases = monitorReleases(
     async id => {
       const details = await cacheMetadata(`release:${id}`, 10 * 60000, () => tmdb(`/tv/${id}`, { language: 'en-US' }));
@@ -1061,7 +1070,6 @@ export async function startApiServer() {
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    clearTimeout(warmupTimer);
     stopRefresh();
     stopReleases();
     realtimeHub.closeAll();

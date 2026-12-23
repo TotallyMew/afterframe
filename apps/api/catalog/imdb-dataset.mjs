@@ -16,7 +16,7 @@ const idPattern = /^tt\d{7,12}$/;
 export async function parseImdbRatings(compressed, minRows = 1_000_000) {
   const capacity = 65536;
   const blocks = [];
-  let count = 0, expanded = 0, previous = 0, ordered = true, header = false;
+  let count = 0, expanded = 0, previous = 0, ordered = true, header = false, wideIds = false;
   const source = Readable.from([compressed]);
   const gunzip = createGunzip();
   const limit = new Transform({ transform(chunk, _encoding, callback) {
@@ -45,6 +45,7 @@ export async function parseImdbRatings(compressed, minRows = 1_000_000) {
       }
       if (count >= 5_000_000) throw new Error('IMDb dataset exceeds the row limit.');
       if (count && numericId <= previous) ordered = false;
+      if (numericId > 0xffffffff) wideIds = true;
       previous = numericId;
       if (count % capacity === 0) blocks.push({ ids: new Float64Array(capacity), scores: new Uint8Array(capacity), votes: new Uint32Array(capacity) });
       const block = blocks.at(-1), offset = count % capacity;
@@ -57,26 +58,37 @@ export async function parseImdbRatings(compressed, minRows = 1_000_000) {
     lines.close(); source.destroy(); gunzip.destroy(); limit.destroy();
   }
   if (!header || count < minRows) throw new Error('IMDb ratings download is incomplete.');
-  const ids = new Float64Array(count), scores = new Uint8Array(count), votes = new Uint32Array(count);
-  blocks.forEach((block, index) => {
-    const length = Math.min(capacity, count - index * capacity);
-    ids.set(block.ids.subarray(0, length), index * capacity);
-    scores.set(block.scores.subarray(0, length), index * capacity);
-    votes.set(block.votes.subarray(0, length), index * capacity);
-  });
-  // The published file is normally ordered. Retain correctness if ordering changes.
-  const order = ordered ? null : Uint32Array.from({ length: count }, (_, index) => index).sort((a, b) => ids[a] - ids[b]);
-  if (order) for (let index = 1; index < count; index++) {
-    if (ids[order[index - 1]] === ids[order[index]]) throw new Error('Duplicate IMDb title in ratings dataset.');
+  // IMDb mixes seven- and eight-digit IDs. Sort once, then release the permutation
+  // and parsing blocks instead of carrying both through every lookup.
+  const ids = wideIds ? new Float64Array(count) : new Uint32Array(count);
+  const scores = new Uint8Array(count), votes = new Uint32Array(count);
+  const order = ordered ? null : new Uint32Array(count);
+  if (order) {
+    const idAt = i => blocks[Math.floor(i / capacity)].ids[i % capacity];
+    for (let i = 0; i < count; i++) order[i] = i;
+    order.sort((a, b) => idAt(a) - idAt(b));
   }
+  for (let i = 0; i < count; i++) {
+    const sourceIndex = order ? order[i] : i;
+    const block = blocks[Math.floor(sourceIndex / capacity)], offset = sourceIndex % capacity;
+    ids[i] = block.ids[offset];
+    if (i && ids[i - 1] === ids[i]) throw new Error('Duplicate IMDb title in ratings dataset.');
+    scores[i] = block.scores[offset];
+    votes[i] = block.votes[offset];
+  }
+  return ratingsIndex(ids, scores, votes);
+}
+
+function ratingsIndex(ids, scores, votes) {
+  const count = ids.length;
   return { count, rating(id) {
     if (!idPattern.test(id || '')) return null;
     const wanted = Number(id.slice(2));
     let low = 0, high = count - 1;
     while (low <= high) {
-      const middle = Math.floor((low + high) / 2), index = order ? order[middle] : middle;
-      if (ids[index] === wanted) return { score: scores[index] / 10, votes: votes[index] };
-      if (ids[index] < wanted) low = middle + 1;
+      const middle = Math.floor((low + high) / 2);
+      if (ids[middle] === wanted) return { score: scores[middle] / 10, votes: votes[middle] };
+      if (ids[middle] < wanted) low = middle + 1;
       else high = middle - 1;
     }
     return null;
@@ -167,6 +179,12 @@ export class ImdbDataset {
 
   peek(id) { return this.index?.rating(id); }
 
+  // Only an outstanding storage retry needs the original compressed file.
+  rememberPersisted({ checkedAt, etag, lastModified }) {
+    this.snapshot = { checkedAt, etag, lastModified };
+    this.unpersisted = false;
+  }
+
   async rating(id) {
     if (!this.index && this.pending) {
       // Posters and the rest of the API remain usable during a slow first import.
@@ -193,13 +211,16 @@ export class ImdbDataset {
         const saved = await this.store.load();
         if (saved) {
           this.index = await parseImdbRatings(saved.payload, this.minRows);
-          this.snapshot = saved;
+          this.rememberPersisted(saved);
           this.log(`IMDb dataset restored: ${this.index.count} ratings.`);
         }
       } catch { this.warn('IMDb dataset snapshot could not be restored; downloading a fresh copy.'); }
     }
     if (this.snapshot && this.now() - this.snapshot.checkedAt < day) {
-      if (this.unpersisted) { await this.store.save(this.snapshot); this.unpersisted = false; }
+      if (this.unpersisted) {
+        await this.store.save(this.snapshot);
+        this.rememberPersisted(this.snapshot);
+      }
       return;
     }
     this.controller = new AbortController();
@@ -210,8 +231,7 @@ export class ImdbDataset {
     if (response.status === 304 && this.snapshot) {
       const snapshot = { ...this.snapshot, checkedAt: this.now() };
       await this.store.save(snapshot, !this.unpersisted);
-      this.snapshot = snapshot;
-      this.unpersisted = false;
+      this.rememberPersisted(snapshot);
       return;
     }
     if (!response.ok || !response.body) {
@@ -226,15 +246,21 @@ export class ImdbDataset {
       chunks.push(chunk);
     }
     const payload = Buffer.concat(chunks);
+    chunks.length = 0;
     const index = await parseImdbRatings(payload, this.minRows);
     if (this.index && index.count < this.index.count * 0.9) throw new Error('IMDb dataset unexpectedly lost ratings.');
     if (this.stopped) return;
     const snapshot = { payload, checkedAt: this.now(), etag: response.headers.get('etag'), lastModified: response.headers.get('last-modified') };
     // A storage outage must not throw away a successfully validated fresh download.
     this.index = index;
-    this.snapshot = snapshot;
-    this.unpersisted = false;
-    await this.store.save(snapshot).catch(() => { this.unpersisted = true; this.warn('IMDb ratings are ready; snapshot persistence will retry.'); });
+    try {
+      await this.store.save(snapshot);
+      this.rememberPersisted(snapshot);
+    } catch {
+      this.snapshot = snapshot;
+      this.unpersisted = true;
+      this.warn('IMDb ratings are ready; snapshot persistence will retry.');
+    }
     this.log(`IMDb dataset imported: ${index.count} ratings (${bytes} compressed bytes).`);
   }
 

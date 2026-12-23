@@ -61,6 +61,28 @@ const mappingFixture = {
   },
 };
 
+test('unchanged redirected mapping files reuse the index for a full day', async t => {
+  const { animeCatalogTitles } = await import('../catalog/anime.mjs?conditional');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const validators = [];
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    if (input.hostname === 'github.com') return new Response(null, {
+      status: 302, headers: { location: 'https://release-assets.githubusercontent.com/mappings.json' },
+    });
+    validators.push(init.headers['if-none-match']);
+    if (validators.length > 1) return new Response(null, { status: 304 });
+    return Response.json(mappingFixture, { headers: { etag: '"mapping-1"' } });
+  });
+  const initial = await animeCatalogTitles([120377]);
+  assert.equal(initial.get(120377).catalog, 'tv/105248');
+  now += 25 * 3600000;
+  assert.deepEqual(await animeCatalogTitles([120377]), initial);
+  now += 3600000;
+  assert.deepEqual(await animeCatalogTitles([120377]), initial);
+  assert.deepEqual(validators, [undefined, '"mapping-1"']);
+});
+
 test('English-language Japanese animation reaches the verified anime source route', async t => {
   setTmdbCredential('fixture-credential');
   t.mock.method(globalThis, 'fetch', async input => {

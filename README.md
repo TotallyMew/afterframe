@@ -150,7 +150,11 @@ Integration keys can be edited in the UI for local installs. Public HTTPS instal
 | `AFTERFRAME_COMIC_TRANSCRIPTS_FILE` | JSON file of publisher-authorized chapter text transcripts. |
 | `MANGADEX_BLOCKED_GROUPS` | Comma-separated MangaDex scanlation group IDs to exclude. |
 
-IMDb scores use the official `title.ratings.tsv.gz` dataset first, with OMDb as an optional fallback. The API imports the dataset in the background on first startup and checks for updates daily. Restarts reuse a compressed snapshot in PostgreSQL, or `afterframe/data/imdb-ratings.snapshot` locally. Failed refreshes keep the last good data; missing ratings are never shown as zero. Episode heatmaps identify IMDb scores and TMDB fallbacks.
+IMDb scores use the official `title.ratings.tsv.gz` dataset first, with OMDb as an optional fallback. The API checks for updates daily and keeps a compact lookup index in memory. Restarts reuse a compressed snapshot in PostgreSQL or `afterframe/data/imdb-ratings.tsv.gz` locally. Failed refreshes keep the last good ratings. Episode heatmaps identify IMDb scores and TMDB fallbacks.
+
+The API caches up to 600 catalog entries or 8 MiB of serialized data, whichever comes first. Every 30 minutes it checks for recent browsing. During idle periods it skips speculative refreshes and evicts data already saved in PostgreSQL toward a 2 MiB target. Release notifications and database cleanup continue independently. The first request for a cold catalog page may take longer.
+
+During playback, the player sends matching progress and history updates together. It skips unchanged positions and coverage while paused. Pause and exit still flush changes immediately, and unsent entries remain available for retry on the same account.
 
 IMDb provides this dataset for personal, non-commercial use. See the [dataset documentation and terms](https://data.imdb.com/non-commercial-datasets/).
 

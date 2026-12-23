@@ -350,7 +350,6 @@ export function VideoStage({
   const providerControlsRef = useRef(false);
   providerControlsRef.current = isCineSrc && providerControls;
   const failedProvidersRef = useRef(new Set<AnimeProvider>());
-  const cineServerOverrideRef = useRef<string | null>(null);
   const cineAttemptsRef = useRef(1);
   const [initialCineState] = useState(() => {
     const preferred = preferredCineServerFor(media.item.key);
@@ -395,10 +394,7 @@ export function VideoStage({
   const remoteSyncGuardRef = useRef<{ until: number; expectedPaused?: boolean } | null>(null);
   const lastUserCommandAtRef = useRef(0);
 
-  const rotateCineServer = useCallback((failedServerId: string | null): boolean => {
-    // If even the explicitly requested backup never identifies itself, move on to
-    // another provider instead of waiting out the entire server list.
-    if (!failedServerId && cineServerOverrideRef.current) return false;
+  const rotateCineServer = useCallback((failedServerId: string | null, requestedServer: string | null): boolean => {
     const pos = positionRef.current;
     if (pos.duration > 0 && !endedRef.current) {
       const pending = seekTargetRef.current !== null && performance.now() - seekStartedRef.current < 1800
@@ -419,9 +415,8 @@ export function VideoStage({
       }
       markCineServerDeadlocked(failedServerId);
     }
-    if (cineServerOverrideRef.current) {
-      triedCineServersRef.current.add(cineServerOverrideRef.current);
-    }
+    // Count silent requests for this playback, but only demote confirmed servers across titles.
+    if (requestedServer) triedCineServersRef.current.add(requestedServer);
     if (cineAttemptsRef.current >= MAX_SERVER_ATTEMPTS) return false;
     const candidate = CINESRC_BACKUP_SERVERS.find(
       server => !triedCineServersRef.current.has(server) && !failedCineServersRef.current.has(server),
@@ -430,7 +425,6 @@ export function VideoStage({
     cineAttemptsRef.current++;
     triedCineServersRef.current.add(candidate);
     sourceIdRef.current = null;
-    cineServerOverrideRef.current = candidate;
     setCineServerOverride(candidate);
     setEmbedStatus({ message: serverAttemptMessage('CineSrc', candidate, cineAttemptsRef.current), canRetry: false });
     return true;
@@ -538,7 +532,6 @@ export function VideoStage({
       if (CINESRC_BACKUP_SERVERS.every(server => triedCineServersRef.current.has(server) || failedCineServersRef.current.has(server))) {
         triedCineServersRef.current.clear();
         failedCineServersRef.current.clear();
-        cineServerOverrideRef.current = null;
         setCineServerOverride(null);
       }
     }
@@ -883,7 +876,6 @@ export function VideoStage({
     cineAttemptsRef.current = 1;
     triedCineServersRef.current.clear();
     failedCineServersRef.current.clear();
-    cineServerOverrideRef.current = null;
     setCineServerOverride(null);
     endedRef.current = false;
     setEnded(false);
@@ -2122,7 +2114,6 @@ export function VideoStage({
         allowFullScreen
         sandbox="allow-scripts allow-same-origin allow-presentation"
         referrerPolicy="no-referrer"
-        onError={() => failCurrentProvider('cinesrc', 'CineSrc could not be reached.')}
       />}
 
       {(provider === 'aniflow' || provider === 'binge') && media.embed && !allSourcesFailed && <ExternalEmbed

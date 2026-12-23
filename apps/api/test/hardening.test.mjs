@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cacheMetadata, cachedRatings, peekMetadata } from '../catalog/metadata.mjs';
+import pg from 'pg';
+import { cacheMetadata, cachedRatings, peekMetadata, refreshMetadataPeriodically } from '../catalog/metadata.mjs';
 import { comicsApi } from '../comics/comics.mjs';
 import { assertPublicHost, fetchWithRetry, readTextWithLimit, resetCircuits } from '../http-client.mjs';
 import { applySecurityHeaders, isPrivateIp } from '../http-settings.mjs';
@@ -75,6 +76,74 @@ test('metadata cache uses LRU eviction order', async () => {
   }
   assert.equal(peekMetadata('lru-hot'), 'hot-value');
   assert.equal(peekMetadata('lru-cold'), undefined);
+});
+
+test('large metadata entries evict by byte budget and replacements release their old cost', async () => {
+  const large = 'x'.repeat(1024 * 1024);
+  for (let i = 0; i < 9; i++) await cacheMetadata(`large-${i}`, 60_000, () => large);
+  assert.equal(peekMetadata('large-0'), undefined);
+  assert.equal(peekMetadata('large-8')?.length, large.length);
+  for (let i = 0; i < 12; i++) await cacheMetadata('large-7', 60_000, () => large, true);
+  assert.equal(peekMetadata('large-8')?.length, large.length);
+});
+
+test('scheduled metadata warmup skips idle periods and overlapping refreshes', async t => {
+  let tick;
+  t.mock.method(globalThis, 'setInterval', callback => {
+    tick = callback;
+    return { unref() {} };
+  });
+  let active = false, calls = 0;
+  const stop = refreshMetadataPeriodically(async () => {}, async () => { calls++; }, () => active);
+  try {
+    tick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 0);
+    active = true;
+    tick();
+    tick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
+  } finally { stop(); }
+});
+
+test('idle trimming releases persisted metadata but retains failed writes and memory-only fallbacks', async t => {
+  const previous = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgres://localhost/unused';
+  let tick;
+  t.mock.method(globalThis, 'setInterval', callback => {
+    tick = callback;
+    return { unref() {} };
+  });
+  const rows = new Map();
+  t.mock.method(pg.Pool.prototype, 'query', async (sql, params) => {
+    if (sql.includes('INSERT INTO afterframe_metadata')) {
+      if (params[0] === 'basic:failed') throw new Error('Write failed');
+      rows.set(params[0], { payload: JSON.parse(params[1]), expires_at: params[2] });
+      return { rowCount: 1 };
+    }
+    if (sql.startsWith('SELECT payload')) return { rows: [rows.get(params[0])] };
+    return { rows: [] };
+  });
+  const cache = await import('../catalog/metadata.mjs?idle-test');
+  if (previous === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = previous;
+  const stop = cache.refreshMetadataPeriodically(async () => {}, null, () => false);
+  try {
+    const data = 'x'.repeat(800_000);
+    for (const key of ['basic:failed', 'local-only', 'basic:stored']) await cache.cacheMetadata(key, 60_000, () => data);
+    await new Promise(resolve => setImmediate(resolve));
+    tick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cache.peekMetadata('basic:failed')?.length, data.length);
+    assert.equal(cache.peekMetadata('local-only')?.length, data.length);
+    assert.equal(cache.peekMetadata('basic:stored'), undefined);
+    const restored = await cache.cacheMetadata('basic:stored', 60_000, () => 'unexpected reload');
+    assert.equal(restored.length, data.length);
+  } finally {
+    stop();
+    await cache.closeMetadataPool();
+  }
 });
 
 test('comic transcript file is cached by mtime and reloads when updated', async t => {

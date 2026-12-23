@@ -861,6 +861,7 @@ function writeDeferred(edits: DeferredEdit[]) {
 }
 
 type MutationResponse = { stale?: boolean; saved?: SavedTitle; updated?: number; revision?: number; prior?: unknown };
+type PlaybackEdit = { kind: 'progress' | 'history' | 'saved' | 'subtitles'; key: string; value: unknown; at: number };
 
 function deferredPost(edit: DeferredEdit) {
   const { accountId, key, kind, at, value, expectedAt } = edit;
@@ -1066,7 +1067,8 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   const tvStatusSyncQueue = useRef(new Map<string, Promise<void>>());
   const queuedReading = useRef(new Map<string, { accountId: number | null; entry: Reading }>());
   const playbackQueue = useRef(Promise.resolve());
-  const pendingPlaybackMapRef = useRef(new Map<string, { account: Account; kind: 'progress' | 'history' | 'saved' | 'subtitles'; key: string; value: unknown; at: number }>());
+  const pendingPlaybackMapRef = useRef(new Map<string, { account: Account; edit: PlaybackEdit }>());
+  const supportsCheckpoints = useRef(true);
   const drainingPlaybackRef = useRef(false);
   const inflightPlaybackCountRef = useRef(0);
   const deferredRefreshRef = useRef(false);
@@ -1405,35 +1407,34 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     }, 10_000);
   }
 
-  async function sendPlaybackMutation(
-    account: Account,
-    kind: 'progress' | 'history' | 'saved' | 'subtitles',
-    key: string,
-    value: unknown,
-    at: number,
-    immediate: boolean,
-  ) {
+  async function sendPlaybackMutation(account: Account, edits: PlaybackEdit[], immediate: boolean) {
     if (identity.current !== account.id) return;
     const pendingKey = `pendingPlayback.${account.id}`;
-    const recordKey = `${kind}/${key}`;
     inflightPlaybackCountRef.current += 1;
     revision.current++;
     try {
       const result = await post<MutationResponse>(
         '/api/account/library',
-        { accountId: account.id, kind, key, value, at },
+        { accountId: account.id, ...(edits.length === 1 ? edits[0] : { playback: edits }) },
         immediate ? { keepaliveImmediate: true } : undefined,
       );
       revision.current++;
       const queued = readGuest<Record<string, { value: unknown; at: number }>>(pendingKey, {});
-      if (queued[recordKey]?.at === at) {
-        delete queued[recordKey];
-        writeRaw(pendingKey, queued);
+      for (const { kind, key, at } of edits) {
+        const recordKey = `${kind}/${key}`;
+        if (queued[recordKey]?.at === at) delete queued[recordKey];
       }
+      writeRaw(pendingKey, queued);
       if (result.stale && identity.current === account.id) {
         deferredRefreshRef.current = true;
       }
     } catch (error_) {
+      if (edits.length > 1 && error_ instanceof RequestError && [400, 413].includes(error_.status)) {
+        // A rolling deployment may still route to an API that only accepts single edits.
+        if (error_.message === 'Invalid library entry.') supportsCheckpoints.current = false;
+        for (const edit of edits) await sendPlaybackMutation(account, [edit], immediate);
+        return;
+      }
       if (error_ instanceof RequestError && error_.status === 401) {
         if (identity.current !== account.id) return;
         expiredIdentity.current = account.id;
@@ -1458,12 +1459,27 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     if (drainingPlaybackRef.current) return;
     drainingPlaybackRef.current = true;
     try {
+      // Progress and history are recorded synchronously from one player sample.
+      await Promise.resolve();
       while (pendingPlaybackMapRef.current.size > 0) {
         const nextEntry = pendingPlaybackMapRef.current.entries().next().value;
         if (!nextEntry) break;
-        const [recordKey, payload] = nextEntry;
+        const [recordKey, { account, edit }] = nextEntry;
         pendingPlaybackMapRef.current.delete(recordKey);
-        await sendPlaybackMutation(payload.account, payload.kind, payload.key, payload.value, payload.at, false);
+        const edits = [edit];
+        if (supportsCheckpoints.current && edit.kind === 'progress' && edit.value) {
+          for (const [otherKey, other] of pendingPlaybackMapRef.current) {
+            if (other.account.id !== account.id || other.edit.kind !== 'history'
+              || (other.edit.value as History | null)?.mediaKey !== edit.key) continue;
+            // Leave room under the browser's keepalive request size limit.
+            if (new Blob([JSON.stringify([edit, other.edit])]).size <= 60 * 1024) {
+              edits.push(other.edit);
+              pendingPlaybackMapRef.current.delete(otherKey);
+            }
+            break;
+          }
+        }
+        await sendPlaybackMutation(account, edits, false);
       }
     } finally {
       drainingPlaybackRef.current = false;
@@ -1519,13 +1535,14 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     }
     const pendingKey = `pendingPlayback.${owner.id}`;
     const recordKey = `${kind}/${key}`;
+    const edit = { kind, key, value: effectiveValue, at: effectiveAt };
     writeRaw(pendingKey, { ...readGuest<Record<string, unknown>>(pendingKey, {}), [recordKey]: { value: effectiveValue, at: effectiveAt } });
     if (options?.immediate) {
       pendingPlaybackMapRef.current.delete(recordKey);
-      void sendPlaybackMutation(owner, kind, key, effectiveValue, effectiveAt, true);
+      void sendPlaybackMutation(owner, [edit], true);
       return;
     }
-    pendingPlaybackMapRef.current.set(recordKey, { account: owner, kind, key, value: effectiveValue, at: effectiveAt });
+    pendingPlaybackMapRef.current.set(recordKey, { account: owner, edit });
     void drainPlaybackQueue();
   }
 
