@@ -60,6 +60,38 @@ async function box(locator: Locator) {
   return rect!;
 }
 
+test.describe('desktop theatre mode', () => {
+  test.use({ hasTouch: false, isMobile: false, viewport: { width: 1919, height: 925 } });
+
+  test('centres playback and keeps controls in view across theatre and fullscreen', async ({ page }) => {
+    const video = page.locator('video');
+    const original = await box(video);
+    await page.locator('.af-topbar-theatre').click();
+    await expect(page.locator('.af-player-page')).toHaveClass(/is-theatre/);
+    for (const [width, height] of [[1919, 925], [1536, 732], [2560, 1080], [1280, 960], [1280, 480]]) {
+      await page.setViewportSize({ width, height });
+      const frame = await box(video);
+      const play = await box(page.locator('.af-pause-center-play'));
+      const controls = await box(page.locator('.af-player-controls'));
+      expect(frame.width).toBe(width);
+      expect(frame.height).toBeCloseTo(Math.min(width * 9 / 16, height - frame.y - 1), 0);
+      await expect(video).toHaveCSS('object-fit', 'contain');
+      expect(Math.abs(play.x + play.width / 2 - width / 2)).toBeLessThan(1);
+      expect(Math.abs(controls.x + controls.width / 2 - width / 2)).toBeLessThan(1);
+      expect(controls.y + controls.height).toBeLessThanOrEqual(height);
+      expect(frame.y + frame.height).toBeLessThanOrEqual(height);
+    }
+    await page.setViewportSize({ width: 1919, height: 925 });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    await expect(page.locator('.af-watch-stage')).toHaveClass(/is-window-fullscreen/);
+    expect(await box(video)).toEqual({ x: 0, y: 0, width: 1919, height: 925 });
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.af-watch-stage')).not.toHaveClass(/is-window-fullscreen/);
+    await page.locator('.af-topbar-theatre').click();
+    expect(await box(video)).toEqual(original);
+  });
+});
+
 test('phone player keeps navigation, undo, subtitles and seek targets separate', async ({ page }) => {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const transport = page.getByRole('region', { name: 'Touch playback controls' });

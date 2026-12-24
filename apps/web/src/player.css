@@ -1,4 +1,5 @@
 .af-player-page {
+  --player-topbar-height: 2.5rem;
   --watch-width: min(1460px, calc(max(280px, 100dvh - 188px) * 16 / 9));
   padding-block: var(--af-space-3) var(--af-space-7);
 }
@@ -26,10 +27,13 @@
 .af-player-page.is-theatre .af-watch-stage {
   border-radius: 0;
   border-inline: 0;
-  max-height: calc(100dvh - 120px);
+  margin-inline: 0;
 }
-.af-player-page.is-theatre .af-video-box {
-  max-height: calc(100dvh - 120px);
+/* Keep the controls full width when the viewport limits the 16:9 box.
+   Only cap the inline player so the source notice can flow underneath. */
+.af-player-page.is-theatre .af-watch-stage:not(:fullscreen, .is-window-fullscreen) .af-video-box:not([data-mobile-controls]) {
+  width: 100%;
+  max-height: calc(100dvh - var(--header) - var(--af-space-2) - var(--player-topbar-height) - var(--af-space-3) - 2px);
 }
 
 /* Persistent Cinema Context Bar above stage */
@@ -40,7 +44,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--af-space-3);
-  min-height: 2.5rem;
+  min-height: var(--player-topbar-height);
 }
 .af-player-topbar-left {
   display: flex;
@@ -1435,6 +1439,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
     display: none;
   }
   .af-player-page {
+    --header: 0px;
     --watch-width: min(100%, calc((100dvh - 54px) * 16 / 9));
     padding-block: 4px var(--af-space-5);
   }
