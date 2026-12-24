@@ -78,6 +78,7 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
 
   const lastProgressSavedRef = useRef(0);
   const lastProgressTimeRef = useRef<number>(-1);
+  const checkpoint = useRef({ sent: 0, progress: false, history: false });
   const undoSkipTimerRef = useRef<number | undefined>(undefined);
   const [undoSkip, setUndoSkip] = useState<{ from: number; kind: SkipSegment['kind'] } | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -85,12 +86,17 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
   const [endingZoneStart, setEndingZoneStart] = useState<number | null>(null);
   const endingSeekPendingRef = useRef<number | null>(null);
   const hasObservedPlaybackRef = useRef(false);
+  const pendingSeek = useRef(false);
 
   useEffect(() => () => clearTimeout(undoSkipTimerRef.current), []);
 
   useEffect(() => {
     endingSeekPendingRef.current = null;
     hasObservedPlaybackRef.current = false;
+    pendingSeek.current = false;
+    checkpoint.current = { sent: 0, progress: false, history: false };
+    lastProgressSavedRef.current = 0;
+    lastProgressTimeRef.current = -1;
     setEndingZoneStart(null);
     setCountdownCancelled(false);
   }, [media.progressKey, provider]);
@@ -103,14 +109,18 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
     const episode = displayEpisodeRef.current;
 
     let savedProgress = false;
+    const pending = checkpoint.current;
+    // Keep eight-second device recovery points. Send the first sample, then
+    // every third normal checkpoint. Explicit saves drain unsent samples.
+    const localOnly = Boolean(lib.account) && !force && !markCompleted && pending.sent > 0 && now - pending.sent < 23_000;
     const watchedKey = hasEpisode ? media.progressKey : media.item.key;
     const alreadyWatched = isWatchedKey(lib.library.watched, watchedKey);
     const activeRewatch = Boolean(lib.library.rewatches?.[media.item.key]?.activeRun);
     const hasCoveredRange = trackingRef.current.ranges.some(([start, end]) => pos.currentTime >= start && pos.currentTime <= end + 2);
     if ((!alreadyWatched || activeRewatch) && !completedRef.current && !endedRef.current && pos.currentTime >= 5 && pos.currentTime < pos.duration
       && (hasCoveredRange || hasObservedPlaybackRef.current)) {
-      const shouldSaveProgress = Math.abs(lastProgressTimeRef.current - pos.currentTime) >= 0.5
-        && (force || now - lastProgressSavedRef.current >= 8000);
+      const shouldSaveProgress = (force && pending.progress) || (Math.abs(lastProgressTimeRef.current - pos.currentTime) >= 0.5
+        && (force || now - lastProgressSavedRef.current >= 8000));
       if (shouldSaveProgress) {
         savedProgress = true;
         lastProgressSavedRef.current = now;
@@ -126,13 +136,16 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
           ...(media.embed && providerRef.current !== 'cinesrc' ? { provider: providerRef.current } : {}),
         };
         if (force) lib.recordProgress(media.progressKey, payload, { immediate: true });
+        else if (localOnly) lib.recordProgress(media.progressKey, payload, { localOnly: true });
         else lib.recordProgress(media.progressKey, payload);
+        pending.progress = localOnly;
+        if (!localOnly) pending.sent = now;
       }
     }
 
     if (historyRef.current) {
       const cov = Math.min(pos.duration, watchedSeconds(historyRef.current.tracking.ranges, pos.duration));
-      const historyChanged = markCompleted || (cov > historyRef.current.lastCoverage
+      const historyChanged = markCompleted || (force && pending.history) || (cov > historyRef.current.lastCoverage
         && (force || savedProgress || now - historyRef.current.lastSaved >= 8000));
       if (cov >= Math.min(5, pos.duration / 2) && historyChanged) {
         historyRef.current.lastSaved = now;
@@ -149,7 +162,10 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
           completed: markCompleted || completedRef.current,
         };
         if (force) lib.recordHistory(historyRef.current.id, historyPayload, now, { immediate: true });
+        else if (localOnly) lib.recordHistory(historyRef.current.id, historyPayload, now, { localOnly: true });
         else lib.recordHistory(historyRef.current.id, historyPayload, now);
+        pending.history = localOnly;
+        if (!localOnly) pending.sent = now;
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -244,7 +260,11 @@ export function usePlaybackTracking(opts: PlaybackTrackingOptions) {
       samplePlayback(historyRef.current.tracking, pos, now);
     }
     if ((advanced || externalControls) && !endedRef.current) checkForCompletion(pos);
-    if (!seeking) persistPlayback(pos);
+    if (seeking) pendingSeek.current = hasObservedPlaybackRef.current;
+    else {
+      persistPlayback(pos, pendingSeek.current);
+      pendingSeek.current = false;
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalControls, loadSegmentsForDuration, checkForCompletion, persistPlayback]);
 

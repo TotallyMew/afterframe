@@ -101,6 +101,43 @@ test('AF-01: egress budget circuit breaker, kill switches, and streaming byte ca
   }
 });
 
+test('parallel streams share one allowance and release unused reservations on disconnect', async () => {
+  const old = process.env.AFTERFRAME_DAILY_EGRESS_MB;
+  process.env.AFTERFRAME_DAILY_EGRESS_MB = '1';
+  resetBudgets();
+  const first = createByteCapStream(1048576, 'comic_proxy', 900000);
+  try {
+    assert.equal(createByteCapStream(1048576, 'archive_proxy', 200000), null);
+    await assert.rejects(pipeline(Readable.from([Buffer.alloc(200000)]), createByteCapStream(1048576, 'archive_proxy'),
+      new Writable({ write(_c, _e, cb) { cb(); } })), { code: 'ERR_EGRESS_BUDGET' });
+    first.destroy();
+    const next = createByteCapStream(1048576, 'archive_proxy', 200000);
+    assert.ok(next);
+    next.destroy();
+    assert.equal(budgetSnapshot().dailyEgressBytes, 0);
+  } finally {
+    first.destroy();
+    if (old === undefined) delete process.env.AFTERFRAME_DAILY_EGRESS_MB;
+    else process.env.AFTERFRAME_DAILY_EGRESS_MB = old;
+    resetBudgets();
+  }
+});
+
+test('monthly media allowance follows the configured UTC billing instant', () => {
+  const old = process.env.AFTERFRAME_BILLING_ANCHOR;
+  try {
+    process.env.AFTERFRAME_BILLING_ANCHOR = '2026-12-21T10:39:37Z';
+    resetBudgets();
+    recordEgressBytes('archive_proxy', 1024, Date.parse('2026-12-31T23:59:59Z'));
+    assert.equal(budgetSnapshot(Date.parse('2027-01-21T10:39:36Z')).monthlyEgressBytes, 1024);
+    assert.equal(budgetSnapshot(Date.parse('2027-01-21T10:39:37Z')).monthlyEgressBytes, 0);
+  } finally {
+    if (old === undefined) delete process.env.AFTERFRAME_BILLING_ANCHOR;
+    else process.env.AFTERFRAME_BILLING_ANCHOR = old;
+    resetBudgets();
+  }
+});
+
 test('AF-01: relayArchive clamps open-ended ranges, checks budget, and sets CORP same-origin', async t => {
   resetBudgets();
   let capturedRange = '';

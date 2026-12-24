@@ -3,6 +3,20 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { ImdbDataset, parseImdbRatings } from '../catalog/imdb-dataset.mjs';
 
+test('lazy ratings share one restore and never load on construction', async t => {
+  let loads = 0;
+  const dataset = new ImdbDataset({
+    store: { load: async () => { loads++; return { checkedAt: Date.now(), payload }; }, close() {} },
+    fetcher: async () => { throw new Error('unexpected download'); }, minRows: 1, log() {},
+  });
+  t.after(() => dataset.close());
+  dataset.onDemand = true;
+  assert.equal(loads, 0);
+  await Promise.all([dataset.ensureReady(), dataset.rating('tt0000001'), dataset.ensureReady()]);
+  assert.ok(dataset.index);
+  assert.equal(loads, 1);
+});
+
 const header = 'tconst\taverageRating\tnumVotes\n';
 const rows = 'tt0137523\t8.8\t2688463\ntt37267166\t6.1\t2107\n';
 const payload = gzipSync(header + rows);

@@ -171,6 +171,7 @@ export class ImdbDataset {
   pending = null;
   restored = false;
   started = false;
+  onDemand = false;
   controller = null;
   timer = null;
   stopped = false;
@@ -185,12 +186,17 @@ export class ImdbDataset {
     this.unpersisted = false;
   }
 
-  async rating(id) {
+  async ensureReady() {
+    if (this.onDemand && !this.stopped && !this.started) this.start();
     if (!this.index && this.pending) {
       // Posters and the rest of the API remain usable during a slow first import.
       let timeout;
       await Promise.race([this.pending, new Promise(resolve => { timeout = setTimeout(resolve, 8000); })]).finally(() => clearTimeout(timeout));
     }
+  }
+
+  async rating(id) {
+    await this.ensureReady();
     return this.peek(id);
   }
 

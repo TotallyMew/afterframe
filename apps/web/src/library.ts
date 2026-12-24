@@ -242,7 +242,7 @@ export function clearAccountLocalData(previousId?: number | null) {
   } catch { /* ignore */ }
 }
 type Session = { account: Account | null; library: Library };
-type ApiAccount = { account: Account | null; library: Partial<Library> | null };
+type ApiAccount = { account: Account | null; library: Partial<Library> | null; cursor?: string; partial?: boolean };
 
 function readGuest<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(`afterframe.${key}`) || 'null') ?? fallback; }
@@ -250,8 +250,8 @@ function readGuest<T>(key: string, fallback: T): T {
 }
 
 function writeRaw(key: string, value: unknown) {
-  try { localStorage.setItem(`afterframe.${key}`, JSON.stringify(value)); }
-  catch { /* Storage is optional for pending playback retries. */ }
+  try { localStorage.setItem(`afterframe.${key}`, JSON.stringify(value)); return true; }
+  catch { return false; }
 }
 
 export function guestLibrary(): Library {
@@ -1105,6 +1105,8 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   const pendingRetryTimerRef = useRef<number | undefined>(undefined);
   const inflightRefreshRef = useRef<{ revision: number; promise: Promise<void> } | null>(null);
   const lastRefreshAtRef = useRef(0);
+  // Keep the last server snapshot separate from optimistic local edits.
+  const snapshotRef = useRef<ApiAccount | null>(null);
   const revision = useRef(0);
   const identity = useRef<number | null>(null);
   const expiredIdentity = useRef<number | null>(null);
@@ -1188,6 +1190,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
   }
 
   function updateAccount(account: ApiAccount['account'], library: ApiAccount['library']) {
+    snapshotRef.current = null;
     revision.current++;
     applyAccount(account, library);
     setUndoable(undefined);
@@ -1214,9 +1217,19 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     entry.promise = (async () => {
       try {
         lastRefreshAtRef.current = Date.now();
-        const { account, library } = await request<ApiAccount>('/api/account');
+        const base = snapshotRef.current;
+        const response = await request<ApiAccount>('/api/account', {
+          cache: 'no-store', headers: { 'X-Library-Revision': base?.cursor ?? 'initial' },
+        });
         if (current !== revision.current || running.current.size || drainingPlaybackRef.current || inflightPlaybackCountRef.current > 0) return;
+        const { account, cursor } = response;
+        if (response.partial && (!base?.cursor || !account || base.account?.id !== account.id)) {
+          snapshotRef.current = null;
+          throw new Error('Invalid library revision');
+        }
+        const library = response.partial ? { ...base?.library, ...response.library } : response.library;
         if (!account && expiredIdentity.current !== null) return;
+        snapshotRef.current = account && cursor ? { account, library, cursor } : null;
         applyAccount(account, library);
         if (!account) {
           const canApply = () => current === revision.current && identity.current === null && !running.current.size;
@@ -1247,7 +1260,9 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       if (event.key === 'afterframe.account-sync' && event.newValue) {
         try {
           const parsed = JSON.parse(event.newValue) as { accountId?: number | null };
-          if (parsed?.accountId !== identity.current || identity.current !== null) void refresh();
+          // A hidden tab will refresh on visibilitychange. Never postpone
+          // sign-out or switching accounts.
+          if (parsed?.accountId !== identity.current || (identity.current !== null && !document.hidden)) void refresh();
         } catch { /* Ignore malformed cross-tab signal. */ }
         return;
       }
@@ -1527,7 +1542,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     key: string,
     value: NonNullable<Library[K]>[string] | null,
     at = Date.now(),
-    options?: { immediate?: boolean },
+    options?: { immediate?: boolean; localOnly?: boolean },
   ) {
     if (!readyRef.current || replayingRef.current) return;
     const owner = sessionRef.current.account;
@@ -1566,7 +1581,8 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     const pendingKey = `pendingPlayback.${owner.id}`;
     const recordKey = `${kind}/${key}`;
     const edit = { kind, key, value: effectiveValue, at: effectiveAt };
-    writeRaw(pendingKey, { ...readGuest<Record<string, unknown>>(pendingKey, {}), [recordKey]: { value: effectiveValue, at: effectiveAt } });
+    const stored = writeRaw(pendingKey, { ...readGuest<Record<string, unknown>>(pendingKey, {}), [recordKey]: { value: effectiveValue, at: effectiveAt } });
+    if (stored && options?.localOnly && !options.immediate) return;
     if (options?.immediate) {
       pendingPlaybackMapRef.current.delete(recordKey);
       void sendPlaybackMutation(owner, [edit], true);
@@ -1587,7 +1603,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     }
   }
 
-  function recordProgress(key: string, value: Progress | null, options?: { immediate?: boolean }) {
+  function recordProgress(key: string, value: Progress | null, options?: { immediate?: boolean; localOnly?: boolean }) {
     const at = value?.updated ?? Date.now();
     recordPlaybackEntry('progress', key, value, at, options);
     if (value && Number.isFinite(value.duration) && value.duration > 0) {
@@ -1599,7 +1615,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     }
   }
 
-  function recordHistory(id: string, value: History, at = value.updated, options?: { immediate?: boolean }) {
+  function recordHistory(id: string, value: History, at = value.updated, options?: { immediate?: boolean; localOnly?: boolean }) {
     recordPlaybackEntry('history', id, value, at, options);
   }
 

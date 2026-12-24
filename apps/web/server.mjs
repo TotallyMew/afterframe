@@ -1,15 +1,13 @@
 import { createReadStream } from 'node:fs';
-import { access, readFile, stat } from 'node:fs/promises';
+import { access, stat } from 'node:fs/promises';
 import { createServer, request as proxyRequest } from 'node:http';
 import { extname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { applySecurityHeaders, compressBuffer, isPrivateIp, negotiateEncoding, publicOrigin } from '../api/http-settings.mjs';
+import { applySecurityHeaders, isPrivateIp, negotiateEncoding, publicOrigin } from '../api/http-settings.mjs';
 import { checkRateLimit } from '../api/rate-limit.mjs';
 import { forwardedClientIp, matchProxyPrefix, readOnlyProxyPrefixes, sanitizeUpstreamPath } from './proxy-guard.mjs';
 
 const compressibleExts = new Set(['.html', '.js', '.css', '.svg', '.webmanifest']);
-const compressedCache = new Map();
-const MAX_COMPRESSED_CACHE = 64;
 
 const port = Number(process.env.PORT || 4173);
 const localHosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
@@ -165,34 +163,6 @@ function isNotModified(request, statusCode, etag) {
   return validators.has('*') || validators.has(etag.slice(2));
 }
 
-async function getCompressedPayload(staticFile, file, info, preferredEncoding) {
-  const cacheKey = `${staticFile}:${info.size}:${info.mtimeMs}:${preferredEncoding}`;
-  const cached = compressedCache.get(cacheKey);
-  if (cached) return cached;
-  const raw = await readFile(file);
-  const payload = await compressBuffer(raw, preferredEncoding);
-  if (compressedCache.size >= MAX_COMPRESSED_CACHE) {
-    const oldest = compressedCache.keys().next().value;
-    if (oldest) compressedCache.delete(oldest);
-  }
-  compressedCache.set(cacheKey, payload);
-  return payload;
-}
-
-async function sendCompressedResponse(options) {
-  const { request, response, statusCode, type, cacheHeaders, staticFile, file, info, preferredEncoding } = options;
-  const payload = await getCompressedPayload(staticFile, file, info, preferredEncoding);
-  const headers = {
-    ...cacheHeaders,
-    'content-type': type,
-    'content-length': payload.buffer.length,
-    vary: 'Accept-Encoding',
-  };
-  if (payload.encoding) headers['content-encoding'] = payload.encoding;
-  response.writeHead(statusCode, headers);
-  return response.end(request.method === 'HEAD' ? undefined : payload.buffer);
-}
-
 async function serveStaticFile(request, response, path, staticFile) {
   const file = new URL(staticFile, build);
   const ext = extname(staticFile);
@@ -201,15 +171,23 @@ async function serveStaticFile(request, response, path, staticFile) {
   if (!info?.isFile()) return reply(response, 404, 'Not found.');
   const statusCode = staticFile === 'index.html' && !isSpaRoute(path) ? 404 : 200;
   const etag = `W/"${info.size.toString(16)}-${info.mtimeMs.toString(16)}"`;
-  const cacheHeaders = { etag, 'cache-control': cacheControlForPath(path) };
+  const compressible = compressibleExts.has(ext) && info.size >= 1024;
+  const cacheHeaders = { etag, 'cache-control': cacheControlForPath(path), ...(compressible ? { vary: 'Accept-Encoding' } : {}) };
   if (isNotModified(request, statusCode, etag)) {
     response.writeHead(304, cacheHeaders);
     return response.end();
   }
-  const compressible = compressibleExts.has(ext) && info.size >= 1024 && info.size <= 2 * 1024 * 1024;
   const preferredEncoding = compressible ? negotiateEncoding(request.headers['accept-encoding']) : null;
   if (preferredEncoding) {
-    return sendCompressedResponse({ request, response, statusCode, type, cacheHeaders, staticFile, file, info, preferredEncoding });
+    const variant = new URL(staticFile + (preferredEncoding === 'br' ? '.br' : '.gz'), build);
+    const compressed = await stat(variant).catch(() => null);
+    if (compressed?.isFile() && compressed.mtimeMs >= info.mtimeMs) {
+      response.writeHead(statusCode, {
+        ...cacheHeaders, 'content-type': type, 'content-length': compressed.size, 'content-encoding': preferredEncoding,
+      });
+      if (request.method === 'HEAD') return response.end();
+      return pipeline(createReadStream(variant), response).catch(() => response.destroy());
+    }
   }
   response.writeHead(statusCode, {
     ...cacheHeaders,
@@ -229,6 +207,12 @@ const server = createServer(async (request, response) => {
   if (!isAllowedHost(request, railwayHealth)) {
     return reply(response, 403, 'Use the configured address to open Afterframe.');
   }
+  // The static build was checked before listen. Keep public /api/health
+  // end-to-end, but don't cascade a private web probe into API and Postgres.
+  if (railwayHealth) {
+    response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return response.end('{"status":"ok"}');
+  }
   if (!request.url?.startsWith('/')) return reply(response, 400, 'Invalid request path.');
   const path = request.url.split('?')[0];
   if (/^\/(?:legacy|player)\/?$/.test(path) && allowedReadMethods.has(request.method)) {
@@ -237,8 +221,7 @@ const server = createServer(async (request, response) => {
   }
   const matchedPrefix = matchProxyPrefix(request.url);
   if (matchedPrefix) {
-    const targetHost = railwayHealth ? 'healthcheck.railway.app' : request.headers.host;
-    return forward(request, response, targetHost, matchedPrefix);
+    return forward(request, response, request.headers.host, matchedPrefix);
   }
   if (!allowedReadMethods.has(request.method)) return reply(response, 405, 'Method unavailable.');
   const staticVerdict = checkRateLimit('web-static', resolveClientIp(request), { limit: 300, windowMs: 60_000 });

@@ -1,6 +1,7 @@
 name: Security & Quality CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -14,6 +15,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  postgres:
+    name: PostgreSQL migrations, sync and restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: local-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      AFTERFRAME_TEST_POSTGRES_URL: postgresql://postgres:local-only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Exercise PostgreSQL triggers, rotation, imports and rollback
+        run: node --test --test-concurrency=1 apps/api/test/{accounts,import-bulk,library-usage,library,mal-import,notifications,series-status}.test.mjs
+      - name: Restore a fixture dump inside the isolated backup image
+        run: |
+          docker build --target backup -t afterframe-backup-test .
+          docker run --rm --network host --entrypoint node -e PGPASSWORD=local-only afterframe-backup-test --input-type=module -e '
+            import { mkdtempSync } from "node:fs";
+            import { execFileSync } from "node:child_process";
+            import { verifyLocalRestore } from "./apps/api/scripts/backup-postgres.mjs";
+            const dir = mkdtempSync("/tmp/restore-test-");
+            execFileSync("pg_dump", ["-h","127.0.0.1","-U","postgres","-Fc","-f",dir+"/fixture","postgres"]);
+            await verifyLocalRestore(dir, dir+"/fixture");
+          '
+
+  publish:
+    needs: [verify, postgres]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-publish.yml
+
   verify:
     name: Lint, Typecheck, Test & Audit
     runs-on: ubuntu-latest

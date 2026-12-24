@@ -2,7 +2,7 @@ name: Production Uptime Monitor
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '17,47 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -24,7 +24,7 @@ jobs:
               let lastErr = null;
               for (let attempt = 1; attempt <= 3; attempt++) {
                 try {
-                  const res = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(10000), redirect: "error" });
+                  const res = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(20000), redirect: "error" });
                   const text = await res.text();
                   if (res.status !== 200) throw new Error(`${path} returned HTTP ${res.status}: ${text.slice(0, 120)}`);
                   const json = JSON.parse(text);
@@ -43,8 +43,10 @@ jobs:
                 if (!headers.get("content-security-policy")) throw new Error("Missing CSP header");
                 if (!headers.get("strict-transport-security")) throw new Error("Missing HSTS header");
               }),
-              check("/api/status", body => {
-                if (typeof body.connected !== "boolean") throw new Error("Invalid /api/status payload");
+              check("/api/status?monitor=1", body => {
+                if (body.connected !== true) throw new Error("Catalog configuration missing");
+                if (body.jobs && !body.jobs.releases) throw new Error("No successful release job in 50 minutes");
+                if (body.jobs && !body.jobs.backup) throw new Error("No verified backup in 26 hours");
               }),
             ]).then(() => console.log("Afterframe production healthcheck passed."))
               .catch(err => { console.error(err); process.exit(1); });

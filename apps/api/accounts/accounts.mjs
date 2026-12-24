@@ -160,18 +160,20 @@ const sessionAccount = db.prepare(
 const listLibrary = db.prepare('SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY rowid',
   'SELECT kind, key, value, sequence FROM library WHERE account_id = ?');
 const libraryUsage = db.prepare('SELECT total, bytes FROM library_usage WHERE account_id = ?');
-// Read the quota and validators from the same snapshot. Notifications affect
-// the validator but are excluded from the user's storage quota.
-function accountSummarySql(sequence) {
-  return `SELECT u.total, u.bytes, v.*, r.account_id AS recovery_id, r.expires,
-    (SELECT COUNT(*) FROM sessions WHERE account_id = ? AND expires > ?) AS session_count,
-    (SELECT MAX(${sequence}) FROM library WHERE account_id = ?) AS max_seq
-    FROM (SELECT COUNT(*) AS versions, MAX(updated) AS max_upd, SUM(updated) AS sum_upd
-      FROM playback_versions WHERE account_id = ?) v
+// Only a bounded set of per-kind counters is read on a refresh. Existing
+// libraries begin at revision zero and participate in sync on their first edit.
+const libraryKinds = ['saved', 'progress', 'reading', 'ratings', 'skips', 'subtitles', 'watched', 'preferences', 'history', 'notifications', 'folders', 'notes', 'rewatches', 'smartFolders'];
+const listBuckets = db.prepare(
+  'SELECT kind, key, value FROM library WHERE account_id = ? AND kind IN (SELECT value FROM json_each(?)) ORDER BY rowid',
+  'SELECT kind, key, value, sequence FROM library WHERE account_id = ? AND kind IN (SELECT jsonb_array_elements_text(?::jsonb))');
+function accountSummarySql(aggregate) {
+  return `SELECT u.total, u.bytes, v.revisions, r.account_id AS recovery_id, r.expires,
+    (SELECT COUNT(*) FROM sessions WHERE account_id = ? AND expires > ?) AS session_count
+    FROM (SELECT ${aggregate}(kind, revision) AS revisions FROM library_revisions WHERE account_id = ?) v
     LEFT JOIN library_usage u ON u.account_id = ?
     LEFT JOIN recovery_codes r ON r.account_id = ?`;
 }
-const accountSummary = db.prepare(accountSummarySql('rowid'), accountSummarySql('sequence'));
+const accountSummary = db.prepare(accountSummarySql('json_group_object'), accountSummarySql('json_object_agg'));
 const prunePlaybackVersions = db.prepare(
   'DELETE FROM playback_versions WHERE rowid IN (SELECT rowid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC LIMIT -1 OFFSET ?)',
   'DELETE FROM playback_versions WHERE ctid IN (SELECT ctid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC OFFSET ?)');
@@ -249,6 +251,35 @@ const followedComics = db.prepare(
    LEFT JOIN library r ON r.account_id = s.account_id AND r.kind = 'reading' AND r.key = s.key
    WHERE s.kind = 'saved' AND s.value::jsonb->>'type' = 'comic'`);
 const getReleaseSnapshot = db.prepare('SELECT value FROM release_snapshots WHERE series_id = ?');
+const watchedEither = db.prepare("SELECT 1 AS seen FROM library WHERE account_id = ? AND kind = 'watched' AND key IN (?, ?) LIMIT 1");
+const claimLane = db.prepare(`INSERT INTO release_schedule (lane, last_key, next_at) VALUES (?, '', ?)
+  ON CONFLICT(lane) DO UPDATE SET next_at = excluded.next_at
+  WHERE release_schedule.next_at <= ? RETURNING last_key`);
+const advanceLane = db.prepare('UPDATE release_schedule SET last_key = ? WHERE lane = ?');
+const finishRelease = db.prepare(`INSERT INTO afterframe_jobs VALUES ('releases', ?)
+  ON CONFLICT(name) DO UPDATE SET completed_at = excluded.completed_at`);
+const lastJobs = db.prepare("SELECT name, completed_at FROM afterframe_jobs WHERE name IN ('releases', 'backup')");
+export const completeReleaseJob = () => finishRelease.run(Date.now());
+export async function scheduledJobStatus(now = Date.now()) {
+  const rows = await lastJobs.all();
+  const fresh = (name, minutes) => rows.some(row => row.name === name && now - Number(row.completed_at) <= minutes * 60000);
+  return { releases: fresh('releases', 50), backup: fresh('backup', 26 * 60) };
+}
+
+// Select under a short row lock. Network requests happen only after commit.
+// Keyset rotation also works when titles are inserted or removed between jobs.
+export async function claimReleaseBatch(lane, keys, size, now = Date.now(), interval = 10 * 60000) {
+  if (!keys.length) return [];
+  return db.transaction(async () => {
+    const row = await claimLane.get(lane, now + interval, now);
+    if (!row) return [];
+    const start = keys.findIndex(key => key > row.last_key);
+    const offset = Math.max(start, 0);
+    const batch = keys.slice(offset, offset + size);
+    await advanceLane.run(String(batch.at(-1)), lane);
+    return batch;
+  });
+}
 const setReleaseSnapshot = db.prepare('INSERT INTO release_snapshots VALUES (?, ?) ON CONFLICT(series_id) DO UPDATE SET value = excluded.value');
 const addNotification = db.prepare(`INSERT INTO library (account_id, kind, key, value)
   VALUES (?, 'notifications', ?, ?) ON CONFLICT DO NOTHING`);
@@ -338,11 +369,12 @@ async function buildAccountPayload(accountRow, summary = null) {
   };
 }
 
-export async function readLibrary(id) {
-  const result = Object.fromEntries(['saved', 'progress', 'reading', 'ratings', 'skips', 'subtitles', 'watched', 'preferences', 'history', 'notifications', 'folders', 'notes', 'rewatches', 'smartFolders'].map(kind => [kind, Object.create(null)]));
+export async function readLibrary(id, kinds = libraryKinds) {
+  const result = Object.fromEntries(kinds.map(kind => [kind, Object.create(null)]));
+  if (!kinds.length) return result;
   // PostgreSQL can spill several MB per read when sorting wide JSON rows.
   // The driver already materializes the array, so sort its references in place.
-  const rows = await listLibrary.all(id);
+  const rows = kinds === libraryKinds ? await listLibrary.all(id) : await listBuckets.all(id, JSON.stringify(kinds));
   if (rows[0]?.sequence != null) rows.sort((a, b) => Number(a.sequence) - Number(b.sequence));
   for (const row of rows) {
     if (Object.hasOwn(result, row.kind)) result[row.kind][row.key] = JSON.parse(row.value);
@@ -570,6 +602,19 @@ export function storeComicReleaseEvents(comicId, language, followers, makeEvents
 
 export async function releaseSnapshot(seriesId) {
   return JSON.parse((await getReleaseSnapshot.get(seriesId))?.value ?? 'null');
+}
+
+// An unchanged release needs a locked recheck only for a completed
+// follower who might actually need reopening.
+export async function requiresReopen(followers, lastEpisode) {
+  for (const follower of followers) {
+    if (!follower.completed) continue;
+    const key = follower.watchKey;
+    if (!hasUnwatchedRelease({ key, type: 'tv', watchStatus: 'completed' }, {}, lastEpisode)) continue;
+    const suffix = `s${lastEpisode.season_number}e${lastEpisode.episode_number}`;
+    if (!await watchedEither.get(follower.accountId, `${key}/cinesrc-${suffix}`, `${key}/${suffix}`)) return true;
+  }
+  return false;
 }
 
 function status(code, error) {
@@ -1036,24 +1081,28 @@ function getAttemptCount(key, now) {
   return entry.count;
 }
 
-function computeAccountEtag(account, stats, notifRows) {
-  const recMeta = `${account.recoveryCode?.active ? 1 : 0}:${account.recoveryCode?.expiresAt ?? 0}`;
-  const hash = createHash('sha256')
-    .update(`${account.id}:${account.username}:${account.displayName ?? ''}:${account.avatarColor ?? ''}:${account.sessionCount ?? 1}:${recMeta}:${stats.total || 0}:${stats.bytes || 0}:${stats.max_seq || 0}:${stats.versions || 0}:${stats.max_upd || 0}:${stats.sum_upd || 0}`);
-  for (const row of notifRows) hash.update(`|${row.key}:${row.value}`);
-  return `W/"${hash.digest('hex').slice(0, 16)}"`;
-}
-
 async function handleGetAccount(request, account) {
   if (!account) return { code: 200, body: { account: null, library: null } };
-  const [stats, notifications] = await Promise.all([
-    accountSummary.get(account.id, Date.now(), account.id, account.id, account.id, account.id),
-    listAccountNotifications.all(account.id),
-  ]);
+  const stats = await accountSummary.get(account.id, Date.now(), account.id, account.id, account.id);
   const payload = await buildAccountPayload(account, stats);
-  const etag = computeAccountEtag(payload, stats, notifications);
+  const revisions = typeof stats.revisions === 'string' ? JSON.parse(stats.revisions) : stats.revisions;
+  const versions = libraryKinds.map(kind => String(revisions?.[kind] ?? 0));
+  const prefix = `v1:${account.id}:${payload.createdAt ?? 0}:`;
+  const cursor = prefix + versions.join(',');
+  const supplied = request.headers?.['x-library-revision'];
+  if (typeof supplied === 'string') {
+    const old = supplied.startsWith(prefix) ? supplied.slice(prefix.length).split(',') : [];
+    const partial = old.length === versions.length && old.every(value => /^\d+$/.test(value));
+    const kinds = partial ? libraryKinds.filter((_, i) => old[i] !== versions[i]) : libraryKinds;
+    // Replace entire changed buckets, including empty ones, so deletion and
+    // reorder semantics need no tombstone storage or per-edit change log.
+    return { code: 200, headers: { 'cache-control': 'private, no-store', vary: 'X-Library-Revision' },
+      body: { account: payload, library: await readLibrary(account.id, kinds), cursor, partial } };
+  }
+  const hash = createHash('sha256').update(JSON.stringify([payload, cursor]));
+  const etag = `W/"${hash.digest('hex').slice(0, 16)}"`;
   const validators = request.headers?.['if-none-match']?.split(',').map(v => v.trim().replace(/^W\//, ''));
-  const headers = { etag, 'cache-control': 'private, no-cache' };
+  const headers = { etag, 'cache-control': 'private, no-cache', vary: 'X-Library-Revision' };
   if (validators?.includes('*') || validators?.includes(etag.slice(2))) {
     return { code: 304, body: null, headers };
   }

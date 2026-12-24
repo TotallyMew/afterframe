@@ -6,15 +6,34 @@ if (process.env.AFTERFRAME_TEST_POSTGRES_URL) process.env.AFTERFRAME_ACCOUNTS_DA
 else delete process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
 
 const { selectLatestComicChapter } = await import('../comics/comics.mjs');
-const { comicReleaseEvents, releaseEvents } = await import('../catalog/releases.mjs');
+const { comicReleaseEvents, releaseEvents, releaseCacheTtl } = await import('../catalog/releases.mjs');
 const {
   accountApi,
+  claimReleaseBatch,
+  completeReleaseJob,
+  scheduledJobStatus,
   comicReleaseTargets,
   readLibrary,
   releaseTargets,
   storeComicReleaseEvents,
   storeReleaseEvents,
 } = await import('../accounts/accounts.mjs');
+
+test('release rotation survives restarts, concurrent claims and changes to followed keys', async () => {
+  await completeReleaseJob();
+  assert.equal((await scheduledJobStatus()).releases, true);
+  assert.equal((await scheduledJobStatus(Date.now() + 51 * 60000)).releases, false);
+  const keys = [2, 10, 11, 12, 21];
+  const start = Date.now();
+  const lane = 'test-' + start;
+  const claims = await Promise.all([claimReleaseBatch(lane, keys, 2, start), claimReleaseBatch(lane, keys, 2, start)]);
+  assert.deepEqual(claims.flat(), [2, 10]);
+  assert.deepEqual(await claimReleaseBatch(lane, [1, 2, 11, 12, 21], 2, start + 900000), [11, 12]);
+  assert.deepEqual(await claimReleaseBatch(lane, keys, 2, start + 1800000), [21]);
+  assert.deepEqual(await claimReleaseBatch(lane, keys, 2, start + 2700000), [2, 10]);
+  assert.ok(releaseCacheTtl({ status: 'Ended' }) > 3600000);
+  assert.ok(releaseCacheTtl({ next_episode_to_air: { air_date: '2020-04-03' } }) < 900000);
+});
 
 test('selectLatestComicChapter picks highest numbered chapter past 50 and ignores unnumbered oneshots', () => {
   const entries = [

@@ -429,6 +429,20 @@ describe('useLibrary and ConfirmProvider', () => {
     expect(localStorage.getItem('afterframe.pendingPlayback.42')).toBeNull();
   });
 
+  it('replaces changed sections including deletions and retains other sections on refresh', async () => {
+    const account = { id: 12, username: 'syncer' };
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ account, cursor: 'a', library: { saved: { one: sampleMovie }, preferences: { autoplay: true } } }))
+      .mockResolvedValueOnce(Response.json({ account, cursor: 'b', partial: true, library: { saved: {} } }));
+    const { result } = renderHook(() => useLibrary());
+    await waitFor(() => expect(result.current.state).toBe('account'));
+    expect(result.current.library.saved.one).toBeTruthy();
+    await act(async () => { await result.current.refresh(); });
+    expect(fetchMock.mock.calls[1][1]?.headers).toEqual({ 'X-Library-Revision': 'a' });
+    expect(result.current.library.saved).toEqual({});
+    expect(result.current.library.preferences).toEqual({ autoplay: true });
+  });
+
   it.each(['current', 'legacy', 'offline'])('saves one paired playback checkpoint with a %s API', async mode => {
     const posted: Array<{ kind?: string; playback?: Array<{ kind: string }> }> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

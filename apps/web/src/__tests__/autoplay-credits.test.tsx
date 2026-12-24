@@ -27,6 +27,23 @@ function options(segments: SkipSegment[], time: number, overrides: Partial<Playb
   return { opts, navigate };
 }
 
+it('keeps eight-second device checkpoints, batches network saves and flushes on pause', () => {
+  const { opts } = options([], 10);
+  opts.trackingRef.current.ranges = [[0, 60]];
+  const recordProgress = vi.fn();
+  Object.assign(opts.controlsRef.current, { ready: true, account: { id: 1 }, library: { watched: {} }, recordProgress });
+  const { result } = renderHook(() => usePlaybackTracking(opts));
+  for (const time of [10, 18, 26, 34, 42]) {
+    act(() => {
+      vi.advanceTimersByTime(8000);
+      result.current.persistPlayback({ ...opts.position, currentTime: time });
+    });
+  }
+  expect(recordProgress.mock.calls.map(call => Boolean(call[2]?.localOnly))).toEqual([false, true, true, false, true]);
+  act(() => result.current.persistPlayback({ ...opts.position, currentTime: 42, paused: true }, true));
+  expect(recordProgress.mock.calls.at(-1)?.[2]).toEqual({ immediate: true });
+});
+
 describe('credits-aware next episode', () => {
   it('counts completed coverage through credits followed by a preview', () => {
     const { opts } = options([

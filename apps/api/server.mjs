@@ -4,17 +4,17 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { catalogFilters, isAnimeTitle, matchesCatalog } from '@afterframe/shared/discover';
 import { archiveEdition, archiveIdPattern } from './catalog/archive.mjs';
-import { accountApi, accountStorageHealth, clientAddress, closeAccountStorage, currentAccount, readLibrary, saveProviderCredential } from './accounts/accounts.mjs';
+import { claimReleaseBatch, completeReleaseJob, scheduledJobStatus, accountApi, accountStorageHealth, clientAddress, closeAccountStorage, currentAccount, readLibrary, saveProviderCredential } from './accounts/accounts.mjs';
 import { prewarmSeasonalAnime, recommendations, seasonalAnime, seededRecommendations } from './catalog/discovery.mjs';
 import { movieCollection, titleUniverse } from './catalog/relations.mjs';
 import { prewarmAnimeSchedule, weeklyAiringSchedule } from './catalog/airing.mjs';
-import { monitorReleases } from './catalog/releases.mjs';
+import { createReleaseCheck, monitorReleases, releaseCacheTtl } from './catalog/releases.mjs';
 import { animeFillerGuide } from './catalog/filler.mjs';
 import { resolveMalImportEntries, validMalEntry } from './catalog/mal-import.mjs';
 import { catalogAnimeRatingDetails, malRating } from './catalog/mal.mjs';
 import { comicCoverResponse, comicPageResponse, comicsApi, latestComicChapter } from './comics/comics.mjs';
 import { animeStreamSource, emnexEpisode, emnexServers, enrichAnimeDetails, hasEmnexKey } from './catalog/anime.mjs';
-import { cacheMetadata, cachedFacts, closeMetadataPool, imdbRating, refreshMetadataPeriodically, setOmdbKey, validateOmdbKey } from './catalog/metadata.mjs';
+import { trimStoredMetadata, cacheMetadata, cacheStats, cachedFacts, closeMetadataPool, imdbRating, refreshMetadataPeriodically, setOmdbKey, validateOmdbKey } from './catalog/metadata.mjs';
 import { imdbDataset } from './catalog/imdb-dataset.mjs';
 import { basicTitle, catalogFacts, connectionStatus, discover, hasTmdbCredential, loadInitialCredentials, personMetadata, rawTitleMetadata, setTmdbCredential, studioMetadata, titleMetadata, tmdb, tvRatingsMap } from './catalog/tmdb.mjs';
 import { loadSegments } from './catalog/segments.mjs';
@@ -727,7 +727,11 @@ export async function handleApi(request, response, url) {
   if (request.method === 'GET' && /^\/api\/(?:home|movie|tv|catalog|discover|search|anime-discovery|airing-schedule)(?:\/|$)/.test(pathname)) {
     lastCatalogRequest = Date.now();
   }
-  if (pathname === '/api/status' && request.method === 'GET') return send(200, { ...connectionStatus(), providers: { binge: !isFeatureDisabled('binge') } });
+  if (pathname === '/api/status' && request.method === 'GET') {
+    const monitor = searchParams.get('monitor') === '1' && process.env.AFTERFRAME_EXTERNAL_RELEASES === '1';
+    return send(200, { ...connectionStatus(), providers: { binge: !isFeatureDisabled('binge') },
+      ...(monitor ? { jobs: await scheduledJobStatus() } : {}) });
+  }
   if (request.method === 'GET') {
     const partyEvents = /^\/api\/party\/([A-Za-z0-9]{6})\/events$/.exec(pathname);
     if (partyEvents) {
@@ -810,6 +814,7 @@ function attachApiLogging(request, response, pathname) {
   const started = performance.now();
   response.setHeader('x-request-id', requestId);
   response.once('finish', () => {
+    if (pathname === '/api/health' && response.statusCode === 200 && performance.now() - started < 250) return;
     if (response.statusCode === 429) {
       logSecurityEvent('access_429', { path: normalize429PathBucket(pathname), ip: clientAddress(request) });
       return;
@@ -903,9 +908,11 @@ async function streamComicPage(request, response, pathname) {
   if (!budget.allowed) return json(response, 503, { error: budget.message });
   if (enforceRateLimit(request, response, 'comic-media', { limit: 180, windowMs: 60_000 })) return;
   const ip = clientAddress(request);
+  const queuedAt = performance.now();
   if (!(await acquireComicMediaSlot(ip, response))) {
     if (response.destroyed || response.writableEnded) return;
-    return json(response, 503, { error: 'Too many active image requests. Try again shortly.' });
+    console.warn(JSON.stringify({ event: 'comic-capacity', type: 'Page', waitMs: Math.round(performance.now() - queuedAt) }));
+    return json(response, 503, { error: 'Too many active image requests. Try again shortly.' }, { 'retry-after': '3' });
   }
   const controller = new AbortController();
   response.once('close', () => { if (!response.writableEnded) controller.abort(); });
@@ -922,6 +929,12 @@ async function streamComicPage(request, response, pathname) {
       await image.body.cancel();
       return json(response, 413, { error: 'Comic page exceeds size limit.' });
     }
+    const cap = request.method === 'HEAD' ? null : createByteCapStream(maxComicPageBytes, 'comic_proxy', Number(length));
+    if (!cap && request.method !== 'HEAD') {
+      await image.body.cancel();
+      return json(response, 503, { error: 'Media bandwidth budget reached.' });
+    }
+    if (cap) response.once('close', () => cap.destroy());
     response.writeHead(200, {
       'content-type': normalizedType,
       ...(length && /^\d+$/.test(length) ? { 'content-length': length } : {}),
@@ -932,7 +945,7 @@ async function streamComicPage(request, response, pathname) {
       await image.body.cancel();
       return response.end();
     }
-    return await pipeline(Readable.fromWeb(image.body), createByteCapStream(maxComicPageBytes, 'comic_proxy'), response);
+    return await pipeline(Readable.fromWeb(image.body), cap, response);
   } finally {
     releaseComicMediaSlot(ip);
   }
@@ -944,9 +957,11 @@ async function streamComicCover(request, response, pathname) {
   if (!budget.allowed) return json(response, 503, { error: budget.message });
   if (enforceRateLimit(request, response, 'comic-cover', { limit: 240, windowMs: 60_000 })) return;
   const ip = clientAddress(request);
+  const queuedAt = performance.now();
   if (!(await acquireComicMediaSlot(ip, response))) {
     if (response.destroyed || response.writableEnded) return;
-    return json(response, 503, { error: 'Too many active image requests. Try again shortly.' });
+    console.warn(JSON.stringify({ event: 'comic-capacity', type: 'Cover', waitMs: Math.round(performance.now() - queuedAt) }));
+    return json(response, 503, { error: 'Too many active image requests. Try again shortly.' }, { 'retry-after': '3' });
   }
   const controller = new AbortController();
   response.once('close', () => { if (!response.writableEnded) controller.abort(); });
@@ -958,6 +973,12 @@ async function streamComicCover(request, response, pathname) {
       await cover.body.cancel();
       return json(response, 413, { error: 'Comic cover exceeds size limit.' });
     }
+    const cap = request.method === 'HEAD' ? null : createByteCapStream(maxComicCoverBytes, 'comic_proxy', Number(length));
+    if (!cap && request.method !== 'HEAD') {
+      await cover.body.cancel();
+      return json(response, 503, { error: 'Media bandwidth budget reached.' });
+    }
+    if (cap) response.once('close', () => cap.destroy());
     response.writeHead(200, {
       'content-type': 'image/jpeg',
       ...(length && /^\d+$/.test(length) ? { 'content-length': length } : {}),
@@ -968,7 +989,7 @@ async function streamComicCover(request, response, pathname) {
       await cover.body.cancel();
       return response.end();
     }
-    return await pipeline(Readable.fromWeb(cover.body), createByteCapStream(maxComicCoverBytes, 'comic_proxy'), response);
+    return await pipeline(Readable.fromWeb(cover.body), cap, response);
   } finally {
     releaseComicMediaSlot(ip);
   }
@@ -1036,13 +1057,49 @@ export function createApiServer() {
   return server;
 }
 
+const releaseCheck = createReleaseCheck(
+  async id => {
+    const details = await cacheMetadata(`release:${id}`, releaseCacheTtl, () => tmdb(`/tv/${id}`, { language: 'en-US' }));
+    if (!isAnimeTitle(details)) return details;
+    return enrichAnimeDetails(id, details, season => rawTitleMetadata('tv', id, String(season))).catch(() => details);
+  },
+  hasTmdbCredential,
+  (id, season) => titleMetadata('tv', id, season),
+  (comicId, language) => latestComicChapter(comicId, language),
+);
+
+async function runReleaseWorker() {
+  const deadline = setTimeout(() => {
+    console.error('Release worker exceeded its nine-minute deadline');
+    process.exit(1);
+  }, 9 * 60000);
+  try {
+    await loadInitialCredentials();
+    if (!hasTmdbCredential()) throw new Error('Release worker requires TMDB credentials');
+    await releaseCheck();
+    await completeReleaseJob();
+    if ((await claimReleaseBatch('metadata-trim', [1], 1, Date.now(), 3600000)).length) await trimStoredMetadata();
+    console.info(JSON.stringify({ event: 'release-check-complete', ...cacheStats() }));
+  } finally {
+    await Promise.all([closeAccountStorage(), closeMetadataPool(), imdbDataset.close()]);
+    clearTimeout(deadline);
+  }
+}
+
 export async function startApiServer() {
   if (process.env.NODE_ENV === 'production' && !publicOrigin && process.env.AFTERFRAME_ALLOW_LOCAL_PROD !== '1') {
     throw new Error('AFTERFRAME_ORIGIN must be set in production.');
   }
   await loadInitialCredentials();
   await initBudgetStore();
-  imdbDataset.start();
+  imdbDataset.onDemand = true;
+  // Sample locally. No client identifiers, URLs or external telemetry traffic.
+  const sampleMemory = () => console.info(JSON.stringify({
+    event: 'memory', ...process.memoryUsage(), ...cacheStats(), activeArchiveStreams, activeComicMedia,
+  }));
+  const memoryTimer = setInterval(sampleMemory, 15 * 60_000);
+  memoryTimer.unref();
+  sampleMemory();
   const server = createApiServer();
   const prewarmHotAnime = async () => {
     const now = Date.now();
@@ -1054,22 +1111,14 @@ export async function startApiServer() {
     const match = key.match(/^title:v2:(movie|tv):(\d{1,10}):(\d{0,4})$/);
     if (match && hasTmdbCredential()) await titleMetadata(match[1], match[2], match[3], true);
   }, prewarmHotAnime, () => Date.now() - lastCatalogRequest < catalogActivityWindow);
-  const stopReleases = monitorReleases(
-    async id => {
-      const details = await cacheMetadata(`release:${id}`, 10 * 60000, () => tmdb(`/tv/${id}`, { language: 'en-US' }));
-      if (!isAnimeTitle(details)) return details;
-      return enrichAnimeDetails(id, details, season => rawTitleMetadata('tv', id, String(season))).catch(() => details);
-    },
-    hasTmdbCredential,
-    (id, season) => titleMetadata('tv', id, season),
-    (comicId, language) => latestComicChapter(comicId, language),
-  );
+  const stopReleases = process.env.AFTERFRAME_EXTERNAL_RELEASES === '1' ? () => {} : monitorReleases(releaseCheck);
   server.listen(port, process.env.AFTERFRAME_HOST || '127.0.0.1', () => console.log(`Afterframe API is listening on port ${port}`));
 
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(memoryTimer);
     stopRefresh();
     stopReleases();
     realtimeHub.closeAll();
@@ -1087,4 +1136,7 @@ export async function startApiServer() {
 }
 
 const isEntrypoint = process.argv[1] && new URL(`file://${process.argv[1].replaceAll('\\', '/')}`).href === import.meta.url;
-if (isEntrypoint) await startApiServer();
+if (isEntrypoint) {
+  if (process.argv.includes('--release-once')) await runReleaseWorker();
+  else await startApiServer();
+}

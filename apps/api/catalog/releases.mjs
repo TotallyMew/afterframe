@@ -1,7 +1,16 @@
 import { readFile } from 'node:fs/promises';
-import { comicReleaseTargets, releaseSnapshot, releaseTargets, storeComicReleaseEvents, storeReleaseEvents } from '../accounts/accounts.mjs';
+import { claimReleaseBatch, comicReleaseTargets, releaseSnapshot, releaseTargets, requiresReopen, storeComicReleaseEvents, storeReleaseEvents } from '../accounts/accounts.mjs';
 
 const checkInterval = 15 * 60000;
+
+export function releaseCacheTtl(details) {
+  // Keep checking active and uncertain schedules at the original cadence.
+  const next = details?.next_episode_to_air?.air_date;
+  if (!next && ['Ended', 'Canceled'].includes(details?.status)) return 12 * 3600000;
+  const air = Date.parse(next);
+  if (Number.isFinite(air) && air > Date.now() + 2 * 86400000) return 6 * 3600000;
+  return checkInterval - 60_000;
+}
 
 function isConfirmedEpisode(entry, season, episode, previous, maxDate) {
   const number = entry?.episode_number;
@@ -100,7 +109,7 @@ export async function checkSeriesRelease(seriesId, followers, loadDetails, loadS
     // Unchanged shows only need a transaction if a completed record might
     // reopen. The transaction still checks the current saved and watched rows.
     if (change.snapshot === baseline && !change.events.length
-      && (!last || !followers.some(follower => follower.completed))) return;
+      && !await requiresReopen(followers, last)) return;
     const crossedSeason = Boolean(change.events.length && baseline && baseline.season > 0 && last.season_number > baseline.season);
     const crossedMultiple = Boolean(change.events.length && last.episode_number > (last.season_number === baseline.season ? baseline.episode + 1 : 1));
     const confirmed = [];
@@ -164,9 +173,7 @@ export function comicReleaseEvents(comicId, latest, previous) {
   };
 }
 
-export function monitorReleases(loadDetails, canLoad, loadSeason, loadComicLatest = null) {
-  let cursor = 0;
-  let comicCursor = 0;
+export function createReleaseCheck(loadDetails, canLoad, loadSeason, loadComicLatest = null) {
   let running = false;
   const deliveredAnnouncements = new Map();
   async function checkComics() {
@@ -174,8 +181,7 @@ export function monitorReleases(loadDetails, canLoad, loadSeason, loadComicLates
     const targets = await comicReleaseTargets();
     const keys = [...targets.keys()].sort();
     if (!keys.length) return;
-    if (comicCursor >= keys.length) comicCursor = 0;
-    for (const key of keys.slice(comicCursor, comicCursor + 12)) {
+    for (const key of await claimReleaseBatch('comic', keys, 12)) {
       const target = targets.get(key);
       if (!target) continue;
       try {
@@ -187,7 +193,6 @@ export function monitorReleases(loadDetails, canLoad, loadSeason, loadComicLates
         console.warn(`Comic release check failed for ${target.comicId} (${target.language}):`, error?.message || error);
       }
     }
-    comicCursor += 12;
   }
   async function check() {
     if (running) return;
@@ -201,13 +206,16 @@ export function monitorReleases(loadDetails, canLoad, loadSeason, loadComicLates
       });
       await processAnnouncements(announcements, targets, deliveredAnnouncements);
       if (canLoad() && series.length) {
-        if (cursor >= series.length) cursor = 0;
-        await checkSeriesBatch(series.slice(cursor, cursor + 20), targets, loadDetails, loadSeason);
-        cursor += 20;
+        const batch = await claimReleaseBatch('tv', series, 20);
+        await checkSeriesBatch(batch, targets, loadDetails, loadSeason);
       }
       await checkComics();
     } finally { running = false; }
   }
+  return check;
+}
+
+export function monitorReleases(check) {
   const run = () => {
     void check().catch(error => console.error('Unable to check followed series releases:', error?.message || error));
   };

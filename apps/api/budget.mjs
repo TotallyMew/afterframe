@@ -30,7 +30,16 @@ function utcDayKey(now = Date.now()) {
 }
 
 function utcMonthKey(now = Date.now()) {
-  return new Date(now).toISOString().slice(0, 7);
+  const date = new Date(now);
+  const anchor = new Date(process.env.AFTERFRAME_BILLING_ANCHOR || '');
+  if (Number.isFinite(anchor.getTime())) {
+    const boundary = new Date(date);
+    const end = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0));
+    boundary.setUTCDate(Math.min(anchor.getUTCDate(), end.getUTCDate()));
+    boundary.setUTCHours(anchor.getUTCHours(), anchor.getUTCMinutes(), anchor.getUTCSeconds(), anchor.getUTCMilliseconds());
+    if (date < boundary) date.setUTCMonth(date.getUTCMonth() - 1, 1);
+  }
+  return date.toISOString().slice(0, 7);
 }
 
 let egressDay = utcDayKey();
@@ -40,6 +49,11 @@ let monthlyEgressBytes = 0;
 let pendingDailyBytes = 0;
 let pendingMonthlyBytes = 0;
 let lastBudgetAlertAt = 0;
+let reservedBytes = 0;
+const carry = new Map();
+function preserve(key, bytes) {
+  if (budgetStore && bytes > 0) carry.set(key, (carry.get(key) || 0) + bytes);
+}
 
 /** @type {Map<string, { day: string; total: number; pendingDelta: number; perIp: Map<string, number> }>} */
 const providerUsage = new Map();
@@ -115,11 +129,13 @@ function rolloverEgress(now = Date.now()) {
   const day = utcDayKey(now);
   const month = utcMonthKey(now);
   if (day !== egressDay) {
+    preserve(`egress:day:${egressDay}`, pendingDailyBytes);
     egressDay = day;
     dailyEgressBytes = 0;
     pendingDailyBytes = 0;
   }
   if (month !== egressMonth) {
+    preserve(`egress:month:${egressMonth}`, pendingMonthlyBytes);
     egressMonth = month;
     monthlyEgressBytes = 0;
     pendingMonthlyBytes = 0;
@@ -178,6 +194,9 @@ export async function flushBudgetStore(now = Date.now()) {
   const flushedMonth = egressMonth;
   /** @type {Array<[string, number]>} */
   const deltas = [];
+  const previous = [...carry];
+  carry.clear();
+  deltas.push(...previous);
   const dayKey = `egress:day:${flushedDay}`;
   const monthKey = `egress:month:${flushedMonth}`;
   const dayDelta = pendingDailyBytes;
@@ -223,12 +242,15 @@ export async function flushBudgetStore(now = Date.now()) {
         }
       }
     } catch {
-      // Restore pending deltas only if we are still in the same UTC period so yesterday never poisons today.
+      for (const [key, bytes] of previous) preserve(key, bytes);
       if (egressDay === flushedDay) pendingDailyBytes += dayDelta;
+      else preserve(dayKey, dayDelta);
       if (egressMonth === flushedMonth) pendingMonthlyBytes += monthDelta;
+      else preserve(monthKey, monthDelta);
       for (const entry of providerDeltas) {
         const state = providerUsage.get(entry.provider);
         if (state && state.day === entry.day) state.pendingDelta += entry.delta;
+        else preserve(entry.key, entry.delta);
       }
     } finally {
       flushInFlight = null;
@@ -257,7 +279,7 @@ export function isFeatureDisabled(feature) {
 /**
  * Check whether an egress-heavy feature is allowed to serve traffic right now.
  * Defaults reserve ~30 GB/month (~$1.50 Railway egress) and 2 GB/day so media
- * proxying sheds load gracefully long before approaching the $25/mo hard ceiling.
+ * proxying sheds load before the platform-wide hard ceiling.
  * @param {'archive_proxy' | 'comic_proxy'} feature
  * @param {number} [now]
  */
@@ -268,7 +290,7 @@ export function canSpendEgress(feature, now = Date.now()) {
   rolloverEgress(now);
   const dailyLimitBytes = readPositiveNumber('AFTERFRAME_DAILY_EGRESS_MB', 2048) * MB;
   const monthlyLimitBytes = readPositiveNumber('AFTERFRAME_MONTHLY_EGRESS_MB', 30_720) * MB;
-  if (dailyEgressBytes >= dailyLimitBytes || monthlyEgressBytes >= monthlyLimitBytes) {
+  if (dailyEgressBytes + reservedBytes >= dailyLimitBytes || monthlyEgressBytes + reservedBytes >= monthlyLimitBytes) {
     if (now - lastBudgetAlertAt > 300_000) {
       lastBudgetAlertAt = now;
       logSecurityEvent('egress_budget_exceeded', {
@@ -305,17 +327,29 @@ export function recordEgressBytes(feature, bytes, now = Date.now()) {
  * @param {number} maxBytes
  * @param {'archive_proxy' | 'comic_proxy'} feature
  */
-export function createByteCapStream(maxBytes, feature) {
+export function createByteCapStream(maxBytes, feature, declaredBytes = 0) {
+  const dailyLimit = readPositiveNumber('AFTERFRAME_DAILY_EGRESS_MB', 2048) * MB;
+  const monthlyLimit = readPositiveNumber('AFTERFRAME_MONTHLY_EGRESS_MB', 30_720) * MB;
+  const available = () => Math.min(dailyLimit - dailyEgressBytes, monthlyLimit - monthlyEgressBytes) - reservedBytes;
+  rolloverEgress();
+  let held = Number.isSafeInteger(declaredBytes) && declaredBytes > 0 ? declaredBytes : 0;
+  if (held > available()) return null;
+  reservedBytes += held;
   let streamed = 0;
   return new Transform({
+    destroy(error, done) {
+      reservedBytes -= held;
+      held = 0;
+      done(error);
+    },
     transform(chunk, _encoding, callback) {
       const size = chunk.length;
+      rolloverEgress();
+      if (size > available() + held) {
+        callback(Object.assign(new Error('Media budget reached'), { code: 'ERR_EGRESS_BUDGET' }));
+        return;
+      }
       if (streamed + size > maxBytes) {
-        const remaining = maxBytes - streamed;
-        if (remaining > 0) {
-          streamed += remaining;
-          recordEgressBytes(feature, remaining);
-        }
         const error = Object.assign(new Error('Proxied media stream exceeded byte limit.'), {
           code: 'ERR_STREAM_BYTE_LIMIT',
         });
@@ -323,6 +357,9 @@ export function createByteCapStream(maxBytes, feature) {
         return;
       }
       streamed += size;
+      const consumed = Math.min(held, size);
+      held -= consumed;
+      reservedBytes -= consumed;
       recordEgressBytes(feature, size);
       callback(null, chunk);
     },
@@ -341,6 +378,7 @@ export function consumeProviderBudget(provider, clientIp, limits, now = Date.now
   const day = utcDayKey(now);
   let state = providerUsage.get(provider);
   if (!state || state.day !== day) {
+    if (state) preserve(`provider:${provider}:${state.day}`, state.pendingDelta);
     state = { day, total: 0, pendingDelta: 0, perIp: new Map() };
     providerUsage.set(provider, state);
   }
@@ -382,6 +420,7 @@ export function resetProviderBudget(provider) {
 }
 
 export function resetBudgets() {
+  carry.clear();
   egressDay = utcDayKey();
   egressMonth = utcMonthKey();
   dailyEgressBytes = 0;

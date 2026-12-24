@@ -131,10 +131,15 @@ export async function relayArchive(request, response, pathname, sendJson) {
     await upstream.body?.cancel();
     return sendJson(response, 413, { error: 'Requested video chunk exceeds proxy limit. Use direct playback.' });
   }
-  response.writeHead(upstream.status, buildStreamHeaders(upstream, item, type));
   if (request.method === 'HEAD' || !upstream.body) {
+    response.writeHead(upstream.status, buildStreamHeaders(upstream, item, type));
     await upstream.body?.cancel();
     return response.end();
+  }
+  const cap = createByteCapStream(maxArchiveResponseBytes, 'archive_proxy', declaredLength);
+  if (!cap) {
+    await upstream.body.cancel();
+    return sendJson(response, 503, { error: 'Media bandwidth budget reached.' });
   }
   const streamTimer = setTimeout(() => {
     controller.abort();
@@ -142,9 +147,10 @@ export async function relayArchive(request, response, pathname, sendJson) {
   }, maxStreamDurationMs);
   streamTimer.unref();
   try {
-    const cap = createByteCapStream(maxArchiveResponseBytes, 'archive_proxy');
+    response.writeHead(upstream.status, buildStreamHeaders(upstream, item, type));
     await pipeline(Readable.fromWeb(upstream.body), cap, response);
   } finally {
+    cap.destroy();
     clearTimeout(streamTimer);
   }
 }

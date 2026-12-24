@@ -26,6 +26,7 @@ const maxOmdbDaily = 800;
 const maxOmdbPerIpDaily = 20;
 const refreshWindow = 36 * 3600000;
 const MAX_PERSISTED_METADATA_ROWS = 10_000;
+const MAX_STORED_PAYLOAD_BYTES = 64 * 1024 * 1024;
 let writesSinceCleanup = 0;
 const MAX_PERSISTED_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_SNAPSHOT_GZIP_BYTES = 12 * 1024 * 1024;
@@ -89,6 +90,11 @@ const memoryByteLimit = 8 * 1024 * 1024;
 const idleByteLimit = 2 * 1024 * 1024;
 let memoryBytes = 0;
 
+export function cacheStats() {
+  return { entries: memory.size, serializedBytes: memoryBytes, loads: requests.size, writes: writes.size,
+    ratings: imdbDataset.index?.count ?? 0, metadataClients: pool?.totalCount ?? 0 };
+}
+
 function evict(key) {
   const saved = memory.get(key);
   if (!saved) return;
@@ -136,7 +142,8 @@ export async function readStaleMetadata(key) {
   return result?.rows?.[0]?.payload;
 }
 
-export function closeMetadataPool() {
+export async function closeMetadataPool() {
+  await Promise.allSettled([...writes.values()]);
   return pool?.end();
 }
 
@@ -145,7 +152,10 @@ function persistMetadata(key, serialized, expires) {
   if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSISTED_PAYLOAD_BYTES) return;
   const write = (writes.get(key) || Promise.resolve()).then(() => dbQuery(`
     INSERT INTO afterframe_metadata (cache_key, payload, expires_at) VALUES ($1, $2, $3)
-    ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at`,
+    ON CONFLICT (cache_key) DO UPDATE SET
+      payload = CASE WHEN afterframe_metadata.payload = EXCLUDED.payload
+        THEN afterframe_metadata.payload ELSE EXCLUDED.payload END,
+      expires_at = EXCLUDED.expires_at`,
   [key, serialized, new Date(expires)]));
   writes.set(key, write);
   const finish = result => {
@@ -311,6 +321,7 @@ function recordMissingRating(key, now) {
 }
 
 export async function cachedFacts(keys) {
+  if (keys.length) await imdbDataset.ensureReady();
   const now = Date.now();
   const { ratings, facts, missing } = collectMemoryRatings(keys, now);
   if (!missing.length) return { ratings, facts };
@@ -359,6 +370,23 @@ async function refreshMetadataRows(rows, refreshTitle, index = 0) {
   await refreshMetadataRows(rows, refreshTitle, index + 1);
 }
 
+// Sort only lengths and keys, never the entire JSON values.
+export async function trimStoredMetadata() {
+  if (!pool) return;
+  const pending = writesSinceCleanup;
+  const removed = await dbQuery(`WITH ranked AS (
+    SELECT cache_key, expires_at,
+      row_number() OVER priority AS position,
+      sum(pg_column_size(payload)) OVER priority AS bytes
+    FROM afterframe_metadata
+    WINDOW priority AS (ORDER BY expires_at DESC, cache_key)
+  ) DELETE FROM afterframe_metadata m USING ranked r
+    WHERE m.cache_key = r.cache_key AND m.expires_at = r.expires_at
+      AND (r.expires_at < now() - interval '7 days' OR r.position > $1 OR r.bytes > $2)`,
+  [MAX_PERSISTED_METADATA_ROWS, MAX_STORED_PAYLOAD_BYTES]);
+  if (removed) writesSinceCleanup = Math.max(0, writesSinceCleanup - pending);
+}
+
 export function refreshMetadataPeriodically(refreshTitle, extraRefresh = null, isActive = () => true) {
   if (!pool && !extraRefresh) return () => {};
   let running = false;
@@ -371,12 +399,7 @@ export function refreshMetadataPeriodically(refreshTitle, extraRefresh = null, i
       if (writesSinceCleanup < 500) return;
     }
     if (pool) {
-      const pending = writesSinceCleanup;
-      const expired = await dbQuery("DELETE FROM afterframe_metadata WHERE expires_at < now() - interval '7 days'");
-      const excess = await dbQuery(`DELETE FROM afterframe_metadata WHERE cache_key IN (
-        SELECT cache_key FROM afterframe_metadata ORDER BY expires_at DESC OFFSET $1
-      )`, [MAX_PERSISTED_METADATA_ROWS]);
-      if (expired && excess) writesSinceCleanup -= pending;
+      await trimStoredMetadata();
       if (!active) return;
       const result = await dbQuery(`SELECT cache_key FROM afterframe_metadata
         WHERE (cache_key LIKE 'title:v2:%' OR cache_key LIKE 'imdb:%')

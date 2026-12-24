@@ -220,11 +220,21 @@ export function AniflowEmbed({
     };
     frame?.addEventListener('error', onError);
     window.addEventListener('message', onMessage);
-    const poll = window.setInterval(() => {
+    let lastPoll = 0;
+    const requestStatus = () => {
+      lastPoll = Date.now();
       frame?.contentWindow?.postMessage({ source: 'aniembed', version: 1, type: 'command', name: 'getStatus' }, aniflowOrigin);
+    };
+    const onVisibility = () => { if (!document.hidden) requestStatus(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    const poll = window.setInterval(() => {
+      // Never slow down startup, playing video or stall detection.
+      if (lastDuration && lastPaused && Date.now() - lastPoll < (document.hidden ? 30000 : 10000)) return;
+      requestStatus();
     }, 2000);
     return () => {
       finished = true;
+      document.removeEventListener('visibilitychange', onVisibility);
       frame?.removeEventListener('error', onError);
       clearTimeout(timeout);
       clearStallTimer();

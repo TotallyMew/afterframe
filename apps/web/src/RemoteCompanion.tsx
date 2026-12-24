@@ -124,6 +124,7 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
     }
 
     let pollTimer = 0;
+    let streaming = false;
     let source: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
       source = new EventSource(`/api/pair/${connectedCode}/events`);
@@ -132,12 +133,14 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
         try {
           const next = JSON.parse((event as MessageEvent).data) as PairInfo;
           if (next?.nowPlaying) {
+            streaming = true;
             setPairInfo(next);
             setError('');
           }
         } catch { /* ignore */ }
       });
       source.onerror = () => {
+        streaming = false;
         void request<PairInfo>(`/api/pair/${connectedCode}`).catch(err => {
           if (!active) return;
           if (err instanceof RequestError && err.status === 404) {
@@ -151,9 +154,13 @@ export function RemoteCompanionPage({ initialCode = '', controls }: Readonly<{ i
         });
       };
     }
-    pollTimer = window.setInterval(fetchInfo, 15_000);
+    // The stream sends the complete current state again on every reconnect.
+    const fallback = () => { if (!streaming && !document.hidden) fetchInfo(); };
+    document.addEventListener('visibilitychange', fallback);
+    pollTimer = window.setInterval(fallback, 15_000);
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', fallback);
       source?.close();
       window.clearInterval(pollTimer);
     };

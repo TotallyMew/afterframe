@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -35,6 +36,7 @@ function canonicalQuery(searchParams) {
  *   accessKeyId: string;
  *   secretAccessKey: string;
  *   body?: Buffer | string;
+ *   checksum?: string;
  *   contentType?: string;
  *   now?: Date;
  * }} options
@@ -46,11 +48,12 @@ export function signS3Request({
   accessKeyId,
   secretAccessKey,
   body = Buffer.alloc(0),
+  checksum,
   contentType = '',
   now = new Date(),
 }) {
   const payload = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
-  const payloadHash = sha256Hex(payload);
+  const payloadHash = checksum ?? sha256Hex(payload);
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
   const dateStamp = amzDate.slice(0, 8);
 
@@ -118,7 +121,7 @@ function buildObjectUrl(endpoint, bucket, key = '') {
   return new URL(`${cleanBase}/${encodeURIComponent(bucket)}${encodedKey}`);
 }
 
-async function s3Request(config, method, key, { query = {}, body = Buffer.alloc(0), contentType = '' } = {}) {
+async function s3Request(config, method, key, { query = {}, upload = null, contentType = '', verify = '' } = {}) {
   const url = buildObjectUrl(config.endpoint, config.bucket, key);
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
   const headers = signS3Request({
@@ -127,16 +130,23 @@ async function s3Request(config, method, key, { query = {}, body = Buffer.alloc(
     region: config.region,
     accessKeyId: config.accessKeyId,
     secretAccessKey: config.secretAccessKey,
-    body,
+    checksum: upload?.checksum,
     contentType,
   });
   const response = await fetch(url, {
     method,
     headers,
-    body: method === 'PUT' || method === 'POST' ? body : undefined,
+    ...(upload ? { body: createReadStream(upload.file), duplex: 'half',
+      headers: { ...headers, 'content-length': String(upload.size) } } : {}),
     redirect: 'error',
     signal: AbortSignal.timeout(120_000),
   });
+  if (response.ok && verify) {
+    const hash = createHash('sha256');
+    for await (const chunk of response.body) hash.update(chunk);
+    if (hash.digest('hex') !== verify) throw new Error('Stored backup checksum mismatch');
+    return '';
+  }
   const text = await response.text();
   if (!response.ok) {
     throw new Error(`S3 ${method} ${key || '/'} failed with HTTP ${response.status}: ${text.slice(0, 300)}`);
@@ -170,6 +180,32 @@ export function pgEnvFromDatabaseUrl(databaseUrl, baseEnv = process.env) {
 
 export function redactConnectionStrings(message) {
   return String(message || '').replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, 'postgresql://[REDACTED]');
+}
+
+// A disposable cluster using only a private Unix socket. Never inherit
+// production PG settings, credentials or connection defaults in this step.
+export async function verifyLocalRestore(workDir, dumpFile) {
+  const data = join(workDir, 'restore');
+  const env = { PATH: process.env.PATH, LANG: 'C', PGHOST: workDir, PGUSER: 'postgres', PGDATABASE: 'postgres' };
+  const run = (binary, args) => execFileAsync(binary, args, { env, timeout: 180000 });
+  await run('initdb', ['-D', data, '--no-sync', '--auth-local=trust', '--auth-host=reject', '-E', 'UTF8', '-U', 'postgres']);
+  await run('pg_ctl', ['-D', data, '-l', join(workDir, 'restore.log'), '-o',
+    `-h '' -k ${workDir} -c shared_buffers=16MB -c max_connections=12 -c jit=off`, '-w', 'start']);
+  try {
+    await run('pg_restore', ['--exit-on-error', '--no-owner', '--no-privileges', '-d', 'postgres', dumpFile]);
+    const { stdout } = await run('psql', ['-XAt', '-v', 'ON_ERROR_STOP=1', '-c', `
+      WITH actual AS (
+        SELECT account_id, count(*) AS total, sum(octet_length(value)) AS bytes
+        FROM library WHERE kind <> 'notifications' GROUP BY account_id
+      ) SELECT count(*) FROM actual a FULL JOIN library_usage u USING(account_id)
+        WHERE coalesce(a.total,0) <> coalesce(u.total,0) OR coalesce(a.bytes,0) <> coalesce(u.bytes,0);
+    `]);
+    if (stdout.trim() !== '0') throw new Error('Restored library totals disagree');
+    await run('psql', ['-XAt', '-v', 'ON_ERROR_STOP=1', '-c',
+      'SELECT 1 FROM accounts, provider_credentials, playback_versions, library_revisions LIMIT 0']);
+  } finally {
+    await run('pg_ctl', ['-D', data, '-m', 'fast', '-w', 'stop']);
+  }
 }
 
 async function runBackup() {
@@ -211,10 +247,21 @@ async function runBackup() {
       throw new Error(`Backup verification failed: expected accounts and library tables (found ${verification.entryCount} entries).`);
     }
 
-    const bytes = await readFile(dumpFile);
-    const checksum = sha256Hex(bytes);
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(dumpFile)) hash.update(chunk);
+    const checksum = hash.digest('hex');
     const s3 = { endpoint, bucket, region, accessKeyId, secretAccessKey };
-    await s3Request(s3, 'PUT', objectKey, { body: bytes, contentType: 'application/octet-stream' });
+    await s3Request(s3, 'PUT', objectKey, { upload: { file: dumpFile, checksum, size: info.size }, contentType: 'application/octet-stream' });
+    await s3Request(s3, 'GET', objectKey, { verify: checksum });
+    // Keep every previous restore point if validation fails.
+    if (process.env.AFTERFRAME_VERIFY_RESTORE === '1') {
+      try { await verifyLocalRestore(workDir, dumpFile); }
+      catch { throw new Error('Uploaded archive failed isolated restore validation. No previous backups pruned.'); }
+      await execFileAsync('psql', ['-XAt', '-v', 'ON_ERROR_STOP=1', '-c', `
+        INSERT INTO afterframe_jobs VALUES ('backup', (extract(epoch from now()) * 1000)::bigint)
+        ON CONFLICT(name) DO UPDATE SET completed_at = excluded.completed_at
+      `], { env: pgEnv, timeout: 15000 });
+    }
 
     const listXml = await s3Request(s3, 'GET', '', { query: { 'list-type': '2', prefix } });
     const existingKeys = extractKeysFromListXml(listXml)
@@ -232,7 +279,9 @@ async function runBackup() {
     console.log(JSON.stringify({
       ok: true,
       objectKey,
-      bytes: bytes.length,
+      bytes: info.size,
+      checkedStoredBytes: true,
+      restored: process.env.AFTERFRAME_VERIFY_RESTORE === '1',
       sha256: checksum,
       verifiedEntries: verification.entryCount,
       retainedBackups: Math.min(existingKeys.length, retentionCount),
