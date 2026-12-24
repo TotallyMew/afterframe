@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { migrateAccounts } from './account-migrations.mjs';
@@ -138,7 +137,8 @@ const postgresSchema = `
   END $$;
 `;
 
-function sqliteStorage(path) {
+async function sqliteStorage(path) {
+  const { DatabaseSync } = await import('node:sqlite');
   const database = new DatabaseSync(path);
   database.exec(sqliteSchema);
   migrateAccounts(database);
