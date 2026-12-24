@@ -2,11 +2,30 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlayerPage, parsePlayerRoute, playerTitleKey } from '../PlayerPage';
 import { resetActionCooldowns } from '../double-click-guard';
-import { CINESRC_STALL_TIMEOUT_MS } from '../player/cineSrcProtocol';
+import { CINESRC_STALL_TIMEOUT_MS, startCinePolling } from '../player/cineSrcProtocol';
 import { pickPreferredHlsLevel } from '../player/emnexController';
 import { preferredCineServerFor, resetCineServerMemory } from '../player/route';
 import { CINESRC_BACKUP_SERVERS, eligibleEmbedProviders, MAX_SERVER_ATTEMPTS, nextUntriedProvider, pickInitialProvider, SERVER_STARTUP_MS } from '../player/types';
 import type { LibraryControls } from '../library';
+
+it('slows a confirmed CineSrc pause, immediately resumes normal polling and stops on cleanup', () => {
+  vi.useFakeTimers();
+  try {
+    let paused = true;
+    const send = vi.fn();
+    const polling = startCinePolling(send, () => paused, () => false);
+    const times = () => send.mock.calls.filter(([name]) => name === 'getCurrentTime').length;
+    vi.advanceTimersByTime(10_000);
+    expect(times()).toBe(5);
+    paused = false;
+    polling.wake();
+    vi.advanceTimersByTime(1000);
+    expect(times()).toBe(10);
+    polling.stop();
+    vi.advanceTimersByTime(5000);
+    expect(times()).toBe(10);
+  } finally { vi.useRealTimers(); }
+});
 
 function failAniFlowServers(container: HTMLElement) {
   for (let i = 0; i < MAX_SERVER_ATTEMPTS; i++) {

@@ -101,8 +101,10 @@ test('saves a large MAL import across episode, rating, and title batches without
   for (let start = 0; start < operations.length; start += 200) {
     const library = {};
     for (const { kind, key, value } of operations.slice(start, start + 200)) (library[kind] ??= {})[key] = value;
-    const result = await call('import-mal', { accountId, library });
+    const last = start + 200 >= operations.length;
+    const result = await call('import-mal', { accountId, library, includeLibrary: last });
     assert.equal(result.code, 200);
+    assert.equal(Boolean(result.body.library), last);
     assert.equal(result.body.skipped, 0);
     imported += result.body.totalImported;
   }

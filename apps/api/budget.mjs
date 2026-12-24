@@ -60,6 +60,7 @@ function createPostgresBudgetStore(connectionString) {
   });
   pool.on('error', () => {});
   let schemaReady = null;
+  let lastPruneDay;
   async function ensureSchema() {
     schemaReady ??= pool.query(`
       CREATE TABLE IF NOT EXISTS afterframe_usage_budgets (
@@ -86,22 +87,23 @@ function createPostgresBudgetStore(connectionString) {
     },
     async addDeltas(deltas, now) {
       await ensureSchema();
-      const updated = new Map();
-      for (const [key, delta] of deltas) {
-        if (!delta) continue;
-        const result = await pool.query(
-          `INSERT INTO afterframe_usage_budgets (bucket_key, total, updated_at)
-           VALUES ($1, $2, $3)
-           ON CONFLICT (bucket_key) DO UPDATE
-             SET total = afterframe_usage_budgets.total + EXCLUDED.total,
-                 updated_at = GREATEST(afterframe_usage_budgets.updated_at, EXCLUDED.updated_at)
-           RETURNING total`,
-          [key, delta, now],
-        );
-        if (result.rows[0]) updated.set(key, Number(result.rows[0].total) || 0);
+      // One atomic statement prevents a failed flush from double-counting
+      // the first few buckets on retry.
+      const result = await pool.query(
+        `INSERT INTO afterframe_usage_budgets (bucket_key, total, updated_at)
+         SELECT key, delta, $3 FROM unnest($1::text[], $2::bigint[]) AS changes(key, delta)
+         ON CONFLICT (bucket_key) DO UPDATE
+           SET total = afterframe_usage_budgets.total + EXCLUDED.total,
+               updated_at = GREATEST(afterframe_usage_budgets.updated_at, EXCLUDED.updated_at)
+         RETURNING bucket_key, total`,
+        [deltas.map(([key]) => key), deltas.map(([, delta]) => delta), now],
+      );
+      const day = utcDayKey(now);
+      if (lastPruneDay !== day) {
+        await pool.query('DELETE FROM afterframe_usage_budgets WHERE updated_at < $1', [now - STALE_BUDGET_MS])
+          .then(() => { lastPruneDay = day; }).catch(() => {});
       }
-      await pool.query('DELETE FROM afterframe_usage_budgets WHERE updated_at < $1', [now - STALE_BUDGET_MS]).catch(() => {});
-      return updated;
+      return new Map(result.rows.map(row => [row.bucket_key, Number(row.total)]));
     },
     async close() {
       await pool.end();

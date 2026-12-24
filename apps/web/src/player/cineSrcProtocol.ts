@@ -344,6 +344,7 @@ const cineResponseHandlers: Record<string, (result: unknown, ctx: CineMessageCon
     ctx.pausedRef.current = result;
     ctx.lastPauseAtRef.current = result ? performance.now() : -Infinity;
     ctx.setPosition(prev => {
+      if (prev.paused === result) return prev;
       const next = { ...prev, paused: result };
       ctx.positionRef.current = next;
       return next;
@@ -523,6 +524,37 @@ export interface CineSrcControllerOptions {
   setSpeed: (v: number) => void;
   setSegments: (segments: SkipSegment[]) => void;
   setCaptionStyle: (updater: (prev: CaptionStyle) => CaptionStyle) => void;
+}
+
+export function startCinePolling(send: (command: string) => void, isPaused: () => boolean, shouldSkip: () => boolean) {
+  let lastStatePoll = -Infinity;
+  let slow = false;
+  let timer: number;
+  const schedule = () => {
+    slow = isPaused();
+    timer = window.setTimeout(poll, slow ? 2000 : 200);
+  };
+  function poll() {
+    if (!shouldSkip()) {
+      const now = performance.now();
+      if (now - lastStatePoll >= 2000) {
+        send('getDuration');
+        send('getPaused');
+        lastStatePoll = now;
+      }
+      send('getCurrentTime');
+    }
+    schedule();
+  }
+  schedule();
+  return {
+    wake() {
+      if (!slow || isPaused()) return;
+      window.clearTimeout(timer);
+      schedule();
+    },
+    stop() { window.clearTimeout(timer); },
+  };
 }
 
 export function useCineSrcController(opts: CineSrcControllerOptions) {
@@ -757,12 +789,19 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       setSegments,
     };
 
+    // The initial paused flag is speculative. Keep fast startup and seeking
+    // until the iframe confirms a pause on a loaded episode.
+    const polling = startCinePolling(sendCommand,
+      () => pausedRef.current && Number.isFinite(lastPauseAtRef.current) && positionRef.current.duration > 0
+        && relativeJumpRef.current === undefined && performance.now() - seekStartedRef.current >= 1800,
+      () => endedRef.current || performance.now() - lastUpdateRef.current < 200);
     const onMessage = (event: MessageEvent) => {
       if (providerRef.current !== 'cinesrc' || event.source !== frameRef.current?.contentWindow || event.origin !== cineSrcOrigin) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data.type !== 'string') return;
       if (Object.hasOwn(cineMessageHandlers, data.type)) {
         cineMessageHandlers[data.type](data, cineCtx);
+        polling.wake();
       }
     };
 
@@ -770,21 +809,9 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
     const onFrameError = () => handleCineError({}, cineCtx);
     frame?.addEventListener('error', onFrameError);
     window.addEventListener('message', onMessage);
-    let lastStatePoll = -Infinity;
-    const poll = window.setInterval(() => {
-      const now = performance.now();
-      if (endedRef.current || now - lastUpdateRef.current < 200) return;
-      if (now - lastStatePoll >= 2000) {
-        sendCommand('getDuration');
-        sendCommand('getPaused');
-        lastStatePoll = now;
-      }
-      sendCommand('getCurrentTime');
-    }, 200);
-
     return () => {
       clearTimers();
-      clearInterval(poll);
+      polling.stop();
       frame?.removeEventListener('error', onFrameError);
       window.removeEventListener('message', onMessage);
     };

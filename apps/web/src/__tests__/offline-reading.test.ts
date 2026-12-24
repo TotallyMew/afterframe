@@ -1,11 +1,26 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { acknowledgeOfflineReading, clearOfflineReading, offlineReadingOwner, readOfflineReading, rememberReadingOwner, saveOfflineReading } from '../offline-reading';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { acknowledgeOfflineReading, clearOfflineReading, mirrorOfflineReading, offlineReadingOwner, readOfflineReading, rememberReadingOwner, saveOfflineReading } from '../offline-reading';
 import type { Reading } from '../library';
 
 const reading: Reading = { item: { id: 'manga', key: 'comic-manga', type: 'comic', title: 'Offline manga' }, chapter: 'chapter-1', label: 'Chapter 1', language: 'en', page: 4, listPage: 1, updated: 100 };
 afterEach(() => localStorage.clear());
 
 describe('offline reading ownership and reconnect queue', () => {
+  it('mirrors a library once while preserving newer device progress and pending writes', () => {
+    saveOfflineReading({ ...reading, updated: 200, page: 6 }, 7);
+    const pending = localStorage.getItem('afterframe.pendingPlayback.7');
+    const storage = Object.hasOwn(localStorage, 'setItem') ? localStorage : Object.getPrototypeOf(localStorage);
+    const writes = vi.spyOn(storage, 'setItem');
+    try {
+      mirrorOfflineReading([reading, ...Array.from({ length: 100 }, (_, i) =>
+        ({ ...reading, item: { ...reading.item, key: 'comic-' + i } }))], 7);
+      expect(writes).toHaveBeenCalledTimes(1);
+      expect(readOfflineReading('comic-99', 7)?.page).toBe(4);
+      expect(readOfflineReading(reading.item.key, 7)?.page).toBe(6);
+      expect(localStorage.getItem('afterframe.pendingPlayback.7')).toBe(pending);
+    } finally { writes.mockRestore(); }
+  });
+
   it('retains a device position and queues it for its original account across reloads', () => {
     rememberReadingOwner(7);
     saveOfflineReading(reading, 7);

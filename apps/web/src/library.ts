@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { canMarkCompleted, episodeKey, isAired, post, request, RequestError, type Comic, type Details, type Episode, type EpisodePosition, type Season, type Title } from './catalog';
 import type { ConfirmFn } from './ConfirmDialog';
 import type { MalEntry } from './library/mal-import';
-import { acknowledgeOfflineReading, clearOfflineReading, offlineReadingOwner, rememberReadingOwner, removeOfflineReading, saveOfflineReading } from './offline-reading';
+import { acknowledgeOfflineReading, clearOfflineReading, mirrorOfflineReading, offlineReadingOwner, rememberReadingOwner, removeOfflineReading, saveOfflineReading } from './offline-reading';
 
 export const watchStatuses = {
   watching: 'Watching',
@@ -512,11 +512,43 @@ export function resumeEntries(library: Library) {
     .sort(([, a], [, b]) => b.updated - a.updated);
 }
 
+function matchesResume(item: Title, key: string, value: Progress) {
+  return value.item.key === item.key && (item.type === 'movie'
+    ? (key === `${item.key}/cinesrc` || key === item.key)
+    : Boolean(value.episode && Number.isInteger(value.episode.season) && Number.isInteger(value.episode.number)) || key.startsWith(`${item.key}/`));
+}
+
 export function resumeFor(library: Library, item: Title) {
-  return resumeEntries(library).find(([key, value]) => value.item.key === item.key &&
-    (item.type === 'movie'
-      ? (key === `${item.key}/cinesrc` || key === item.key)
-      : Boolean(value.episode && Number.isInteger(value.episode.season) && Number.isInteger(value.episode.number)) || key.startsWith(`${item.key}/`)))?.[1];
+  return resumeEntries(library).find(([key, value]) => matchesResume(item, key, value))?.[1];
+}
+
+// Build once for the current view. Do not retain account data after a library
+// change or assume that guest entries will never be updated in place.
+export function indexLibraryProgress(library: Library) {
+  const counts = new Map<string, number>();
+  const seen = new Set<string>();
+  for (const key of Object.keys(library.watched)) {
+    const slash = key.indexOf('/');
+    if (slash < 1 || isSpecialEpisodeKey(key)) continue;
+    const normalized = normalizeEpisodeKey(key);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    const title = key.slice(0, slash);
+    counts.set(title, (counts.get(title) ?? 0) + 1);
+  }
+  const latest = new Map<string, Progress>();
+  for (const [key, entry] of Object.entries(library.progress)) {
+    if (isSpecialEpisodeKey(key) || isWatchedKey(library.watched, key)) continue;
+    const title = key.split('/', 1)[0];
+    const previous = latest.get(title);
+    if (!previous || entry.updated > previous.updated) latest.set(title, entry);
+  }
+  const entries = resumeEntries(library);
+  const resume = new Map<string, Progress>();
+  for (const [key, entry] of entries) {
+    if (!resume.has(entry.item.key) && matchesResume(entry.item, key, entry)) resume.set(entry.item.key, entry);
+  }
+  return { counts, latest, entries, resume };
 }
 
 export function progressPercent(entry: Progress) {
@@ -566,11 +598,11 @@ export function watchedEpisodeCount(item: Title, library: Library): { watched: n
   return { watched, total: item.totalEpisodes };
 }
 
-export function effectiveWatchStatus(item: SavedTitle, library: Library): WatchStatus {
+export function effectiveWatchStatus(item: SavedTitle, library: Library, counts?: Map<string, number>): WatchStatus {
   if (item.type !== 'comic') {
     if (item.watchStatus === 'completed' || (item.type === 'movie' && library.watched[item.key])) return 'completed';
     if (item.watchStatus) return item.watchStatus;
-    if (item.type === 'tv' && watchedEpisodeCount(item, library).watched > 0) return 'watching';
+    if (item.type === 'tv' && (counts ? counts.has(item.key) : watchedEpisodeCount(item, library).watched > 0)) return 'watching';
   }
   return item.watchStatus ?? 'planned';
 }
@@ -768,12 +800,10 @@ export function computeLibraryStats(
   };
 }
 
-export function titleCoverage(item: Title, library: Library) {
+export function titleCoverage(item: Title, library: Library, index = indexLibraryProgress(library)) {
   if (library.watched[item.key] || library.saved[item.key]?.watchStatus === 'completed') return 100;
-  const prefix = `${item.key}/`;
-  const completeEpisodes = countUniqueRegularWatchedEpisodes(item.key, library.watched);
-  const latest = Object.entries(library.progress).filter(([key]) => !isWatchedKey(library.watched, key) && !isSpecialEpisodeKey(key) && (key === item.key || key.startsWith(prefix)))
-    .sort(([, a], [, b]) => b.updated - a.updated)[0]?.[1];
+  const completeEpisodes = index.counts.get(item.key) ?? 0;
+  const latest = index.latest.get(item.key);
   const partial = latest ? progressPercent(latest) : 0;
   const total = item.totalEpisodes;
   if (item.type === 'tv' && total && (completeEpisodes || partial)) return Math.max(1, Math.min(100, Math.floor((completeEpisodes + partial / 100) / total * 100)));
@@ -1136,7 +1166,7 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       ? { saved: {}, watched: {}, ratings: {}, progress: {}, preferences: {}, reading: {}, history: {}, notifications: {}, subtitles: {}, folders: {}, notes: {}, rewatches: {}, smartFolders: {}, ...library }
       : guestLibrary();
     rememberReadingOwner(account?.id ?? null);
-    for (const entry of Object.values(fullLibrary.reading)) saveOfflineReading(entry, account?.id ?? null, false);
+    mirrorOfflineReading(Object.values(fullLibrary.reading), account?.id ?? null);
     setSession({ account, library: fullLibrary });
     setState(account ? 'account' : 'guest');
     setError('');
@@ -2325,15 +2355,19 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       let totalImported = 0;
       let skipped = 0;
       let latestLibrary: Partial<Library> = sessionRef.current.library;
-      for (const batch of batches) {
+      for (const [index, batch] of batches.entries()) {
         if (identity.current !== owner.id) throw new Error('Your signed-in account changed. Review the import again.');
-        const result = await post<{ ok: boolean; totalImported: number; skipped: number; library: Partial<Library> }>(
+        const includeLibrary = index === batches.length - 1;
+        const result = await post<{ ok: boolean; totalImported: number; skipped: number; library?: Partial<Library> }>(
           endpoint,
-          { accountId: owner.id, library: batch },
+          { accountId: owner.id, library: batch, includeLibrary },
         );
         totalImported += result.totalImported;
         skipped += result.skipped;
-        latestLibrary = result.library;
+        if (includeLibrary) {
+          if (!result.library) throw new Error('Could not confirm the imported library. Refresh to check your saved titles.');
+          latestLibrary = result.library;
+        }
       }
       if (identity.current === owner.id) {
         applyAccount(owner, latestLibrary);

@@ -158,15 +158,20 @@ const sessionAccount = db.prepare(
    FROM sessions JOIN accounts ON accounts.id = sessions.account_id
    WHERE token_hash = ? AND expires > ?`);
 const listLibrary = db.prepare('SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY rowid',
-  'SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY sequence');
-const listVersions = db.prepare('SELECT kind, key, updated FROM playback_versions WHERE account_id = ?');
-const libraryUsage = db.prepare(
-  "SELECT COUNT(*) AS total, COALESCE(SUM(length(value)), 0) AS bytes FROM library WHERE account_id = ? AND kind <> 'notifications'",
-  "SELECT COUNT(*) AS total, COALESCE(SUM(octet_length(value)), 0) AS bytes FROM library WHERE account_id = ? AND kind <> 'notifications'");
-const libraryEtagStats = db.prepare(
-  'SELECT COUNT(*) AS total, COALESCE(SUM(length(value)), 0) AS bytes, COALESCE(MAX(rowid), 0) AS max_seq FROM library WHERE account_id = ?',
-  'SELECT COUNT(*) AS total, COALESCE(SUM(octet_length(value)), 0) AS bytes, COALESCE(MAX(sequence), 0) AS max_seq FROM library WHERE account_id = ?');
-const versionEtagStats = db.prepare('SELECT COUNT(*) AS total, COALESCE(MAX(updated), 0) AS max_upd, COALESCE(SUM(updated), 0) AS sum_upd FROM playback_versions WHERE account_id = ?');
+  'SELECT kind, key, value, sequence FROM library WHERE account_id = ?');
+const libraryUsage = db.prepare('SELECT total, bytes FROM library_usage WHERE account_id = ?');
+// Read the quota and validators from the same snapshot. Notifications affect
+// the validator but are excluded from the user's storage quota.
+function accountSummarySql(sequence) {
+  return `SELECT u.total, u.bytes, v.*, r.account_id AS recovery_id, r.expires,
+    (SELECT COUNT(*) FROM sessions WHERE account_id = ? AND expires > ?) AS session_count,
+    (SELECT MAX(${sequence}) FROM library WHERE account_id = ?) AS max_seq
+    FROM (SELECT COUNT(*) AS versions, MAX(updated) AS max_upd, SUM(updated) AS sum_upd
+      FROM playback_versions WHERE account_id = ?) v
+    LEFT JOIN library_usage u ON u.account_id = ?
+    LEFT JOIN recovery_codes r ON r.account_id = ?`;
+}
+const accountSummary = db.prepare(accountSummarySql('rowid'), accountSummarySql('sequence'));
 const prunePlaybackVersions = db.prepare(
   'DELETE FROM playback_versions WHERE rowid IN (SELECT rowid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC LIMIT -1 OFFSET ?)',
   'DELETE FROM playback_versions WHERE ctid IN (SELECT ctid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC OFFSET ?)');
@@ -174,14 +179,17 @@ const setEntry = db.prepare('INSERT INTO library (account_id, kind, key, value) 
 const removeEntry = db.prepare('DELETE FROM library WHERE account_id = ? AND kind = ? AND key = ?');
 const getEntry = db.prepare('SELECT value FROM library WHERE account_id = ? AND kind = ? AND key = ?');
 // Start with the requested keys so a deleted entry still returns its revision.
-function prepareRevisions(values) {
-  return db.prepare(`WITH wanted(kind, key) AS (VALUES ${values})
-    SELECT w.kind, l.value, v.updated FROM wanted w
+function revisionSql(keys) {
+  return `WITH wanted(kind, key) AS (${keys})
+    SELECT w.kind, w.key, l.value, v.updated FROM wanted w
     LEFT JOIN library l ON l.account_id = ? AND l.kind = w.kind AND l.key = w.key
-    LEFT JOIN playback_versions v ON v.account_id = ? AND v.kind = w.kind AND v.key = w.key`);
+    LEFT JOIN playback_versions v ON v.account_id = ? AND v.kind = w.kind AND v.key = w.key`;
 }
-const singleRevision = prepareRevisions('(?, ?)');
-const playbackRevisions = prepareRevisions("('progress', ?), ('history', ?)");
+const singleRevision = db.prepare(revisionSql('VALUES (?, ?)'));
+const playbackRevisions = db.prepare(revisionSql("VALUES ('progress', ?), ('history', ?)"));
+const importRevisions = db.prepare(
+  revisionSql("SELECT json_extract(value, '$.kind'), json_extract(value, '$.key') FROM json_each(?)"),
+  revisionSql('SELECT kind, key FROM jsonb_to_recordset(?::jsonb) AS entries(kind text, key text)'));
 const clearKindEntries = db.prepare('DELETE FROM library WHERE account_id = ? AND kind = ?');
 const clearKindVersions = db.prepare('DELETE FROM playback_versions WHERE account_id = ? AND kind = ?');
 const listAccountNotifications = db.prepare("SELECT key, value FROM library WHERE account_id = ? AND kind = 'notifications'");
@@ -294,9 +302,13 @@ export async function currentAccount(request, response = null) {
   };
 }
 
-async function buildAccountPayload(accountRow) {
+async function buildAccountPayload(accountRow, summary = null) {
   const now = Date.now();
-  const [usage, recovery, sessionsCount] = await Promise.all([
+  const [usage, recovery, sessionsCount] = summary ? [
+    summary,
+    summary.recovery_id == null ? null : summary,
+    { total: summary.session_count },
+  ] : await Promise.all([
     libraryUsage.get(accountRow.id),
     getRecoveryMeta.get(accountRow.id),
     countAccountSessions.get(accountRow.id, now),
@@ -328,7 +340,11 @@ async function buildAccountPayload(accountRow) {
 
 export async function readLibrary(id) {
   const result = Object.fromEntries(['saved', 'progress', 'reading', 'ratings', 'skips', 'subtitles', 'watched', 'preferences', 'history', 'notifications', 'folders', 'notes', 'rewatches', 'smartFolders'].map(kind => [kind, Object.create(null)]));
-  for (const row of await listLibrary.all(id)) {
+  // PostgreSQL can spill several MB per read when sorting wide JSON rows.
+  // The driver already materializes the array, so sort its references in place.
+  const rows = await listLibrary.all(id);
+  if (rows[0]?.sequence != null) rows.sort((a, b) => Number(a.sequence) - Number(b.sequence));
+  for (const row of rows) {
     if (Object.hasOwn(result, row.kind)) result[row.kind][row.key] = JSON.parse(row.value);
   }
   return result;
@@ -1020,23 +1036,22 @@ function getAttemptCount(key, now) {
   return entry.count;
 }
 
-async function computeAccountEtag(account) {
-  const [libStats, verStats, notifRows] = await Promise.all([
-    libraryEtagStats.get(account.id),
-    versionEtagStats.get(account.id),
-    listAccountNotifications.all(account.id),
-  ]);
+function computeAccountEtag(account, stats, notifRows) {
   const recMeta = `${account.recoveryCode?.active ? 1 : 0}:${account.recoveryCode?.expiresAt ?? 0}`;
   const hash = createHash('sha256')
-    .update(`${account.id}:${account.username}:${account.displayName ?? ''}:${account.avatarColor ?? ''}:${account.sessionCount ?? 1}:${recMeta}:${libStats?.total || 0}:${libStats?.bytes || 0}:${libStats?.max_seq || 0}:${verStats?.total || 0}:${verStats?.max_upd || 0}:${verStats?.sum_upd || 0}`);
+    .update(`${account.id}:${account.username}:${account.displayName ?? ''}:${account.avatarColor ?? ''}:${account.sessionCount ?? 1}:${recMeta}:${stats.total || 0}:${stats.bytes || 0}:${stats.max_seq || 0}:${stats.versions || 0}:${stats.max_upd || 0}:${stats.sum_upd || 0}`);
   for (const row of notifRows) hash.update(`|${row.key}:${row.value}`);
   return `W/"${hash.digest('hex').slice(0, 16)}"`;
 }
 
 async function handleGetAccount(request, account) {
   if (!account) return { code: 200, body: { account: null, library: null } };
-  const payload = await buildAccountPayload(account);
-  const etag = await computeAccountEtag(payload);
+  const [stats, notifications] = await Promise.all([
+    accountSummary.get(account.id, Date.now(), account.id, account.id, account.id, account.id),
+    listAccountNotifications.all(account.id),
+  ]);
+  const payload = await buildAccountPayload(account, stats);
+  const etag = computeAccountEtag(payload, stats, notifications);
   const validators = request.headers?.['if-none-match']?.split(',').map(v => v.trim().replace(/^W\//, ''));
   const headers = { etag, 'cache-control': 'private, no-cache' };
   if (validators?.includes('*') || validators?.includes(etag.slice(2))) {
@@ -1547,23 +1562,19 @@ function planSingleImportOp({ kind, key, entry }, state) {
   planVersionedImportOp(composite, kind, key, entry, existing, state);
 }
 
-function planLibraryImport(validOps, existingRows, existingVersionRows, now, counts) {
+function planLibraryImport(validOps, existingRows, usage, now, counts) {
   const existingMap = new Map();
   const byteMap = new Map();
-  let rowCount = 0;
-  let totalBytes = 0;
+  const versionMap = new Map();
+  const rowCount = Number(usage?.total ?? 0);
+  const totalBytes = Number(usage?.bytes ?? 0);
   for (const row of existingRows) {
     const composite = `${row.kind}\0${row.key}`;
+    if (row.updated != null) versionMap.set(composite, Number(row.updated));
+    if (row.value == null) continue;
     existingMap.set(composite, JSON.parse(row.value));
-    if (row.kind !== 'notifications') {
-      const size = Buffer.byteLength(row.value, 'utf8');
-      rowCount++;
-      totalBytes += size;
-      byteMap.set(composite, size);
-    }
+    byteMap.set(composite, Buffer.byteLength(row.value, 'utf8'));
   }
-  const versionMap = new Map();
-  for (const row of existingVersionRows) versionMap.set(`${row.kind}\0${row.key}`, Number(row.updated));
   const state = { existingMap, byteMap, versionMap, rowCount, totalBytes, now, counts, writes: [], skipped: 0, totalImported: 0 };
   for (const op of validOps) planSingleImportOp(op, state);
   return state;
@@ -1590,16 +1601,16 @@ async function handleLibraryImport(account, body) {
   let skipped = initialSkipped;
   await db.transaction(async () => {
     await db.lockAccount(account.id);
-    const [existingRows, existingVersionRows] = await Promise.all([
-      listLibrary.all(account.id),
-      listVersions.all(account.id),
-    ]);
-    const plan = planLibraryImport(validOps, existingRows, existingVersionRows, Date.now(), counts);
+    const keys = JSON.stringify(validOps.map(({ kind, key }) => ({ kind, key })));
+    const existingRows = await importRevisions.all(keys, account.id, account.id);
+    const usage = await libraryUsage.get(account.id);
+    const plan = planLibraryImport(validOps, existingRows, usage, Date.now(), counts);
     totalImported = plan.totalImported;
     skipped += plan.skipped;
     await applyImportWrites(account.id, plan.writes);
   });
-  return { code: 200, body: { ok: true, imported: counts, totalImported, skipped, library: await readLibrary(account.id) } };
+  const library = body.includeLibrary === false ? undefined : await readLibrary(account.id);
+  return { code: 200, body: { ok: true, imported: counts, totalImported, skipped, library } };
 }
 
 async function handleMarkEpisodes(account, body) {

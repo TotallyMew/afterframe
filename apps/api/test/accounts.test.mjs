@@ -31,7 +31,8 @@ test('paired playback validates both entries, preserves newer progress and appli
   const accountId = created.body.account.id;
   const headers = { cookie: res.cookie };
   const post = data => accountApi({ method: 'POST', headers }, makeRes(), '/api/account/library', { accountId, ...data });
-  const read = async () => (await accountApi({ method: 'GET', headers }, makeRes(), '/api/account')).body.library;
+  const load = () => accountApi({ method: 'GET', headers }, makeRes(), '/api/account');
+  const read = async () => (await load()).body.library;
   const item = { key: 'tv-42', type: 'tv', id: 42, title: 'Test' };
   const key = 'tv-42/cinesrc-s1e1';
   const at = Date.now() - 5000;
@@ -47,12 +48,19 @@ test('paired playback validates both entries, preserves newer progress and appli
   const first = await read();
   assert.equal(first.progress[key].time, 23);
   assert.equal(first.history[history.key].coverage, 22);
+  const snapshot = await load();
+  assert.equal(snapshot.body.account.storage.rows, 2);
+  assert.equal(snapshot.body.account.storage.bytes,
+    Buffer.byteLength(JSON.stringify(first.progress[key])) + Buffer.byteLength(JSON.stringify(first.history[history.key])));
+  const unchanged = await accountApi({ method: 'GET', headers: { ...headers, 'if-none-match': snapshot.headers.etag } }, makeRes(), '/api/account');
+  assert.equal(unchanged.code, 304);
   await post({ ...progress, value: null, at: at + 1000 });
   const next = { ...history, at: at + 2000, value: { ...history.value, updated: at + 2000, coverage: 25 } };
   assert.equal((await post({ playback: [progress, next] })).body.stale, true);
   const latest = await read();
   assert.equal(latest.progress[key], undefined);
   assert.equal(latest.history[history.key].coverage, 25);
+  assert.equal((await load()).body.account.storage.rows, 1);
 });
 
 test('signup recovery code, profile customization, username rename, sessions, clear-library, and synced reader preferences', async () => {

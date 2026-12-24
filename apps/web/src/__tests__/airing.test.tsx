@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiringSchedulePage } from '../AiringSchedule';
 import { airingCountdown, airingWeek, localDayKey } from '../airing';
@@ -8,6 +8,22 @@ import type { LibraryControls } from '../library';
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Weekly airing schedule', () => {
+  it('skips hidden refreshes and catches up only once when shown again', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ results: [] }));
+    try {
+      await act(async () => { render(<AiringSchedulePage type="tv" />); });
+      hidden.mockReturnValue(true);
+      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(15 * 60_000); });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      hidden.mockReturnValue(false);
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally { cleanup(); vi.useRealTimers(); }
+  });
+
   it('keeps seven real day headers and matching entry placeholders in the selected loading layout', async () => {
     let finish!: (response: Response) => void;
     vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise(resolve => { finish = resolve; }));

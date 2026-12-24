@@ -27,13 +27,36 @@ export function readOfflineReading(key: string, owner = offlineReadingOwner()): 
   return entry?.item?.key === key && Number.isFinite(entry.page) && entry.page >= 1 ? entry : undefined;
 }
 
-/** Device-only journal; account writes are replayed only after session verification. */
-export function saveOfflineReading(entry: Reading, owner: number | null, pending = true) {
-  const entries = readEntries(owner);
-  if ((entries[entry.item.key]?.updated ?? 0) > entry.updated) return true;
+function mergeReading(entries: Record<string, Reading>, entry: Reading) {
   const previous = entries[entry.item.key];
+  if ((previous?.updated ?? 0) > entry.updated) return undefined;
   if (previous?.chapterMarks || entry.chapterMarks) entry = { ...entry, chapterMarks: { ...previous?.chapterMarks, ...entry.chapterMarks } };
   entries[entry.item.key] = entry;
+  return entry;
+}
+
+/** Mirror a verified library in one pass without touching pending device edits. */
+export function mirrorOfflineReading(readings: Reading[], owner: number | null) {
+  if (!readings.length) return;
+  const entries = readEntries(owner);
+  let changed = false;
+  for (const entry of readings) {
+    if (mergeReading(entries, entry)) changed = true;
+  }
+  if (!changed) return;
+  try {
+    localStorage.setItem(`afterframe.offlineReading.${suffix(owner)}`, JSON.stringify(entries));
+  } catch {
+    // On devices close to quota, keep the individual updates that still fit.
+    for (const entry of readings) saveOfflineReading(entry, owner, false);
+  }
+}
+
+/** Device-only journal; account writes are replayed only after session verification. */
+export function saveOfflineReading(reading: Reading, owner: number | null, pending = true) {
+  const entries = readEntries(owner);
+  const entry = mergeReading(entries, reading);
+  if (!entry) return true;
   try {
     localStorage.setItem(`afterframe.offlineReading.${suffix(owner)}`, JSON.stringify(entries));
     if (pending && owner !== null) {

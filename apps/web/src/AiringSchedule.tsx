@@ -89,9 +89,30 @@ export function AiringSchedulePage({ type, controls }: Readonly<{ type: 'anime' 
   const to = week.end.getTime() / 1000;
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30000);
-    const refresh = window.setInterval(() => setRetry(value => value + 1), 5 * 60000);
-    return () => { clearInterval(timer); clearInterval(refresh); };
+    let timer: number | undefined;
+    let lastRefresh = Date.now();
+    const tick = () => {
+      if (document.hidden) return;
+      const time = Date.now();
+      setNow(time);
+      if (time - lastRefresh >= 5 * 60000) {
+        lastRefresh = time;
+        setRetry(value => value + 1);
+      }
+    };
+    const visibility = () => {
+      window.clearInterval(timer);
+      if (!document.hidden) {
+        tick();
+        timer = window.setInterval(tick, 30000);
+      }
+    };
+    visibility();
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', visibility);
+    };
   }, []);
 
   const lastScopeKey = useRef('');
@@ -131,7 +152,7 @@ export function AiringSchedulePage({ type, controls }: Readonly<{ type: 'anime' 
     if (mode === 'week' && container && column) container.scrollLeft = column.offsetLeft - container.offsetLeft;
   }, [from, data, mode]);
 
-  const libraryKeys = new Set(controls ? [...Object.keys(controls.library.saved), ...Object.keys(controls.library.watched), ...Object.keys(controls.library.progress)].map(key => key.split('/')[0]) : []);
+  const libraryKeys = new Set(libraryOnly && controls ? [...Object.keys(controls.library.saved), ...Object.keys(controls.library.watched), ...Object.keys(controls.library.progress)].map(key => key.split('/')[0]) : []);
   const visible = [...(data ?? [])].filter(entry => !libraryOnly || libraryKeys.has((entry.catalog || '').replace('/', '-'))).sort((a, b) => a.airingAt - b.airingAt || a.title.localeCompare(b.title));
   const next = visible.find(entry => entry.timeKnown && entry.airingAt * 1000 > now)?.id;
   const groups = new Map(week.days.map(date => [localDayKey(date), [] as AiringEntry[]]));

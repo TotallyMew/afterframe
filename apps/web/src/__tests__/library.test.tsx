@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider, useConfirm } from '../ConfirmDialog';
-import { clearGuestLibrary, guestSummary, isWatchedKey, resumeEntries, resumeFor, titleCoverage, useLibrary, watchedEpisodeCount } from '../library';
+import { clearGuestLibrary, guestSummary, indexLibraryProgress, isWatchedKey, resumeEntries, resumeFor, titleCoverage, useLibrary, watchedEpisodeCount } from '../library';
 import { clearPendingPlayback, readOfflineReading, removeOfflineReading, saveOfflineReading } from '../offline-reading';
 import type { Title } from '../catalog';
 
@@ -71,14 +71,16 @@ describe('useLibrary and ConfirmProvider', () => {
   it('batches large imports and preserves guest data if a later batch skips an entry', async () => {
     localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleMovie.key]: { ...sampleMovie, added: 1 } }));
     const sizes: number[] = [];
+    const snapshots: boolean[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       if (String(input) === '/api/account/import') {
         const body = String(init?.body);
         expect(new TextEncoder().encode(body).length).toBeLessThan(2_097_152);
         const count = Object.keys(JSON.parse(body).library.saved).length;
         sizes.push(count);
+        snapshots.push(JSON.parse(body).includeLibrary);
         const skipped = sizes.length === 2 ? 1 : 0;
-        return Response.json({ ok: true, totalImported: count - skipped, skipped, library: {} });
+        return Response.json({ ok: true, totalImported: count - skipped, skipped, library: snapshots.at(-1) ? {} : undefined });
       }
       return Response.json({ account: { id: 31, username: 'reader' }, library: {} });
     });
@@ -91,6 +93,7 @@ describe('useLibrary and ConfirmProvider', () => {
       expect(await result.current.importLibrary({ saved }, { clearGuest: true })).toEqual({ totalImported: 5099, skipped: 1 });
     });
     expect(sizes.length).toBeGreaterThan(1);
+    expect(snapshots).toEqual(sizes.map((_, index) => index === sizes.length - 1));
     expect(sizes.every(size => size <= 5000)).toBe(true);
     expect(guestSummary().saved).toBe(1);
   });
@@ -148,6 +151,23 @@ describe('useLibrary and ConfirmProvider', () => {
     }, progress: { 'tv-99/s0e3': { item, time: 100, duration: 200, updated: 2, ranges: [[0, 100]] as [number, number][] } }, ratings: {}, reading: {}, history: {}, notifications: {}, preferences: {} };
     expect(watchedEpisodeCount(item, library)).toEqual({ watched: 1, total: 2 });
     expect(titleCoverage(item, library)).toBe(50);
+  });
+
+  it('scans a large watched list a constant number of times across title cards and preserves resume positions', () => {
+    let scans = 0;
+    const items = Array.from({ length: 200 }, (_, i) => ({ ...sampleSeries, key: 'tv-' + i, totalEpisodes: 40 }));
+    const watched = new Proxy(Object.fromEntries(items.flatMap(item =>
+      Array.from({ length: 35 }, (_, i) => [item.key + '/s1e' + (i + 1), { item, updated: 1 }]))),
+    { ownKeys: obj => { scans++; return Reflect.ownKeys(obj); } });
+    const progress = { item: items[0], time: 100, duration: 200, updated: 2, ranges: [[0, 100]] as [number, number][] };
+    const library = { saved: {}, watched, progress: { 'tv-0/s1e36': progress }, ratings: {}, reading: {}, history: {}, notifications: {}, preferences: {} };
+    const index = indexLibraryProgress(library);
+    for (const item of items) {
+      expect(index.counts.get(item.key)).toBe(35);
+      expect(titleCoverage(item, library, index)).toBe(item === items[0] ? 88 : 87);
+    }
+    expect(index.resume.get('tv-0')).toBe(progress);
+    expect(scans).toBeLessThanOrEqual(2);
   });
 
   beforeEach(() => {

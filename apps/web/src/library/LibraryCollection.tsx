@@ -11,8 +11,8 @@ import { ActionLink, Artwork, Icon, MediaCard, ReleaseStatus, Shelf, tmdbImageSe
 import { ComicCard, readerHref } from '../ComicCard';
 import { EmptyState } from '../EmptyState';
 import {
-  effectiveWatchStatus, progressPercent, readingStatuses, resumeEntries, resumeFor, savedRating, titleCoverage,
-  watchedEpisodeCount, watchStatuses, type LibraryControls, type SavedTitle, type WatchStatus,
+  effectiveWatchStatus, indexLibraryProgress, progressPercent, readingStatuses, savedRating, titleCoverage,
+  watchStatuses, type LibraryControls, type Progress, type SavedTitle, type WatchStatus,
 } from '../library';
 import { useToast } from '../Toast';
 import { AfSelect, FilterPopover, ViewToggle } from '../UiControls';
@@ -297,10 +297,10 @@ function formatGridMetaLine(
   return [item.year, item.genre || videoKindLabel(item)].filter(Boolean).join(' · ');
 }
 
-function resolveLibraryPlayHref(item: VideoSaved, library: LibraryControls['library']): string {
+function resolveLibraryPlayHref(item: VideoSaved, resume?: Progress): string {
   const isArchive = Boolean(item.archiveId) || !Number.isSafeInteger(item.id) || !/^(movie|tv)-\d+$/.test(item.key);
   if (isArchive) return playerHref(`edition/${encodeURIComponent(item.key)}/watch`);
-  if (item.type === 'tv') return playHref(item, resumeFor(library, item)?.episode ?? { season: 1, number: 1 });
+  if (item.type === 'tv') return playHref(item, resume?.episode ?? { season: 1, number: 1 });
   return playHref(item);
 }
 
@@ -417,6 +417,7 @@ function LibraryGridCard({
 
 function LibraryListRow({
   item,
+  resume,
   mode,
   status,
   score,
@@ -431,6 +432,7 @@ function LibraryListRow({
   onStatusChange,
 }: Readonly<{
   item: SavedTitle;
+  resume?: Progress;
   mode: 'video' | 'reading';
   status: WatchStatus;
   score: number;
@@ -514,8 +516,8 @@ function LibraryListRow({
           onChange={value => void controls.rate(item, Number(value))}
         />
         <FolderPickerPopover itemKey={item.key} itemTitle={item.title} controls={controls} compact />
-        {(item.type === 'tv' || (item.type === 'movie' && (isMoviePlayable(item) || Boolean(resumeFor(controls.library, item))))) && (
-          <a className="af-icon-button" href={resolveLibraryPlayHref(item, controls.library)} aria-label={`Play ${item.title}`} title="Play">
+        {(item.type === 'tv' || (item.type === 'movie' && (isMoviePlayable(item) || Boolean(resume)))) && (
+          <a className="af-icon-button" href={resolveLibraryPlayHref(item, resume)} aria-label={`Play ${item.title}`} title="Play">
             <Icon name="play" />
           </a>
         )}
@@ -601,7 +603,7 @@ function LibraryActiveQueue({
 }: Readonly<{
   showActiveQueue: boolean;
   mode: 'video' | 'reading';
-  resumeList: ReturnType<typeof resumeEntries>;
+  resumeList: ReturnType<typeof indexLibraryProgress>['entries'];
   readingList: LibraryControls['library']['reading'][string][];
   controls: LibraryControls;
   notify: ReturnType<typeof useToast>['notify'];
@@ -820,6 +822,7 @@ function LibraryControlsToolbar({
 
 function LibraryItemsDisplay({
   items,
+  index,
   viewMode,
   mode,
   activeFolderName,
@@ -836,6 +839,7 @@ function LibraryItemsDisplay({
   onStatusChange,
 }: Readonly<{
   items: SavedTitle[];
+  index: ReturnType<typeof indexLibraryProgress>;
   viewMode: 'grid' | 'list';
   mode: 'video' | 'reading';
   activeFolderName?: string;
@@ -870,7 +874,7 @@ function LibraryItemsDisplay({
             status={statusMap.get(item.key) ?? 'planned'}
             score={savedRating(library.ratings[item.key])}
             pct={progressMap.get(item.key) ?? 0}
-            epInfo={item.type === 'tv' ? watchedEpisodeCount(item, library) : null}
+            epInfo={item.type === 'tv' ? { watched: index.counts.get(item.key) ?? 0, total: item.totalEpisodes } : null}
             itemFolders={foldersForItem(item.key)}
             labels={labels}
             controls={controls}
@@ -892,7 +896,8 @@ function LibraryItemsDisplay({
           status={statusMap.get(item.key) ?? 'planned'}
           score={savedRating(library.ratings[item.key])}
           pct={progressMap.get(item.key) ?? 0}
-          epInfo={item.type === 'tv' ? watchedEpisodeCount(item, library) : null}
+          epInfo={item.type === 'tv' ? { watched: index.counts.get(item.key) ?? 0, total: item.totalEpisodes } : null}
+          resume={index.resume.get(item.key)}
           itemFolders={foldersForItem(item.key)}
           labels={labels}
           statusOptions={statusOptions}
@@ -1005,17 +1010,20 @@ function buildLibraryData(
   const activeSmartId = lookup('smart');
   const activeFolder = activeFolderId ? folders[activeFolderId] : undefined;
   const activeSmartFolder = activeSmartId ? smartFolders[activeSmartId] : undefined;
+  const index = mode === 'video' || activeFolder ? indexLibraryProgress(library)
+    : { counts: new Map<string, number>(), latest: new Map<string, Progress>(), resume: new Map<string, Progress>(), entries: [] };
+  const ranks = new Map(activeFolder?.items.map((key, rank) => [key, rank]));
   let pool: SavedTitle[];
   if (activeFolder) {
-    pool = allSaved.filter(item => activeFolder.items.includes(item.key));
+    pool = allSaved.filter(item => ranks.has(item.key));
   } else if (activeSmartFolder) {
-    pool = saved.filter(item => matchesSmartFolder(item, library, activeSmartFolder.rules));
+    pool = saved.filter(item => matchesSmartFolder(item, library, activeSmartFolder.rules, index.counts));
   } else {
     pool = saved;
   }
 
-  const progressMap = new Map(pool.map(item => [item.key, item.type === 'comic' ? 0 : titleCoverage(item, library)]));
-  const statusMap = new Map(pool.map(item => [item.key, effectiveWatchStatus(item, library)]));
+  const progressMap = new Map(pool.map(item => [item.key, item.type === 'comic' ? 0 : titleCoverage(item, library, index)]));
+  const statusMap = new Map(pool.map(item => [item.key, effectiveWatchStatus(item, library, index.counts)]));
   const { type, format, genre, rating, coverage, after, before, query, sort } = Object.fromEntries(
     ['type', 'format', 'genre', 'rating', 'coverage', 'after', 'before', 'query', 'sort'].map(key => [key, lookup(key)]),
   );
@@ -1036,16 +1044,17 @@ function buildLibraryData(
     statusMap,
   });
   const items = activeFolder?.ranked && !sort
-    ? [...filtered].sort((a, b) => activeFolder.items.indexOf(a.key) - activeFolder.items.indexOf(b.key))
+    ? [...filtered].sort((a, b) => ranks.get(a.key)! - ranks.get(b.key)!)
     : sortLibraryItems(filtered, sort, library.ratings, progressMap, statusMap);
   const moreCount = ['after', 'before', 'rating', 'coverage'].filter(key => Boolean(lookup(key))).length;
-  const resumeList = mode === 'video' ? resumeEntries(library).slice(0, 8) : [];
+  const resumeList = mode === 'video' ? index.entries.slice(0, 8) : [];
   const readingList = mode === 'reading' ? Object.values(library.reading).sort((a, b) => b.updated - a.updated).slice(0, 8) : [];
   const showActiveQueue = !activeFolderId && !activeSmartId && (!activeStatus || activeStatus === 'watching');
   const isEmpty = !saved.length && !resumeList.length && !readingList.length && !Object.keys(folders).length;
 
   return {
     allSaved,
+    index,
     folders,
     activeStatus,
     activeFolderId,
@@ -1131,7 +1140,7 @@ export function LibraryCollection({
   const { library } = controls;
   const labels = mode === 'reading' ? readingStatuses : watchStatuses;
   const statusOptions = useMemo(() => statusOrder.map(value => ({ value, label: labels[value] })), [labels]);
-  const derived = buildLibraryData(library, mode, filters);
+  const derived = useMemo(() => buildLibraryData(library, mode, filters), [library, mode, filters]);
   const allSavedKeys = useMemo(() => new Set(derived.allSaved.map(item => item.key)), [derived.allSaved]);
   const foldersByItem = useMemo(() => indexFoldersByItem(derived.folders), [derived.folders]);
   const foldersForItem = (itemKey: string) => foldersByItem.get(itemKey) ?? [];
@@ -1161,6 +1170,7 @@ export function LibraryCollection({
 
       <SmartFolderBar
         mode={mode}
+        counts={derived.index.counts}
         allSaved={derived.allSaved}
         activeSmartId={derived.activeSmartId}
         onSelectSmart={smart => applyLiveFilter(formRef.current, true, { smart, folder: '' })}
@@ -1228,6 +1238,7 @@ export function LibraryCollection({
 
       <LibraryItemsDisplay
         items={derived.items}
+        index={derived.index}
         viewMode={viewMode}
         mode={mode}
         activeFolderName={derived.activeFolder?.name}

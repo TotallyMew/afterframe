@@ -116,7 +116,9 @@ test('idle trimming releases persisted metadata but retains failed writes and me
     return { unref() {} };
   });
   const rows = new Map();
+  let queries = 0;
   t.mock.method(pg.Pool.prototype, 'query', async (sql, params) => {
+    queries++;
     if (sql.includes('INSERT INTO afterframe_metadata')) {
       if (params[0] === 'basic:failed') throw new Error('Write failed');
       rows.set(params[0], { payload: JSON.parse(params[1]), expires_at: params[2] });
@@ -133,8 +135,10 @@ test('idle trimming releases persisted metadata but retains failed writes and me
     const data = 'x'.repeat(800_000);
     for (const key of ['basic:failed', 'local-only', 'basic:stored']) await cache.cacheMetadata(key, 60_000, () => data);
     await new Promise(resolve => setImmediate(resolve));
+    const beforeIdle = queries;
     tick();
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(queries, beforeIdle, 'an idle trim needs no SQL');
     assert.equal(cache.peekMetadata('basic:failed')?.length, data.length);
     assert.equal(cache.peekMetadata('local-only')?.length, data.length);
     assert.equal(cache.peekMetadata('basic:stored'), undefined);
@@ -144,6 +148,30 @@ test('idle trimming releases persisted metadata but retains failed writes and me
     stop();
     await cache.closeMetadataPool();
   }
+});
+
+test('refresh skips payload reads and fetches even null stale fallbacks only after upstream failure', async t => {
+  const previous = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgres://localhost/unused';
+  const cache = await import('../catalog/metadata.mjs?stale-test');
+  if (previous === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = previous;
+  t.after(() => cache.closeMetadataPool());
+  const reads = [];
+  t.mock.method(pg.Pool.prototype, 'query', async (sql, params) => {
+    if (!sql.startsWith('SELECT payload')) return { rows: [] };
+    reads.push(sql);
+    if (sql.includes('expires_at >')) return { rows: [] };
+    return { rows: [{ payload: params[0] === 'basic:missing' ? null : 'old' }] };
+  });
+  const fail = () => { throw new Error('offline'); };
+  assert.equal(await cache.cacheMetadata('basic:force', 1, () => 'new', true), 'new');
+  assert.equal(reads.length, 0);
+  assert.equal(await cache.cacheMetadata('basic:expired', 1, () => 'new'), 'new');
+  assert.equal(reads.length, 1);
+  assert.match(reads[0], /expires_at >/);
+  assert.equal(await cache.cacheMetadata('basic:offline', 1, fail), 'old');
+  assert.equal(await cache.cacheMetadata('basic:missing', 1, fail, true), null);
 });
 
 test('comic transcript file is cached by mtime and reloads when updated', async t => {

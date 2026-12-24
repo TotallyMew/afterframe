@@ -32,10 +32,10 @@ export const SMART_FOLDER_PRESETS: readonly { name: string; color: FolderColor; 
   },
 ];
 
-export function matchesSmartFolder(item: SavedTitle, library: Library, rules: SmartFolderRules): boolean {
+export function matchesSmartFolder(item: SavedTitle, library: Library, rules: SmartFolderRules, counts?: Map<string, number>): boolean {
   if (rules.mode === 'reading' ? item.type !== 'comic' : item.type === 'comic') return false;
 
-  const status = effectiveWatchStatus(item, library);
+  const status = effectiveWatchStatus(item, library, counts);
   if (rules.status === 'active') {
     if (status !== 'planned' && status !== 'watching' && status !== 'hold') return false;
   } else if (rules.status && status !== rules.status) {
@@ -64,6 +64,7 @@ export function matchesSmartFolder(item: SavedTitle, library: Library, rules: Sm
 
 export function SmartFolderBar({
   mode,
+  counts,
   allSaved,
   activeSmartId,
   onSelectSmart,
@@ -71,6 +72,7 @@ export function SmartFolderBar({
 }: Readonly<{
   mode: 'video' | 'reading';
   allSaved: readonly SavedTitle[];
+  counts?: Map<string, number>;
   activeSmartId: string;
   onSelectSmart: (id: string) => void;
   controls: LibraryControls;
@@ -110,7 +112,7 @@ export function SmartFolderBar({
       <div className="af-folder-chips">
         <span className="af-smart-label">Smart folders</span>
         {smartList.map(folder => {
-          const count = allSaved.filter(item => matchesSmartFolder(item, controls.library, folder.rules)).length;
+          const count = allSaved.filter(item => matchesSmartFolder(item, controls.library, folder.rules, counts)).length;
           const active = activeSmartId === folder.id;
           return (
             <span key={folder.id} className={`af-smart-pill-wrap ${active ? 'is-active' : ''}`}>

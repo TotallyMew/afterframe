@@ -26,6 +26,7 @@ const maxOmdbDaily = 800;
 const maxOmdbPerIpDaily = 20;
 const refreshWindow = 36 * 3600000;
 const MAX_PERSISTED_METADATA_ROWS = 10_000;
+let writesSinceCleanup = 0;
 const MAX_PERSISTED_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_SNAPSHOT_GZIP_BYTES = 12 * 1024 * 1024;
 
@@ -148,6 +149,7 @@ function persistMetadata(key, serialized, expires) {
   [key, serialized, new Date(expires)]));
   writes.set(key, write);
   const finish = result => {
+    if (result?.rowCount) writesSinceCleanup++;
     if (writes.get(key) !== write) return;
     writes.delete(key);
     const entry = memory.get(key);
@@ -168,8 +170,10 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
   if (requests.has(key)) return requests.get(key);
   const persistable = isPersistableMetadataKey(key);
   const pending = (async () => {
-    const result = persistable
-      ? await dbQuery('SELECT payload, expires_at FROM afterframe_metadata WHERE cache_key = $1', [key])
+    // Let Postgres reject expired rows before reading large JSON payloads.
+    // A forced refresh only needs the stored payload if the provider fails.
+    const result = persistable && !refresh
+      ? await dbQuery('SELECT payload, expires_at FROM afterframe_metadata WHERE cache_key = $1 AND expires_at > $2', [key, new Date(now)])
       : undefined;
     const stored = result?.rows[0];
     if (!refresh && stored && isFresh(stored.payload, stored.expires_at.getTime())) {
@@ -188,6 +192,10 @@ export async function cacheMetadata(key, ttl, load, refresh = false) {
       return payload;
     } catch (error) {
       if (saved || stored) return saved ? saved.payload : stored.payload;
+      if (pool && persistable) {
+        const fallback = await dbQuery('SELECT payload FROM afterframe_metadata WHERE cache_key = $1', [key]);
+        if (fallback?.rows?.length) return fallback.rows[0].payload;
+      }
       throw error;
     }
   })().finally(() => requests.delete(key));
@@ -356,12 +364,19 @@ export function refreshMetadataPeriodically(refreshTitle, extraRefresh = null, i
   let running = false;
   async function refresh() {
     const active = isActive();
-    if (!active) trimIdleMetadata();
+    if (!active) {
+      trimIdleMetadata();
+      // Ordinary idle ticks stay entirely in memory. A long stretch of
+      // background release writes must still respect the disk cache bound.
+      if (writesSinceCleanup < 500) return;
+    }
     if (pool) {
-      await dbQuery("DELETE FROM afterframe_metadata WHERE expires_at < now() - interval '7 days'");
-      await dbQuery(`DELETE FROM afterframe_metadata WHERE cache_key IN (
+      const pending = writesSinceCleanup;
+      const expired = await dbQuery("DELETE FROM afterframe_metadata WHERE expires_at < now() - interval '7 days'");
+      const excess = await dbQuery(`DELETE FROM afterframe_metadata WHERE cache_key IN (
         SELECT cache_key FROM afterframe_metadata ORDER BY expires_at DESC OFFSET $1
       )`, [MAX_PERSISTED_METADATA_ROWS]);
+      if (expired && excess) writesSinceCleanup -= pending;
       if (!active) return;
       const result = await dbQuery(`SELECT cache_key FROM afterframe_metadata
         WHERE (cache_key LIKE 'title:v2:%' OR cache_key LIKE 'imdb:%')
