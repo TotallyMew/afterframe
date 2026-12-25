@@ -157,7 +157,9 @@ function PickResultCard({
           srcSet={srcSet}
           sizes="140px"
           alt={item.title}
-          fallback={<span className="af-placeholder">{item.title}</span>}
+          fallback={<span className="af-pick-fallback" role="img" aria-label={item.title}>
+            <Icon name={item.type === 'comic' ? 'book' : 'film'} />
+          </span>}
         />
       </a>
       <div className="af-pick-info">

@@ -247,15 +247,17 @@ function CatalogueFilterControls({
         )}
         <MobileFilterSheet open={mobileFiltersOpen} onOpenChange={onMobileFiltersChange} title="Filters" activeCount={totalFilterCount}>
           <form className="af-mobile-filter-form" ref={formRef} onSubmit={onSubmitMobile}>
-            <SelectField label="Genre" name="category" empty="All genres" value={params.get('category') || params.get('genre') || ''} options={genreOptions} />
-            {!releases && <SelectField label="Decade" name="decade" empty="Any decade" value={params.get('decade') || ''} options={decadeOptions} />}
-            {!search && <SelectField label="Minimum IMDb rating" name="imdb" empty="Any rating" value={imdbValue} options={imdbOptions} />}
-            {!releases && <div className="af-mobile-year-pair">
-              <InputField label="From year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="from" type="number" min="1870" max="2099" defaultValue={params.get('from') || ''} />
-              <InputField label="Through year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="to" type="number" min="1870" max="2099" defaultValue={params.get('to') || ''} />
-              <FieldError id="year-error">{formError}</FieldError>
-            </div>}
-            {!search && <SelectField label={type === 'tv' ? 'Episode runtime' : 'Runtime'} name="runtime" empty="Any length" value={params.get('runtime') || ''} options={runtimeOptions} />}
+            <div className="af-mobile-filter-fields">
+              <SelectField label="Genre" name="category" empty="All genres" value={params.get('category') || params.get('genre') || ''} options={genreOptions} />
+              {!releases && <SelectField label="Decade" name="decade" empty="Any decade" value={params.get('decade') || ''} options={decadeOptions} />}
+              {!search && <SelectField label="Minimum IMDb rating" name="imdb" empty="Any rating" value={imdbValue} options={imdbOptions} />}
+              {!releases && <div className="af-mobile-year-pair">
+                <InputField label="From year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="from" type="number" min="1870" max="2099" defaultValue={params.get('from') || ''} />
+                <InputField label="Through year" aria-describedby={formError ? 'year-error' : undefined} aria-invalid={Boolean(formError)} name="to" type="number" min="1870" max="2099" defaultValue={params.get('to') || ''} />
+                <FieldError id="year-error">{formError}</FieldError>
+              </div>}
+              {!search && <SelectField label={type === 'tv' ? 'Episode runtime' : 'Runtime'} name="runtime" empty="Any length" value={params.get('runtime') || ''} options={runtimeOptions} />}
+            </div>
             <button type="submit" className="af-button af-primary af-sheet-submit">Apply filters</button>
           </form>
         </MobileFilterSheet>

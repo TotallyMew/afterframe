@@ -1641,7 +1641,7 @@ function ChapterReader({ data: { item, chapter, pages, transcript, offline, offl
   useEffect(() => {
     if (drawerTab !== 'chapters') return;
     const tick = requestAnimationFrame(() => {
-      activeChapterRef.current?.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+      activeChapterRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
     });
     return () => cancelAnimationFrame(tick);
   }, [drawerTab, chapterList.length]);

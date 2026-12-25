@@ -247,8 +247,10 @@ export function AnimePage({ query, controls, initialLibraryOnly = false }: Reado
         navigate(routeWithParams('anime', next));
 
       }}>
-        {primaryFilters}
-        {compact ? advancedFilters : <FilterPopover activeCount={moreAnimeCount} open={moreOpen} onOpenChange={setMoreOpen}>{advancedFilters}</FilterPopover>}
+        {compact ? <div className="af-mobile-filter-fields">{primaryFilters}{advancedFilters}</div> : <>
+          {primaryFilters}
+          <FilterPopover activeCount={moreAnimeCount} open={moreOpen} onOpenChange={setMoreOpen}>{advancedFilters}</FilterPopover>
+        </>}
         <button className={`af-button af-primary${compact ? ' af-sheet-submit' : ''}`} type="submit">Apply filters</button>
       </form>;
 

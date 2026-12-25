@@ -124,12 +124,14 @@ function ComicsFilterBar({
             onMobileFiltersOpenChange(false);
             navigate(routeWithParams('comics', update));
           }}>
-            <div className="af-facet-with-status">
-              <SelectField label="Genre" name="genre" empty="All genres" value={selectedGenre} options={genreOptions} />
-              {genresFailed && <output className="af-meta">Genres are unavailable. <button type="button" className="af-text-link" onClick={onRetryGenres}>Retry genres</button></output>}
+            <div className="af-mobile-filter-fields">
+              <div className="af-facet-with-status">
+                <SelectField label="Genre" name="genre" empty="All genres" value={selectedGenre} options={genreOptions} />
+                {genresFailed && <output className="af-meta">Genres are unavailable. <button type="button" className="af-text-link" onClick={onRetryGenres}>Retry genres</button></output>}
+              </div>
+              <SelectField label="Status" name="status" empty="Any status" value={statusValue} options={statuses} />
+              <SelectField label="Sort by" name="sort" empty={sortPlaceholder} value={sortValue} options={sorts} />
             </div>
-            <SelectField label="Status" name="status" empty="Any status" value={statusValue} options={statuses} />
-            <SelectField label="Sort by" name="sort" empty={sortPlaceholder} value={sortValue} options={sorts} />
             <button className="af-button af-primary af-sheet-submit" type="submit">Apply filters</button>
           </form>
         </MobileFilterSheet>
