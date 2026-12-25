@@ -6,7 +6,7 @@ import { Popover } from '@base-ui/react/popover';
 import { Select } from '@base-ui/react/select';
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 
-export const COMPACT_BROWSE_QUERY = '(max-width: 45rem)';
+export const COMPACT_BROWSE_QUERY = '(max-width: 45rem), (max-width: 64rem) and (max-height: 31.25rem)';
 
 const EMPTY_SENTINEL = '__af_empty__';
 
@@ -198,7 +198,7 @@ export function FilterPopover({
           </IconFrame>
         </Popover.Trigger>
         <Popover.Portal container={hostRef} keepMounted>
-          <Popover.Positioner className="af-popover-positioner" side="bottom" align="end" sideOffset={8}>
+          <Popover.Positioner className="af-popover-positioner" side="bottom" align="end" sideOffset={8} collisionPadding={12}>
             <Popover.Popup className="af-popover-popup af-filter-popover" aria-labelledby={titleId}>
               <div className="af-popover-head">
                 <Popover.Title id={titleId} className="af-popover-title">{label}</Popover.Title>

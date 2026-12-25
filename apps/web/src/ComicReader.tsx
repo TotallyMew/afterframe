@@ -64,7 +64,7 @@ function neighboringHref(id: string, { entry, page }: Neighbor, back: string) {
 }
 
 function isCompactViewport() {
-  return typeof window !== 'undefined' && window.innerWidth <= 768;
+  return typeof window !== 'undefined' && (window.innerWidth <= 768 || (window.innerWidth <= 1024 && window.innerHeight <= 500));
 }
 
 export function ComicReader({ id, chapterId, query, controls }: Readonly<{ id: string; chapterId: string; query: string; controls: LibraryControls }>) {
@@ -808,7 +808,7 @@ function ReaderEdgeRail({
   pct: string;
   onJump: (num: number) => void;
 }>) {
-  const isCompact = useMediaQuery('(pointer: coarse), (max-width: 48rem)');
+  const isCompact = useMediaQuery('(pointer: coarse), (max-width: 48rem), (max-width: 64rem) and (max-height: 31.25rem)');
   const total = pages.length;
   if (progressPos === 'off' || total <= 1) return null;
   return (

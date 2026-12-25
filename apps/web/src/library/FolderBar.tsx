@@ -101,7 +101,7 @@ export function FolderBar({
             <span>New folder</span>
           </Popover.Trigger>
           <Popover.Portal>
-            <Popover.Positioner className="af-popover-positioner" side="bottom" align="start" sideOffset={8}>
+            <Popover.Positioner className="af-popover-positioner" side="bottom" align="start" sideOffset={8} collisionPadding={12}>
               <Popover.Popup className="af-popover-popup af-folder-form-popup">
                 <div className="af-popover-head">
                   <Popover.Title className="af-popover-title">New folder</Popover.Title>
@@ -170,7 +170,7 @@ export function FolderBar({
           }}>
             <Popover.Trigger className="af-text-link" type="button">Rename</Popover.Trigger>
             <Popover.Portal>
-              <Popover.Positioner className="af-popover-positioner" side="bottom" align="end" sideOffset={8}>
+              <Popover.Positioner className="af-popover-positioner" side="bottom" align="end" sideOffset={8} collisionPadding={12}>
                 <Popover.Popup className="af-popover-popup af-folder-form-popup">
                   <div className="af-popover-head">
                     <Popover.Title className="af-popover-title">Edit folder</Popover.Title>

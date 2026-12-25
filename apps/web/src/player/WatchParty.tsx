@@ -968,86 +968,86 @@ export function WatchPartyTrigger({ party, externalTrigger }: Readonly<{
         </div>
       )}
 
-      {party.room ? !externalTrigger && (
-        <button
-          type="button"
-          className="af-button af-secondary af-control-compact af-topbar-btn is-active"
-          title={party.panelOpen ? 'Hide Watch Party' : 'Show Watch Party'}
-          aria-pressed={party.panelOpen}
-          onClick={() => party.setPanelOpen(!party.panelOpen)}
-        >
-          <Icon name="user" size="sm" />
-          <span>{`Party · ${party.room.code} (${party.room.members.length})`}</span>
-          {party.unreadCount > 0 && !party.panelOpen && (
-            <span className="af-party-unread-badge" aria-label={`${party.unreadCount} unread messages`}>
-              {party.unreadCount}
-            </span>
-          )}
-        </button>
-      ) : (
-        <Dialog.Root open={party.setupOpen} onOpenChange={party.setSetupOpen}>
-          {!externalTrigger && <Dialog.Trigger className="af-button af-secondary af-control-compact af-topbar-btn" title="Watch Party">
+      <Dialog.Root open={!party.room && party.setupOpen} onOpenChange={party.setSetupOpen}>
+        {party.room ? !externalTrigger && (
+          <button
+            type="button"
+            className="af-button af-secondary af-control-compact af-topbar-btn is-active"
+            title={party.panelOpen ? 'Hide Watch Party' : 'Show Watch Party'}
+            aria-pressed={party.panelOpen}
+            onClick={() => party.setPanelOpen(!party.panelOpen)}
+          >
+            <Icon name="user" size="sm" />
+            <span>{`Party · ${party.room.code} (${party.room.members.length})`}</span>
+            {party.unreadCount > 0 && !party.panelOpen && (
+              <span className="af-party-unread-badge" aria-label={`${party.unreadCount} unread messages`}>
+                {party.unreadCount}
+              </span>
+            )}
+          </button>
+        ) : !externalTrigger && (
+          <Dialog.Trigger className="af-button af-secondary af-control-compact af-topbar-btn" title="Watch Party">
             <Icon name="user" size="sm" />
             <span>Watch Party</span>
-          </Dialog.Trigger>}
-          <Dialog.Portal>
-            <Dialog.Backdrop className="af-scrim" />
-            <Dialog.Popup className="af-modal af-modal-structured af-party-modal" initialFocus={closeRef} finalFocus={externalTrigger}>
-              <header className="af-settings-header">
-                <div>
-                  <Dialog.Title>Watch Party</Dialog.Title>
-                  <p className="af-meta">
-                    Play, pause, seek, and episode changes sync automatically beside the video.
-                  </p>
-                </div>
-                <Dialog.Close ref={closeRef} className="af-icon-button" aria-label="Close Watch Party">
-                  <Icon name="close" />
-                </Dialog.Close>
-              </header>
+          </Dialog.Trigger>
+        )}
+        <Dialog.Portal>
+          <Dialog.Backdrop className="af-scrim" />
+          <Dialog.Popup className="af-modal af-modal-structured af-party-modal" initialFocus={closeRef} finalFocus={externalTrigger}>
+            <header className="af-settings-header">
+              <div>
+                <Dialog.Title>Watch Party</Dialog.Title>
+                <p className="af-meta">
+                  Play, pause, seek, and episode changes sync automatically beside the video.
+                </p>
+              </div>
+              <Dialog.Close ref={closeRef} className="af-icon-button" aria-label="Close Watch Party">
+                <Icon name="close" />
+              </Dialog.Close>
+            </header>
 
-              <div className="af-pick-body">
-                <div className="af-party-setup">
+            <div className="af-pick-body">
+              <div className="af-party-setup">
+                <label className="af-pick-field">
+                  <span>Your display name</span>
+                  <input
+                    className="af-input"
+                    maxLength={32}
+                    value={party.displayName}
+                    onChange={e => party.setDisplayName(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="af-button af-primary"
+                  disabled={party.busy}
+                  onClick={() => void party.createRoom()}
+                >
+                  Start a new Watch Party
+                </button>
+                <hr className="af-party-divider" />
+                <form className="af-party-join-form" onSubmit={e => void party.joinRoom(e)}>
                   <label className="af-pick-field">
-                    <span>Your display name</span>
+                    <span>Join with 6-character code</span>
                     <input
-                      className="af-input"
-                      maxLength={32}
-                      value={party.displayName}
-                      onChange={e => party.setDisplayName(e.target.value)}
+                      className="af-input af-party-code-input"
+                      maxLength={6}
+                      placeholder="ABCDEF"
+                      value={party.joinCode}
+                      onChange={e => party.setJoinCode(e.target.value.toUpperCase())}
                     />
                   </label>
-                  <button
-                    type="button"
-                    className="af-button af-primary"
-                    disabled={party.busy}
-                    onClick={() => void party.createRoom()}
-                  >
-                    Start a new Watch Party
+                  <button type="submit" className="af-button af-secondary" disabled={party.busy}>
+                    Join room
                   </button>
-                  <hr className="af-party-divider" />
-                  <form className="af-party-join-form" onSubmit={e => void party.joinRoom(e)}>
-                    <label className="af-pick-field">
-                      <span>Join with 6-character code</span>
-                      <input
-                        className="af-input af-party-code-input"
-                        maxLength={6}
-                        placeholder="ABCDEF"
-                        value={party.joinCode}
-                        onChange={e => party.setJoinCode(e.target.value.toUpperCase())}
-                      />
-                    </label>
-                    <button type="submit" className="af-button af-secondary" disabled={party.busy}>
-                      Join room
-                    </button>
-                  </form>
-                  {party.error && <p className="af-meta" role="alert">{party.error}</p>}
-                </div>
+                </form>
+                {party.error && <p className="af-meta" role="alert">{party.error}</p>}
               </div>
-              <ModalToastHost />
-            </Dialog.Popup>
-          </Dialog.Portal>
-        </Dialog.Root>
-      )}
+            </div>
+            <ModalToastHost />
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
     </>
   );
 }

@@ -859,7 +859,7 @@ function NotificationsBell({ controls }: Readonly<{ controls: LibraryControls }>
         {unread > 0 && <span className="af-notif-badge" aria-hidden="true">{unread > 9 ? '9+' : unread}</span>}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner className="af-popover-positioner" side="bottom" align="end" sideOffset={8}>
+        <Popover.Positioner className="af-popover-positioner" side="bottom" align="end" sideOffset={8} collisionPadding={12}>
           <Popover.Popup className="af-popover-popup af-notif-popover">
             <div className="af-popover-head">
               <Popover.Title className="af-popover-title">Notifications</Popover.Title>

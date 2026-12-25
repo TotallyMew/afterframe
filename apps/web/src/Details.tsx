@@ -110,7 +110,7 @@ function TrailerModal({ video, title, open, onOpenChange }: Readonly<{
     <Dialog.Portal>
       <Dialog.Backdrop className="af-scrim" />
       <Dialog.Popup className="af-modal af-trailer-modal">
-        <header className="af-section-head">
+        <header className="af-section-head af-trailer-head">
           <Dialog.Title>{title} · {video.type || 'Trailer'}</Dialog.Title>
           <Dialog.Close className="af-icon-button" aria-label="Close trailer">
             <Icon name="close" />

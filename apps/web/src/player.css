@@ -1507,6 +1507,12 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   .af-topbar-theatre { display: none; }
 }
 
+@media (pointer: coarse) {
+  .af-source-btn {
+    min-block-size: var(--af-touch-control);
+  }
+}
+
 /* Mobile Landscape Video Player Optimization (e.g. 844x390) */
 @media (max-height: 500px) and (orientation: landscape) {
   .af-app[data-page="player"] .af-header {
@@ -1516,6 +1522,28 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
     --header: 0px;
     --watch-width: min(100%, calc((100dvh - 54px) * 16 / 9));
     padding-block: 4px var(--af-space-5);
+  }
+  .af-player-page:has(.af-embed-notice) {
+    --watch-width: min(100%, calc(max(200px, 100dvh - 118px) * 16 / 9));
+  }
+  .af-embed-notice {
+    padding: 6px 10px;
+    gap: 6px 10px;
+  }
+  .af-player-page:not(.is-theatre) .af-watch-layout {
+    margin-inline: auto;
+    max-width: none;
+  }
+  .af-watch-body {
+    max-width: none;
+    margin-top: var(--af-space-4);
+  }
+  .af-watch-stage:not(:fullscreen, .is-window-fullscreen) {
+    max-width: var(--watch-width);
+    width: 100%;
+    margin-inline: auto;
+    border-radius: var(--af-radius-art);
+    border-inline: 1px solid var(--af-hairline);
   }
   .af-watch-layout.has-party-panel .af-watch-stage:not(:fullscreen, .is-window-fullscreen) {
     max-width: var(--watch-width);
@@ -1535,7 +1563,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
     max-width: none;
     gap: 6px;
     margin-bottom: 4px;
-    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    padding-inline: 0;
   }
   .af-player-topbar-left { gap: 6px; }
   .af-player-topbar-back {
@@ -1581,6 +1609,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
   .af-player-btn { width: 44px; height: 44px; }
   .af-player-controls { --seek-size: 44px; }
   .af-player-sheet { max-height: calc(100dvh - 8px); }
+  .af-episodes-sheet .af-drawer-list { max-height: none; }
   .af-player-sheet .af-sheet-handle { display: none; }
   .af-player-sheet .af-sheet-head { padding-bottom: 4px; margin-bottom: 8px; }
   .af-player-settings-content, .af-player-sheet .af-sub-style-panel {
@@ -1742,7 +1771,7 @@ progress.af-playback-spinner::-moz-progress-bar { display: none; background: tra
 .af-video-box[data-mobile-controls]:is(.controls-active, .is-paused) .af-player-skip[data-cinesrc-cover] {
   bottom: max(calc(50% - 49cqw + 88px), calc(92px + var(--hud-bottom)));
 }
-@media (max-height: 400px) and (orientation: landscape) {
+@media (max-height: 450px) and (orientation: landscape) {
   .af-watch-stage:not(:fullscreen, .is-window-fullscreen) .af-video-box[data-mobile-controls] {
     grid-template-rows: minmax(52px, 1fr) auto auto auto;
   }

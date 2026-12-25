@@ -73,3 +73,6 @@
   .af-airing-controls > .af-view-toggle { grid-row: 2; }
   .af-airing-controls > .af-mobile-filter-trigger { grid-column: 1 / -1; grid-row: 3; }
 }
+@media (max-height: 31.25rem) and (orientation: landscape) {
+  .af-airing-day { min-block-size: 14rem; }
+}

@@ -191,7 +191,7 @@
 .af-reader-reveal-btn {
   position: fixed;
   top: max(12px, env(safe-area-inset-top));
-  left: 14px;
+  left: max(14px, env(safe-area-inset-left));
   z-index: 20;
   width: 1px;
   height: 1px;
@@ -942,7 +942,16 @@
   .af-reader-edge-rail { pointer-events: none; }
 }
 
-@media (max-width: 48rem) {
+@media (pointer: coarse) {
+  .af-reader-zoom-val {
+    min-block-size: var(--af-touch-control);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 48rem), (max-width: 64rem) and (max-height: 31.25rem) {
   .af-reader-pages[data-layout='scroll'] {
     padding-inline: 0;
   }
@@ -970,5 +979,19 @@
 
   .af-reader-zoom-pill {
     display: none;
+  }
+}
+
+@media (max-height: 25rem) {
+  .af-reader-float-back,
+  .af-reader-float-chapter {
+    top: max(6px, env(safe-area-inset-top));
+  }
+  .af-reader-float-bottom {
+    bottom: max(6px, env(safe-area-inset-bottom));
+  }
+  .af-reader-dock {
+    padding: 2px;
+    gap: 0;
   }
 }

@@ -728,7 +728,7 @@
   .af-history-actions { grid-column: 1 / -1; justify-content: flex-end; }
 }
 
-@media (max-width: 45rem) {
+@media (max-width: 45rem), (max-width: 64rem) and (max-height: 31.25rem) {
   .af-lib-stats.is-collapsed {
     gap: var(--af-space-2);
     padding: var(--af-space-3);
@@ -836,7 +836,7 @@
   }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 520px), (max-width: 64rem) and (pointer: coarse) {
   /* Move status pill to bottom-left on narrow 2-column Library posters so top badges never crowd */
   .af-poster-status {
     top: auto;

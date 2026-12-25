@@ -1,11 +1,11 @@
 .af-toast-region {
   position: fixed;
   z-index: var(--af-z-toast);
-  inset-block-end: var(--af-space-5);
-  inset-inline-end: var(--gutter);
+  inset-block-end: max(var(--af-space-5), env(safe-area-inset-bottom, 0px));
+  inset-inline-end: max(var(--gutter), env(safe-area-inset-right, 0px));
   display: grid;
   gap: var(--af-space-2);
-  width: min(24rem, calc(100vw - 2 * var(--gutter)));
+  width: min(24rem, calc(100vw - 2 * max(var(--gutter), var(--af-safe-x, 0px))));
   pointer-events: none;
 }
 
@@ -91,9 +91,20 @@
 
 @media (max-width: 45rem) {
   .af-toast-region {
-    inset-inline: var(--gutter);
+    inset-inline: max(var(--gutter), env(safe-area-inset-left, 0px)) max(var(--gutter), env(safe-area-inset-right, 0px));
     inset-block-end: calc(var(--af-mobile-nav-height) + env(safe-area-inset-bottom, 0px) + var(--af-space-3));
     width: auto;
+  }
+}
+
+@media (max-height: 31.25rem) and (orientation: landscape) {
+  .af-toast-region {
+    inset-inline: auto max(var(--gutter), env(safe-area-inset-right, 0px));
+    inset-block-end: max(var(--af-space-2), env(safe-area-inset-bottom, 0px));
+    width: min(22rem, calc(100vw - 2 * max(var(--gutter), var(--af-safe-x, 0px))));
+  }
+  .af-toast {
+    padding: var(--af-space-2) var(--af-space-3);
   }
 }
 

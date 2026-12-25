@@ -104,7 +104,7 @@ function CardQuickMenu({
         <Icon name="more" />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner className="af-popover-positioner" side="bottom" align="end" sideOffset={6}>
+        <Popover.Positioner className="af-popover-positioner" side="bottom" align="end" sideOffset={6} collisionPadding={12}>
           <Popover.Popup className="af-popover-popup af-card-menu">
             {canEditStatus && (
               <div className="af-card-menu-section">

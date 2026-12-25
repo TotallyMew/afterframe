@@ -554,7 +554,7 @@
 .af-account-notice {
   position: fixed;
   z-index: var(--af-z-toast);
-  inset: auto var(--af-gutter) max(var(--af-space-4), env(safe-area-inset-bottom)) auto;
+  inset: auto max(var(--af-gutter), env(safe-area-inset-right, 0px)) max(var(--af-space-4), env(safe-area-inset-bottom, 0px)) auto;
   padding: var(--af-space-3) var(--af-space-4);
   border: 1px solid var(--af-control-edge);
   border-radius: var(--af-radius);
@@ -575,8 +575,15 @@
     align-items: flex-start;
   }
   .af-account-notice {
-    inset-inline: var(--af-gutter);
+    inset-inline: max(var(--af-gutter), env(safe-area-inset-left, 0px)) max(var(--af-gutter), env(safe-area-inset-right, 0px));
     inset-block-end: calc(var(--af-mobile-nav-height) + env(safe-area-inset-bottom, 0px) + var(--af-space-3));
+  }
+}
+
+@media (max-height: 31.25rem) and (orientation: landscape) {
+  .af-account-notice {
+    inset-inline: auto max(var(--af-gutter), env(safe-area-inset-right, 0px));
+    inset-block-end: max(var(--af-space-2), env(safe-area-inset-bottom, 0px));
   }
 }
 

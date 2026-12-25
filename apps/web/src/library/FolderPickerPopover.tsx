@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react';
 import { Icon } from '../components';
 import { folderColors, type FolderColor, type LibraryControls } from '../library';
 import { useToast } from '../Toast';
+import './library.css';
 
 export function FolderPickerPopover({
   itemKey,
@@ -57,7 +58,7 @@ export function FolderPickerPopover({
         {!compact && <span>{assignedCount > 0 ? `${label} (${assignedCount})` : label}</span>}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Positioner className="af-popover-positioner" side="bottom" align="start" sideOffset={6}>
+        <Popover.Positioner className="af-popover-positioner" side="bottom" align="start" sideOffset={6} collisionPadding={12}>
           <Popover.Popup className="af-popover-popup af-folder-picker-popup">
             <div className="af-popover-head">
               <Popover.Title className="af-popover-title">Add to folder</Popover.Title>
