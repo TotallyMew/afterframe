@@ -105,7 +105,7 @@ const postgresSchema = `
   ALTER TABLE sessions ADD COLUMN IF NOT EXISTS device TEXT;
   UPDATE sessions SET id = md5(token_hash || ':' || account_id::text || ':' || expires::text) WHERE id IS NULL;
   CREATE INDEX IF NOT EXISTS sessions_account ON sessions (account_id);
-  CREATE INDEX IF NOT EXISTS sessions_account_id ON sessions (account_id, id);
+  DROP INDEX IF EXISTS sessions_account_id;
   CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions (expires);
   CREATE TABLE IF NOT EXISTS library (
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -177,7 +177,7 @@ const postgresSchema = `
         FOR EACH ROW EXECUTE FUNCTION afterframe_count_library();
     END IF;
   END $$;
-  INSERT INTO afterframe_jobs VALUES ('schema-20261224', 1) ON CONFLICT DO NOTHING;
+  INSERT INTO afterframe_jobs VALUES ('schema-20261225', 1) ON CONFLICT DO NOTHING;
 `;
 
 async function sqliteStorage(path) {
@@ -259,7 +259,7 @@ async function postgresStorage(connectionString) {
       // Avoid schema DDL and table locks on every serverless wake. Bump
       // the marker with changes to the PostgreSQL schema above.
       const installed = await query("SELECT to_regclass('afterframe_jobs') AS jobs");
-      if (installed.rows[0].jobs && (await query("SELECT 1 FROM afterframe_jobs WHERE name = 'schema-20261224'")).rowCount) return;
+      if (installed.rows[0].jobs && (await query("SELECT 1 FROM afterframe_jobs WHERE name = 'schema-20261225'")).rowCount) return;
       if (process.argv.includes('--release-once')) throw new Error('Deploy the matching API schema first');
       await query("SELECT pg_advisory_xact_lock(hashtext('afterframe-account-schema'))");
       await query(postgresSchema);

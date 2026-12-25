@@ -208,6 +208,23 @@ export async function verifyLocalRestore(workDir, dumpFile) {
   }
 }
 
+export const BACKUP_EXCLUDED_DATA_TABLES = [
+  'public.afterframe_metadata',
+  'public.afterframe_imdb_dataset',
+  'public.afterframe_snapshots',
+];
+
+export function buildPgDumpArgs(dumpFile) {
+  return [
+    '--format=custom',
+    '--compress=9',
+    '--no-owner',
+    '--no-privileges',
+    ...BACKUP_EXCLUDED_DATA_TABLES.map(table => `--exclude-table-data=${table}`),
+    '--file', dumpFile,
+  ];
+}
+
 async function runBackup() {
   const databaseUrl = process.env.DATABASE_URL?.trim();
   const endpoint = (process.env.BUCKET_ENDPOINT || process.env.AWS_ENDPOINT_URL || '').trim();
@@ -230,13 +247,7 @@ async function runBackup() {
 
   try {
     const pgEnv = pgEnvFromDatabaseUrl(databaseUrl);
-    await execFileAsync('pg_dump', [
-      '--format=custom',
-      '--compress=9',
-      '--no-owner',
-      '--no-privileges',
-      '--file', dumpFile,
-    ], { maxBuffer: 16 * 1024 * 1024, env: pgEnv });
+    await execFileAsync('pg_dump', buildPgDumpArgs(dumpFile), { maxBuffer: 16 * 1024 * 1024, env: pgEnv });
 
     const info = await stat(dumpFile);
     if (!info.size) throw new Error('pg_dump produced an empty archive.');

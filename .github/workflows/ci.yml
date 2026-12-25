@@ -46,9 +46,9 @@ jobs:
           docker run --rm --network host --entrypoint node -e PGPASSWORD=local-only afterframe-backup-test --input-type=module -e '
             import { mkdtempSync } from "node:fs";
             import { execFileSync } from "node:child_process";
-            import { verifyLocalRestore } from "./apps/api/scripts/backup-postgres.mjs";
+            import { buildPgDumpArgs, verifyLocalRestore } from "./apps/api/scripts/backup-postgres.mjs";
             const dir = mkdtempSync("/tmp/restore-test-");
-            execFileSync("pg_dump", ["-h","127.0.0.1","-U","postgres","-Fc","-f",dir+"/fixture","postgres"]);
+            execFileSync("pg_dump", ["-h","127.0.0.1","-U","postgres",...buildPgDumpArgs(dir+"/fixture"),"postgres"]);
             await verifyLocalRestore(dir, dir+"/fixture");
           '
 

@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable, Transform } from 'node:stream';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { createGunzip } from 'node:zlib';
 import { createInterface } from 'node:readline';
 import pg from 'pg';
@@ -13,7 +14,7 @@ const maxExpanded = 128 * 1024 * 1024;
 const idPattern = /^tt\d{7,12}$/;
 
 // Typed arrays keep the complete dataset small; lookups need no database round trip.
-export async function parseImdbRatings(compressed, minRows = 1_000_000) {
+async function parseImdbRatingsArrays(compressed, minRows = 1_000_000) {
   const capacity = 65536;
   const blocks = [];
   let count = 0, expanded = 0, previous = 0, ordered = true, header = false, wideIds = false;
@@ -45,10 +46,20 @@ export async function parseImdbRatings(compressed, minRows = 1_000_000) {
       }
       if (count >= 5_000_000) throw new Error('IMDb dataset exceeds the row limit.');
       if (count && numericId <= previous) ordered = false;
-      if (numericId > 0xffffffff) wideIds = true;
+      const isWide = numericId > 0xffffffff;
+      if (isWide) wideIds = true;
       previous = numericId;
-      if (count % capacity === 0) blocks.push({ ids: new Float64Array(capacity), scores: new Uint8Array(capacity), votes: new Uint32Array(capacity) });
+      if (count % capacity === 0) {
+        blocks.push({
+          ids: wideIds ? new Float64Array(capacity) : new Uint32Array(capacity),
+          scores: new Uint8Array(capacity),
+          votes: new Uint32Array(capacity),
+        });
+      }
       const block = blocks.at(-1), offset = count % capacity;
+      if (isWide && block.ids instanceof Uint32Array) {
+        block.ids = Float64Array.from(block.ids);
+      }
       block.ids[offset] = numericId;
       block.scores[offset] = Math.round(score * 10);
       block.votes[offset] = votes;
@@ -76,7 +87,43 @@ export async function parseImdbRatings(compressed, minRows = 1_000_000) {
     scores[i] = block.scores[offset];
     votes[i] = block.votes[offset];
   }
+  blocks.length = 0;
+  return { ids, scores, votes };
+}
+
+export async function parseImdbRatings(compressed, minRows = 1_000_000) {
+  const { ids, scores, votes } = await parseImdbRatingsArrays(compressed, minRows);
   return ratingsIndex(ids, scores, votes);
+}
+
+// Parsing in a short-lived worker lets V8 reclaim temporary gunzip/parse buffers
+// immediately when the worker exits instead of retaining them on a low-pressure heap.
+export function parseImdbRatingsInWorker(compressed, minRows = 1_000_000) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: { imdbParseWorker: true, compressed, minRows },
+    });
+    let settled = false;
+    const done = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      void worker.terminate().finally(() => fn(value));
+    };
+    worker.once('message', msg => {
+      if (msg?.error) {
+        done(reject, new Error(msg.error));
+        return;
+      }
+      const ids = msg.wideIds ? new Float64Array(msg.ids) : new Uint32Array(msg.ids);
+      const scores = new Uint8Array(msg.scores);
+      const votes = new Uint32Array(msg.votes);
+      done(resolve, ratingsIndex(ids, scores, votes));
+    });
+    worker.once('error', error => done(reject, error));
+    worker.once('exit', code => {
+      if (!settled) done(reject, new Error(`IMDb parser worker exited with code ${code}.`));
+    });
+  });
 }
 
 function ratingsIndex(ids, scores, votes) {
@@ -210,13 +257,19 @@ export class ImdbDataset {
     return this.pending;
   }
 
+  parsePayload(payload) {
+    return payload.byteLength >= 512 * 1024
+      ? parseImdbRatingsInWorker(payload, this.minRows).catch(() => parseImdbRatings(payload, this.minRows))
+      : parseImdbRatings(payload, this.minRows);
+  }
+
   async update() {
     if (!this.restored) {
       this.restored = true;
       try {
         const saved = await this.store.load();
         if (saved) {
-          this.index = await parseImdbRatings(saved.payload, this.minRows);
+          this.index = await this.parsePayload(saved.payload);
           this.rememberPersisted(saved);
           this.log(`IMDb dataset restored: ${this.index.count} ratings.`);
         }
@@ -253,7 +306,7 @@ export class ImdbDataset {
     }
     const payload = Buffer.concat(chunks);
     chunks.length = 0;
-    const index = await parseImdbRatings(payload, this.minRows);
+    const index = await this.parsePayload(payload);
     if (this.index && index.count < this.index.count * 0.9) throw new Error('IMDb dataset unexpectedly lost ratings.');
     if (this.stopped) return;
     const snapshot = { payload, checkedAt: this.now(), etag: response.headers.get('etag'), lastModified: response.headers.get('last-modified') };
@@ -287,4 +340,17 @@ export class ImdbDataset {
   }
 }
 
-export const imdbDataset = new ImdbDataset();
+if (!isMainThread && workerData?.imdbParseWorker) {
+  const bytes = workerData.compressed;
+  const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  parseImdbRatingsArrays(input, workerData.minRows).then(({ ids, scores, votes }) => {
+    parentPort.postMessage(
+      { ids: ids.buffer, scores: scores.buffer, votes: votes.buffer, wideIds: ids instanceof Float64Array },
+      [ids.buffer, scores.buffer, votes.buffer],
+    );
+  }, error => {
+    parentPort.postMessage({ error: error instanceof Error ? error.message : 'IMDb dataset parse failed.' });
+  });
+}
+
+export const imdbDataset = isMainThread ? new ImdbDataset() : null;

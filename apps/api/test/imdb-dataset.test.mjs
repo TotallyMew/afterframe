@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
-import { ImdbDataset, parseImdbRatings } from '../catalog/imdb-dataset.mjs';
+import { ImdbDataset, parseImdbRatings, parseImdbRatingsInWorker } from '../catalog/imdb-dataset.mjs';
 
 test('lazy ratings share one restore and never load on construction', async t => {
   let loads = 0;
@@ -153,4 +153,18 @@ test('startup readers wait for the first successful import and shutdown aborts a
   other.start(); await new Promise(resolve => setImmediate(resolve));
   await other.close();
   assert.equal(other.index, null);
+});
+
+test('worker parser handles regular and wide IMDb IDs and rejects invalid gzip input', async () => {
+  const regular = await parseImdbRatingsInWorker(payload, 1);
+  assert.equal(regular.count, 2);
+  assert.deepEqual(regular.rating('tt0137523'), { score: 8.8, votes: 2688463 });
+  assert.equal(regular.rating('tt9999999'), null);
+
+  const wide = await parseImdbRatingsInWorker(gzipSync(header + rows + 'tt999999999999\t9.5\t42\n'), 1);
+  assert.equal(wide.count, 3);
+  assert.deepEqual(wide.rating('tt999999999999'), { score: 9.5, votes: 42 });
+  assert.deepEqual(wide.rating('tt37267166'), { score: 6.1, votes: 2107 });
+
+  await assert.rejects(parseImdbRatingsInWorker(Buffer.from('not gzip'), 1));
 });

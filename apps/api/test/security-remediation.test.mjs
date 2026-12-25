@@ -22,8 +22,8 @@ import { assertPublicHost, fetchPinnedHttps, fetchWithRetry, resetCircuits } fro
 import { applySecurityHeaders, isPrivateIp } from '../http-settings.mjs';
 import { checkGlobalCeiling, checkRateLimit, resetRateLimits } from '../rate-limit.mjs';
 import { createRealtimeHub } from '../realtime.mjs';
-import { pgEnvFromDatabaseUrl, redactConnectionStrings, signS3Request, verifyRestoreManifest } from '../scripts/backup-postgres.mjs';
-import { forwardedClientIp, hasSuspiciousPathEncoding, sanitizeUpstreamPath } from '../../web/proxy-guard.mjs';
+import { buildPgDumpArgs, pgEnvFromDatabaseUrl, redactConnectionStrings, signS3Request, verifyRestoreManifest } from '../scripts/backup-postgres.mjs';
+import { forwardWithColdWakeRetry, forwardedClientIp, hasSuspiciousPathEncoding, sanitizeUpstreamPath } from '../../web/proxy-guard.mjs';
 
 const prevDb = process.env.AFTERFRAME_DB;
 const prevPg = process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
@@ -709,4 +709,227 @@ test('Egress budget rollover across UTC midnight does not overwrite new day coun
     await closeBudgetStore();
     resetBudgets();
   }
+});
+
+function makeMockProxyResponse() {
+  const res = new EventEmitter();
+  res.headers = new Map();
+  res.statusCode = 0;
+  res.headersSent = false;
+  res.destroyed = false;
+  res.writableEnded = false;
+  const chunks = [];
+  res.setHeader = (k, v) => res.headers.set(String(k).toLowerCase(), v);
+  res.writeHead = (code, hdrs = {}) => {
+    res.statusCode = code;
+    res.headersSent = true;
+    for (const [k, v] of Object.entries(hdrs)) res.headers.set(k.toLowerCase(), v);
+  };
+  res.write = chunk => { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); return true; };
+  res.end = (chunk = '') => {
+    if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    res.body = Buffer.concat(chunks).toString('utf8');
+    res.writableEnded = true;
+    res.emit('finish');
+    res.emit('close');
+  };
+  res.destroy = () => {
+    res.destroyed = true;
+    res.emit('close');
+  };
+  res.body = '';
+  return res;
+}
+
+function makeMockUpstreamReq({ onEnd }) {
+  const req = new EventEmitter();
+  const bodyChunks = [];
+  req.destroyed = false;
+  req.destroy = err => {
+    req.destroyed = true;
+    if (err) queueMicrotask(() => req.emit('error', err));
+  };
+  req.end = chunk => {
+    if (chunk) bodyChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    queueMicrotask(() => onEnd(req, Buffer.concat(bodyChunks)));
+  };
+  return req;
+}
+
+const mockReply = (response, code, error) => {
+  response.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  response.end(JSON.stringify({ error }));
+};
+
+test('cold-wake retry: GET retries transient ECONNREFUSED and returns 200', async () => {
+  let attempts = 0;
+  const req = Object.assign(new EventEmitter(), { method: 'GET' });
+  const res = makeMockProxyResponse();
+  const done = new Promise(resolve => res.once('finish', resolve));
+  forwardWithColdWakeRetry({
+    request: req,
+    response: res,
+    upstream: new URL('http://afterframe.railway.internal:8080'),
+    safePath: '/api/account',
+    headers: { host: 'example.test' },
+    timeout: 5000,
+    onReply: mockReply,
+    retryDelaysMs: [5, 5],
+    proxyRequestFn: (_opts, onResponse) => makeMockUpstreamReq({
+      onEnd(proxy) {
+        attempts++;
+        if (attempts === 1) {
+          proxy.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+          return;
+        }
+        const incoming = Readable.from([Buffer.from('{"ok":true}')]);
+        incoming.statusCode = 200;
+        incoming.headers = { 'content-type': 'application/json' };
+        onResponse(incoming);
+      },
+    }),
+  });
+  await done;
+  assert.equal(attempts, 2);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body, '{"ok":true}');
+});
+
+test('cold-wake retry: POST buffers JSON body and retries pre-connect ECONNREFUSED', async () => {
+  let attempts = 0;
+  const receivedBodies = [];
+  const req = Object.assign(Readable.from([Buffer.from('{"k":1}')]), { method: 'POST' });
+  const res = makeMockProxyResponse();
+  const done = new Promise(resolve => res.once('finish', resolve));
+  forwardWithColdWakeRetry({
+    request: req,
+    response: res,
+    upstream: new URL('http://afterframe.railway.internal:8080'),
+    safePath: '/api/account/library',
+    headers: { host: 'example.test', 'transfer-encoding': 'chunked' },
+    timeout: 5000,
+    onReply: mockReply,
+    retryDelaysMs: [5, 5],
+    proxyRequestFn: (opts, onResponse) => {
+      assert.equal(opts.headers['transfer-encoding'], undefined);
+      assert.equal(opts.headers['content-length'], '7');
+      return makeMockUpstreamReq({
+        onEnd(proxy, body) {
+          attempts++;
+          receivedBodies.push(body.toString('utf8'));
+          if (attempts === 1) {
+            const socket = new EventEmitter();
+            socket.connecting = true;
+            proxy.emit('socket', socket);
+            proxy.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+            return;
+          }
+          const incoming = Readable.from([Buffer.from('{"saved":true}')]);
+          incoming.statusCode = 200;
+          incoming.headers = { 'content-type': 'application/json' };
+          onResponse(incoming);
+        },
+      });
+    },
+  });
+  await done;
+  assert.equal(attempts, 2);
+  assert.deepEqual(receivedBodies, ['{"k":1}', '{"k":1}']);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body, '{"saved":true}');
+});
+
+test('cold-wake retry: POST does not retry ECONNRESET after socket connects', async () => {
+  let attempts = 0;
+  const req = Object.assign(Readable.from([Buffer.from('{"k":2}')]), { method: 'POST' });
+  const res = makeMockProxyResponse();
+  const done = new Promise(resolve => res.once('finish', resolve));
+  forwardWithColdWakeRetry({
+    request: req,
+    response: res,
+    upstream: new URL('http://afterframe.railway.internal:8080'),
+    safePath: '/api/account/library',
+    headers: { host: 'example.test' },
+    timeout: 5000,
+    onReply: mockReply,
+    retryDelaysMs: [5, 5],
+    proxyRequestFn: () => makeMockUpstreamReq({
+      onEnd(proxy) {
+        attempts++;
+        const socket = new EventEmitter();
+        socket.connecting = true;
+        proxy.emit('socket', socket);
+        socket.emit('connect');
+        proxy.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+      },
+    }),
+  });
+  await done;
+  assert.equal(attempts, 1);
+  assert.equal(res.statusCode, 502);
+  assert.deepEqual(JSON.parse(res.body), { error: 'The Afterframe API is unavailable.' });
+});
+
+test('cold-wake retry: exhausted retries return 502', async () => {
+  let attempts = 0;
+  const req = Object.assign(new EventEmitter(), { method: 'GET' });
+  const res = makeMockProxyResponse();
+  const done = new Promise(resolve => res.once('finish', resolve));
+  forwardWithColdWakeRetry({
+    request: req,
+    response: res,
+    upstream: new URL('http://afterframe.railway.internal:8080'),
+    safePath: '/api/health',
+    headers: { host: 'example.test' },
+    timeout: 5000,
+    onReply: mockReply,
+    retryDelaysMs: [5, 5],
+    proxyRequestFn: () => makeMockUpstreamReq({
+      onEnd(proxy) {
+        attempts++;
+        proxy.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      },
+    }),
+  });
+  await done;
+  assert.equal(attempts, 3);
+  assert.equal(res.statusCode, 502);
+  assert.deepEqual(JSON.parse(res.body), { error: 'The Afterframe API is unavailable.' });
+});
+
+test('cold-wake retry: client disconnect during backoff cancels retry cleanly', async () => {
+  let attempts = 0;
+  const req = Object.assign(new EventEmitter(), { method: 'GET' });
+  const res = makeMockProxyResponse();
+  forwardWithColdWakeRetry({
+    request: req,
+    response: res,
+    upstream: new URL('http://afterframe.railway.internal:8080'),
+    safePath: '/api/home',
+    headers: { host: 'example.test' },
+    timeout: 5000,
+    onReply: mockReply,
+    retryDelaysMs: [40, 40],
+    proxyRequestFn: () => makeMockUpstreamReq({
+      onEnd(proxy) {
+        attempts++;
+        proxy.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      },
+    }),
+  });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  res.destroy();
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(attempts, 1);
+});
+
+test('buildPgDumpArgs excludes regenerable cache data while keeping user tables', () => {
+  const args = buildPgDumpArgs('/tmp/out.dump');
+  assert.ok(args.includes('--exclude-table-data=public.afterframe_metadata'));
+  assert.ok(args.includes('--exclude-table-data=public.afterframe_imdb_dataset'));
+  assert.ok(args.includes('--exclude-table-data=public.afterframe_snapshots'));
+  for (const userTable of ['accounts', 'library', 'library_usage', 'playback_versions', 'sessions', 'library_revisions']) {
+    assert.ok(!args.some(arg => arg.includes(userTable)), `must not exclude ${userTable}`);
+  }
+  assert.deepEqual(args.slice(-2), ['--file', '/tmp/out.dump']);
 });

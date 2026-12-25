@@ -5,7 +5,7 @@ import { extname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { applySecurityHeaders, isPrivateIp, negotiateEncoding, publicOrigin } from '../api/http-settings.mjs';
 import { checkRateLimit } from '../api/rate-limit.mjs';
-import { forwardedClientIp, matchProxyPrefix, readOnlyProxyPrefixes, sanitizeUpstreamPath } from './proxy-guard.mjs';
+import { forwardWithColdWakeRetry, forwardedClientIp, matchProxyPrefix, readOnlyProxyPrefixes, sanitizeUpstreamPath } from './proxy-guard.mjs';
 
 const compressibleExts = new Set(['.html', '.js', '.css', '.svg', '.webmanifest']);
 
@@ -108,33 +108,19 @@ function forward(request, response, host, matchedPrefix) {
   const headers = withoutHopHeaders(request.headers);
   headers.host = host;
   headers['x-forwarded-for'] = resolveClientIp(request);
-  const proxy = proxyRequest({
-    protocol: upstream.protocol,
-    hostname: upstream.hostname,
-    port: upstream.port,
-    method: request.method,
-    path: safePath,
+  forwardWithColdWakeRetry({
+    request,
+    response,
+    upstream,
+    safePath,
     headers,
     timeout,
-  }, incoming => {
-    const rawStatus = incoming.statusCode ?? 502;
-    const statusCode = rawStatus >= 300 && rawStatus < 400 && rawStatus !== 304 ? 502 : rawStatus;
-    copyAllowedResponseHeaders(incoming.headers, response);
-    response.writeHead(statusCode);
-    pipeline(incoming, response).catch(() => response.destroy());
+    isSse,
+    activeSseResponses,
+    onReply: reply,
+    copyHeaders: copyAllowedResponseHeaders,
+    proxyRequestFn: proxyRequest,
   });
-  proxy.once('timeout', () => proxy.destroy(new Error('Upstream timeout')));
-  if (isSse) activeSseResponses.add(response);
-  response.once('close', () => {
-    if (isSse) activeSseResponses.delete(response);
-    proxy.destroy();
-  });
-  proxy.once('error', () => {
-    if (response.destroyed) return;
-    if (response.headersSent) response.destroy();
-    else reply(response, 502, 'The Afterframe API is unavailable.');
-  });
-  request.pipe(proxy);
 }
 
 function isAllowedHost(request, railwayHealth) {

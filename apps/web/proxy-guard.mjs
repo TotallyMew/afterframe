@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
+import { pipeline } from 'node:stream/promises';
 
 export const proxyPrefixes = ['/api/', '/art/', '/stream/', '/comic-cover/', '/comic-page/'];
 export const readOnlyProxyPrefixes = ['/art/', '/stream/', '/comic-cover/', '/comic-page/'];
@@ -71,4 +72,165 @@ export function forwardedClientIp(request, {
     }
   }
   return remote;
+}
+
+export const coldWakeRetryDelaysMs = [250, 500, 1000, 1500, 2000, 2000];
+
+const RETRYABLE_UPSTREAM_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ETIMEDOUT',
+]);
+
+export function isRetryableUpstreamError(error, { idempotent, connected }) {
+  return RETRYABLE_UPSTREAM_CODES.has(error?.code) && (idempotent || !connected);
+}
+
+function readBufferedBody(request, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let done = false;
+    const finish = (fn, value) => {
+      if (done) return;
+      done = true;
+      fn(value);
+    };
+    request.on('data', chunk => {
+      if (done) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        const error = Object.assign(new Error('Request body is too large.'), { code: 'ERR_BODY_TOO_LARGE' });
+        finish(reject, error);
+        request.destroy?.();
+        return;
+      }
+      chunks.push(buf);
+    });
+    request.once('end', () => finish(resolve, Buffer.concat(chunks, total)));
+    request.once('error', error => finish(reject, error));
+    request.once('aborted', () => finish(reject, Object.assign(new Error('Client aborted.'), { code: 'ERR_CLIENT_ABORT' })));
+  });
+}
+
+export function forwardWithColdWakeRetry({
+  request,
+  response,
+  upstream,
+  safePath,
+  headers,
+  timeout,
+  isSse = false,
+  activeSseResponses = null,
+  onReply,
+  copyHeaders = null,
+  proxyRequestFn,
+  retryDelaysMs = coldWakeRetryDelaysMs,
+  maxBufferedBodyBytes = 2_097_152,
+}) {
+  const isReadMethod = request.method === 'GET' || request.method === 'HEAD';
+  const reqHeaders = { ...headers };
+  let settled = false;
+  let clientClosed = false;
+  let retryTimer = null;
+  let currentProxy = null;
+
+  const clearRetryTimer = () => {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  if (isSse && activeSseResponses) activeSseResponses.add(response);
+  response.once('close', () => {
+    clientClosed = true;
+    clearRetryTimer();
+    if (isSse && activeSseResponses) activeSseResponses.delete(response);
+    currentProxy?.destroy();
+  });
+
+  const sendAttempt = (attempt, body) => {
+    if (settled || clientClosed || response.destroyed) return;
+    let connected = false;
+    const proxy = proxyRequestFn({
+      protocol: upstream.protocol,
+      hostname: upstream.hostname,
+      port: upstream.port,
+      method: request.method,
+      path: safePath,
+      headers: reqHeaders,
+      timeout,
+    }, incoming => {
+      if (settled || clientClosed || response.destroyed) {
+        incoming.resume?.();
+        return;
+      }
+      settled = true;
+      clearRetryTimer();
+      const rawStatus = incoming.statusCode ?? 502;
+      const statusCode = rawStatus >= 300 && rawStatus < 400 && rawStatus !== 304 ? 502 : rawStatus;
+      copyHeaders?.(incoming.headers, response);
+      response.writeHead(statusCode);
+      pipeline(incoming, response).catch(() => response.destroy());
+    });
+    currentProxy = proxy;
+    proxy.once('socket', socket => {
+      if (socket?.connecting) {
+        socket.once('connect', () => { connected = true; });
+      } else {
+        connected = true;
+      }
+    });
+    proxy.once('timeout', () => {
+      proxy.destroy(Object.assign(new Error('Upstream timeout'), { code: 'ETIMEDOUT' }));
+    });
+    proxy.once('error', error => {
+      if (proxy !== currentProxy || settled || clientClosed || response.destroyed) return;
+      if (response.headersSent) {
+        settled = true;
+        clearRetryTimer();
+        response.destroy();
+        return;
+      }
+      if (attempt < retryDelaysMs.length && isRetryableUpstreamError(error, { idempotent: isReadMethod, connected })) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          sendAttempt(attempt + 1, body);
+        }, retryDelaysMs[attempt]);
+        return;
+      }
+      settled = true;
+      clearRetryTimer();
+      onReply(response, 502, 'The Afterframe API is unavailable.');
+    });
+    if (body !== null) proxy.end(body);
+    else proxy.end();
+  };
+
+  if (isReadMethod) {
+    sendAttempt(0, null);
+    return;
+  }
+
+  readBufferedBody(request, maxBufferedBodyBytes).then(body => {
+    if (clientClosed || response.destroyed) return;
+    reqHeaders['content-length'] = String(body.length);
+    delete reqHeaders['transfer-encoding'];
+    sendAttempt(0, body);
+  }, error => {
+    if (settled || clientClosed || response.destroyed) return;
+    settled = true;
+    if (error?.code === 'ERR_BODY_TOO_LARGE') {
+      onReply(response, 413, 'Request body is too large.');
+    } else if (error?.code !== 'ERR_CLIENT_ABORT') {
+      onReply(response, 400, 'Invalid request body.');
+    }
+  });
 }
