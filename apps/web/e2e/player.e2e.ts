@@ -60,8 +60,33 @@ async function box(locator: Locator) {
   return rect!;
 }
 
-test.describe('desktop theatre mode', () => {
+test.describe('desktop player', () => {
   test.use({ hasTouch: false, isMobile: false, viewport: { width: 1919, height: 925 } });
+
+  test('long titles leave room for actions, playback and settings in short windows', async ({ page }) => {
+    for (const [width, height] of [[1280, 720], [1024, 768], [844, 520], [1025, 320]]) {
+      await page.setViewportSize({ width, height });
+      const actions = await box(page.locator('.af-player-topbar-actions'));
+      for (const selector of ['.af-player-topbar-back', '.af-player-topbar-code']) {
+        const label = await box(page.locator(selector));
+        expect(label.x + label.width).toBeLessThanOrEqual(actions.x);
+      }
+      const video = await box(page.locator('video'));
+      expect(video.y + video.height).toBeLessThanOrEqual(height);
+      if (width === 1280) {
+        const copy = await box(page.locator('.af-player-pause-copy'));
+        const resume = await box(page.locator('.af-pause-center-play'));
+        expect(copy.x + copy.width).toBeLessThan(resume.x);
+      }
+    }
+    await page.getByLabel('Playback settings', { exact: true }).click();
+    const popup = page.locator('.af-player-menu[open] .af-player-popup');
+    await expect(popup).toBeVisible();
+    const video = await box(page.locator('video'));
+    await expect.poll(async () => (await box(popup)).y).toBeGreaterThanOrEqual(video.y);
+    await popup.getByRole('button', { name: 'Credits' }).scrollIntoViewIfNeeded();
+    await expect(popup.getByRole('button', { name: 'Credits' })).toBeInViewport();
+  });
 
   test('centres playback and keeps controls in view across theatre and fullscreen', async ({ page }) => {
     const video = page.locator('video');
@@ -92,6 +117,22 @@ test.describe('desktop theatre mode', () => {
   });
 });
 
+test('landscape episode rows and mobile settings fit their panels', async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await page.getByRole('button', { name: 'Episodes', exact: true }).tap();
+  const row = page.locator('.af-episodes-sheet .af-drawer-ep.is-current');
+  await expect(row).toBeVisible();
+  const badge = await box(row.getByText('Playing'));
+  const title = await box(row.locator('strong'));
+  expect(badge.x).toBeGreaterThan(title.x);
+  expect(badge.y).toBeLessThan(title.y + title.height);
+  await page.getByRole('button', { name: 'Close episodes', exact: true }).tap();
+  await page.getByRole('button', { name: 'Playback settings', exact: true }).tap();
+  const choices = page.locator('.af-player-sheet .af-player-choice-group');
+  await expect(choices.first()).toBeVisible();
+  expect(await choices.evaluateAll(groups => groups.every(group => group.scrollWidth <= group.clientWidth))).toBe(true);
+});
+
 test('phone player keeps navigation, undo, subtitles and seek targets separate', async ({ page }) => {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const transport = page.getByRole('region', { name: 'Touch playback controls' });
@@ -108,6 +149,21 @@ test('phone player keeps navigation, undo, subtitles and seek targets separate',
   await button('Close subtitles').tap();
   const caption = page.locator('.af-player-caption');
   await expect(caption).toContainText('A long line');
+  const skip = button('Skip intro');
+  // Use the real subtitle track and emulate the absolute CineSrc cover without a remote stream.
+  await skip.evaluate(element => element.setAttribute('data-cinesrc-cover', ''));
+  for (const [width, height] of [[320, 568], [568, 320], [667, 375], [844, 390]]) {
+    await page.setViewportSize({ width, height });
+    const video = await box(page.locator('video'));
+    const cue = await box(caption);
+    const action = await box(skip);
+    const seek = await box(page.getByRole('slider', { name: 'Seek' }));
+    expect(Math.abs(video.x + video.width / 2 - width / 2)).toBeLessThan(1);
+    expect(video.y + video.height).toBeLessThanOrEqual(height);
+    expect(cue.y + cue.height).toBeLessThanOrEqual(action.y);
+    expect(action.y + action.height).toBeLessThanOrEqual(seek.y);
+  }
+  await skip.evaluate(element => element.removeAttribute('data-cinesrc-cover'));
   await button('Skip intro').tap();
   await expect(button('Undo')).toBeVisible();
   await expect(caption).toHaveText(/^(Even when)/);
@@ -131,6 +187,39 @@ test('phone player keeps navigation, undo, subtitles and seek targets separate',
     expect(seek.height).toBeGreaterThanOrEqual(44);
     expect(seek.y + seek.height + 44).toBeLessThanOrEqual(video.y + video.height);
   }
+});
+
+test('up next is centred and can be cancelled on a narrow phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.locator('video').evaluate(video => {
+    video.currentTime = video.duration - 0.2;
+    video.dispatchEvent(new Event('ended'));
+  });
+  const card = page.locator('.af-next-countdown');
+  await expect(card).toBeVisible();
+  const rect = await box(card);
+  expect(Math.abs(rect.x + rect.width / 2 - 160)).toBeLessThan(1);
+  await expect(page.locator('.af-mobile-transport')).toBeHidden();
+  await card.getByRole('button', { name: 'Cancel' }).tap();
+  await expect(card).toBeHidden();
+  await expect(page.locator('.af-mobile-transport')).toBeVisible();
+});
+
+test('rotating in fallback fullscreen returns to the player at the original scroll position', async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  const top = await page.evaluate(() => window.scrollY);
+  const fullscreen = await box(page.getByRole('button', { name: 'Fullscreen', exact: true }));
+  await page.touchscreen.tap(fullscreen.x + fullscreen.width / 2, fullscreen.y + fullscreen.height / 2);
+  await expect(page.locator('.af-watch-stage')).toHaveClass(/is-window-fullscreen/);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(page.locator('video')).toHaveCSS('height', '568px');
+  // Simulate the browser adjusting the document beneath the fixed stage.
+  await page.evaluate(() => window.scrollTo({ top: 140, behavior: 'instant' }));
+  await page.setViewportSize({ width: 568, height: 320 });
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.af-watch-stage')).not.toHaveClass(/is-window-fullscreen/);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(top);
+  await expect(page.locator('video')).toBeInViewport({ ratio: 1 });
 });
 
 test('fallback fullscreen keeps background actions inert through sheet navigation', async ({ page }) => {

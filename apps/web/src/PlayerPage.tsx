@@ -264,9 +264,9 @@ function PlayerTopbar({
         <span className="af-player-topbar-ep">{hydratedEpisode.title}</span>
       </>}
     </div>
-    <div className="af-player-topbar-actions">
+    <div className="af-player-topbar-actions" data-mobile={mobile || undefined}>
       {hasSeriesEpisodes && (
-        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" aria-label={mobile ? 'Episodes' : undefined} aria-pressed={episodesOpen} onClick={onToggleEpisodes}>
+        <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn" title="Episodes" aria-label={mobile ? 'Episodes' : undefined} aria-pressed={episodesOpen} onClick={onToggleEpisodes}>
           <PlayerGlyph name="episodes" />
           <span>Episodes</span>
           <kbd className="af-kbd af-topbar-kbd">E</kbd>
@@ -294,7 +294,7 @@ function PlayerTopbar({
         </Popover.Portal>
       </Popover.Root> : episodeActions}
       <WatchPartyTrigger party={watchParty} externalTrigger={mobile ? moreRef : undefined} />
-      <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn af-topbar-theatre" aria-pressed={theatreMode} onClick={onToggleTheatre}>
+      <button type="button" className="af-button af-secondary af-control-compact af-topbar-btn af-topbar-theatre" title={theatreMode ? 'Exit theatre mode' : 'Theatre mode'} aria-pressed={theatreMode} onClick={onToggleTheatre}>
         <PlayerGlyph name="theatre" />
         <span>{theatreMode ? 'Default' : 'Theatre'}</span>
         <kbd className="af-kbd af-topbar-kbd">T</kbd>

@@ -972,6 +972,7 @@ export function WatchPartyTrigger({ party, externalTrigger }: Readonly<{
         <button
           type="button"
           className="af-button af-secondary af-control-compact af-topbar-btn is-active"
+          title={party.panelOpen ? 'Hide Watch Party' : 'Show Watch Party'}
           aria-pressed={party.panelOpen}
           onClick={() => party.setPanelOpen(!party.panelOpen)}
         >
@@ -985,7 +986,7 @@ export function WatchPartyTrigger({ party, externalTrigger }: Readonly<{
         </button>
       ) : (
         <Dialog.Root open={party.setupOpen} onOpenChange={party.setSetupOpen}>
-          {!externalTrigger && <Dialog.Trigger className="af-button af-secondary af-control-compact af-topbar-btn">
+          {!externalTrigger && <Dialog.Trigger className="af-button af-secondary af-control-compact af-topbar-btn" title="Watch Party">
             <Icon name="user" size="sm" />
             <span>Watch Party</span>
           </Dialog.Trigger>}

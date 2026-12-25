@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 
 export const MOBILE_PLAYER_QUERY = '(max-width: 720px), (max-width: 1024px) and (max-height: 500px)';
 export const PlayerPortalContext = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined);
@@ -13,6 +13,7 @@ export function PlayerPortal({ children }: Readonly<{ children: ReactNode }>) {
 export function usePlayerFullscreen(stageRef: RefObject<HTMLDivElement | null>) {
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [windowFullscreen, setWindowFullscreen] = useState(false);
+  const inlineScroll = useRef<number | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -54,14 +55,28 @@ export function usePlayerFullscreen(stageRef: RefObject<HTMLDivElement | null>) 
     };
   }, [windowFullscreen, stageRef]);
 
+  // Rotation can scroll the document underneath a fixed stage. Restore only
+  // on a return to the inline player, never when navigating away.
+  useLayoutEffect(() => {
+    if (windowFullscreen || inlineScroll.current === null) return;
+    const top = inlineScroll.current;
+    inlineScroll.current = null;
+    if (window.scrollY !== top) window.scrollTo({ top, behavior: 'instant' });
+  }, [windowFullscreen]);
+
   const toggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) { void document.exitFullscreen().catch(() => {}); return; }
     if (windowFullscreen) { setWindowFullscreen(false); return; }
     const stage = stageRef.current;
     if (!stage) return;
+    const enterFallback = () => {
+      if (!mounted.current) return;
+      inlineScroll.current = window.scrollY;
+      setWindowFullscreen(true);
+    };
     if (document.fullscreenEnabled && stage.requestFullscreen) {
-      void stage.requestFullscreen().catch(() => { if (mounted.current) setWindowFullscreen(true); });
-    } else setWindowFullscreen(true);
+      void stage.requestFullscreen().catch(enterFallback);
+    } else enterFallback();
   }, [stageRef, windowFullscreen]);
   return { isFullscreen: nativeFullscreen || windowFullscreen, windowFullscreen, toggleFullscreen };
 }

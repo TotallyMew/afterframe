@@ -47,8 +47,10 @@ export function useOutsideMenuClose(
         for (const menu of menus()) {
           const popup = menu.querySelector<HTMLElement>('.af-player-popup');
           if (!menu.open || !popup) continue;
-          const bottom = popup.getBoundingClientRect().bottom;
-          popup.style.setProperty('--player-popup-available-height', `${Math.max(120, Math.floor(Math.min(bottom, window.innerHeight) - Math.max(0, headerBottom) - 12))}px`);
+          const box = menu.closest('.af-video-box');
+          const top = Math.max(0, box?.getBoundingClientRect().top ?? 0, headerBottom);
+          const bottom = Math.min(popup.getBoundingClientRect().bottom, window.innerHeight);
+          popup.style.setProperty('--player-popup-available-height', `${Math.max(0, Math.floor(bottom - top - 12))}px`);
         }
       });
     };
