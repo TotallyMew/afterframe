@@ -12,16 +12,20 @@ import { PlayerGlyph } from './PlayerGlyph';
 import { PlayerPortal, PlayerScrollArea } from './PlayerViewport';
 import { formatClock } from './route';
 import { SubtitleMenu, type CaptionStyle, type TrackTimingComparison } from './SubtitleMenu';
-import { animePlayers, segmentNames, speedOptions, type ActiveMedia, type AnimeProvider, type EmnexAvailableTypes, type EmnexServerOption, type VideoWithAudioTracks } from './types';
+import { animePlayers, segmentNames, speedOptions, type ActiveMedia, type AnimeProvider, type EmnexAvailableTypes, type EmnexMovieSource, type EmnexServerOption, type HlsAudioTrackOption, type VideoWithAudioTracks } from './types';
 
 interface PlayerControlsProps {
   media: ActiveMedia;
   useNativeVideo: boolean;
   isEmnex?: boolean;
+  isEmnexMovies?: boolean;
   emnexAudio?: 'sub' | 'dub';
   emnexAvailableTypes?: EmnexAvailableTypes | null;
   emnexServer?: string;
   emnexServers?: EmnexServerOption[] | null;
+  movieServer?: string;
+  movieServers?: EmnexMovieSource[];
+  hlsAudioTracks?: HlsAudioTrackOption[];
   hlsLevels?: { index: number; label: string }[];
   hlsLevel?: number;
   controls: LibraryControls;
@@ -79,6 +83,8 @@ interface PlayerControlsProps {
   onSpeedChange: (val: number) => void;
   onEmnexAudioChange?: (audio: 'sub' | 'dub') => void;
   onEmnexServerChange?: (server: string) => void;
+  onMovieServerChange?: (serverId: string) => void;
+  onHlsAudioTrackChange?: (trackId: number) => void;
   onHlsLevelChange?: (level: number) => void;
   provider?: AnimeProvider;
   sourceOptions?: readonly AnimeProvider[];
@@ -212,14 +218,70 @@ function EmnexSettingsSection({
   </>;
 }
 
+function EmnexMoviesSettingsSection({
+  movieServer,
+  movieServers,
+  hlsAudioTracks,
+  hlsLevels,
+  hlsLevel,
+  onMovieServerChange,
+  onHlsAudioTrackChange,
+  onHlsLevelChange,
+}: Readonly<{
+  movieServer?: string;
+  movieServers?: EmnexMovieSource[];
+  hlsAudioTracks?: HlsAudioTrackOption[];
+  hlsLevels?: { index: number; label: string }[];
+  hlsLevel?: number;
+  onMovieServerChange?: (serverId: string) => void;
+  onHlsAudioTrackChange?: (trackId: number) => void;
+  onHlsLevelChange?: (level: number) => void;
+}>) {
+  return <>
+    {onHlsAudioTrackChange && hlsAudioTracks && hlsAudioTracks.length > 1 && <div>
+      <p className="af-meta">Audio</p>
+      <div className="af-player-choice-group">
+        {hlsAudioTracks.map(track => (
+          <button key={track.index} type="button" aria-pressed={track.enabled} onClick={() => onHlsAudioTrackChange(track.index)}>
+            {track.label}
+          </button>
+        ))}
+      </div>
+    </div>}
+    {onMovieServerChange && movieServers && movieServers.length > 1 && <div>
+      <p className="af-meta">Server</p>
+      <div className="af-player-choice-group">
+        {movieServers.map(srv => (
+          <button key={srv.id} type="button" aria-pressed={movieServer === srv.id} onClick={() => onMovieServerChange(srv.id)}>
+            {srv.label}
+          </button>
+        ))}
+      </div>
+    </div>}
+    {onHlsLevelChange && hlsLevels && hlsLevels.length > 1 && <div>
+      <p className="af-meta">Quality</p>
+      <div className="af-player-choice-group">
+        <button type="button" aria-pressed={hlsLevel === -1} onClick={() => onHlsLevelChange(-1)}>Auto</button>
+        {hlsLevels.map(lvl => (
+          <button key={lvl.index} type="button" aria-pressed={hlsLevel === lvl.index} onClick={() => onHlsLevelChange(lvl.index)}>{lvl.label}</button>
+        ))}
+      </div>
+    </div>}
+  </>;
+}
+
 function PlayerSettingsBody({
   media,
   isEmnex,
+  isEmnexMovies,
   isCineSrc,
   emnexAudio,
   emnexAvailableTypes,
   emnexServer,
   emnexServerChoices,
+  movieServer,
+  movieServers,
+  hlsAudioTracks,
   hlsLevels,
   hlsLevel,
   speed,
@@ -232,17 +294,23 @@ function PlayerSettingsBody({
   onSpeedChange,
   onEmnexAudioChange,
   onEmnexServerChange,
+  onMovieServerChange,
+  onHlsAudioTrackChange,
   onHlsLevelChange,
   onSelectProvider,
   onOpenProviderSources,
 }: Readonly<{
   media: ActiveMedia;
   isEmnex?: boolean;
+  isEmnexMovies?: boolean;
   isCineSrc: boolean;
   emnexAudio?: 'sub' | 'dub';
   emnexAvailableTypes?: EmnexAvailableTypes | null;
   emnexServer?: string;
   emnexServerChoices: string[];
+  movieServer?: string;
+  movieServers?: EmnexMovieSource[];
+  hlsAudioTracks?: HlsAudioTrackOption[];
   hlsLevels?: { index: number; label: string }[];
   hlsLevel?: number;
   speed: number;
@@ -255,6 +323,8 @@ function PlayerSettingsBody({
   onSpeedChange: (val: number) => void;
   onEmnexAudioChange?: (audio: 'sub' | 'dub') => void;
   onEmnexServerChange?: (server: string) => void;
+  onMovieServerChange?: (serverId: string) => void;
+  onHlsAudioTrackChange?: (trackId: number) => void;
   onHlsLevelChange?: (level: number) => void;
   onSelectProvider?: (next: AnimeProvider) => void;
   onOpenProviderSources?: () => void;
@@ -295,6 +365,16 @@ function PlayerSettingsBody({
       hlsLevel={hlsLevel}
       onEmnexAudioChange={onEmnexAudioChange}
       onEmnexServerChange={onEmnexServerChange}
+      onHlsLevelChange={onHlsLevelChange}
+    />}
+    {isEmnexMovies && <EmnexMoviesSettingsSection
+      movieServer={movieServer}
+      movieServers={movieServers}
+      hlsAudioTracks={hlsAudioTracks}
+      hlsLevels={hlsLevels}
+      hlsLevel={hlsLevel}
+      onMovieServerChange={onMovieServerChange}
+      onHlsAudioTrackChange={onHlsAudioTrackChange}
       onHlsLevelChange={onHlsLevelChange}
     />}
     {isCineSrc && onOpenProviderSources && <div>
@@ -694,7 +774,8 @@ function PlayerViewActions({
 
 export const PlayerControls = memo(function PlayerControls(props: Readonly<PlayerControlsProps>) {
   const {
-    media, useNativeVideo, isEmnex, emnexAudio, emnexAvailableTypes, emnexServer, emnexServers,
+    media, useNativeVideo, isEmnex, isEmnexMovies, emnexAudio, emnexAvailableTypes, emnexServer, emnexServers,
+    movieServer, movieServers, hlsAudioTracks,
     hlsLevels, hlsLevel, controls, position, displayTime, playedPct, bufferedCss, segments, seekPreview,
     ended, volume, muted, volumePct, lastVolume, speed, isFullscreen, useMobileSheets,
     theatreMode, hasEpisodesDrawer, episodesOpen, adjacent, nativeAudioTracks, activeCues,
@@ -704,7 +785,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
     onRevealControls, onScrubStart, onSeekChange, onSeekHover, onSeekPreviewClear,
     onSendCommand, onJumpPlayback, onUpdateAudio, onCloseOtherMenus, onOpenSubtitles, onTurnOffSubtitles,
     onEnableNativeSubtitles, onSelectSubLang, onChooseSubTrack, onChangeCaptionStyle, onSpeedChange,
-    onEmnexAudioChange, onEmnexServerChange, onHlsLevelChange, provider, sourceOptions, onSelectProvider, onOpenSettings,
+    onEmnexAudioChange, onEmnexServerChange, onMovieServerChange, onHlsAudioTrackChange, onHlsLevelChange, provider, sourceOptions, onSelectProvider, onOpenSettings,
     onOpenProviderSources, onTogglePip, onToggleTheatre, onToggleEpisodes, onToggleFullscreen, onNavigateEpisode,
     partyLocked, partyHostName, onPartyResync,
   } = props;
@@ -712,7 +793,7 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
   const [settingsSheetOpen, setSettingsSheetOpen] = useState(false);
 
   const pipSupported = useNativeVideo && typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
-  const isCineSrc = Boolean(media.embed && !isEmnex);
+  const isCineSrc = Boolean(media.embed && provider === 'cinesrc');
   const emnexServerChoices = collectEmnexServerChoices(isEmnex, emnexServer, emnexServers, emnexAudio);
   const playMeta = playButtonMeta(ended, position.paused);
   const noDuration = position.duration <= 0;
@@ -831,11 +912,15 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
           <PlayerSettingsBody
             media={media}
             isEmnex={isEmnex}
+            isEmnexMovies={isEmnexMovies}
             isCineSrc={isCineSrc}
             emnexAudio={emnexAudio}
             emnexAvailableTypes={emnexAvailableTypes}
             emnexServer={emnexServer}
             emnexServerChoices={emnexServerChoices}
+            movieServer={movieServer}
+            movieServers={movieServers}
+            hlsAudioTracks={hlsAudioTracks}
             hlsLevels={hlsLevels}
             hlsLevel={hlsLevel}
             speed={speed}
@@ -848,6 +933,8 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
             onSpeedChange={onSpeedChange}
             onEmnexAudioChange={onEmnexAudioChange}
             onEmnexServerChange={onEmnexServerChange}
+            onMovieServerChange={onMovieServerChange}
+            onHlsAudioTrackChange={onHlsAudioTrackChange}
             onHlsLevelChange={onHlsLevelChange}
             onSelectProvider={onSelectProvider ? next => { setSettingsSheetOpen(false); onSelectProvider(next); } : undefined}
             onOpenProviderSources={onOpenProviderSources ? () => { setSettingsSheetOpen(false); onOpenProviderSources(); } : undefined}

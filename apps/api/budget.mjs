@@ -23,6 +23,7 @@ const KILL_SWITCHES = {
   archive_proxy: 'AFTERFRAME_DISABLE_ARCHIVE_PROXY',
   comic_proxy: 'AFTERFRAME_DISABLE_COMIC_PROXY',
   emnex: 'AFTERFRAME_DISABLE_EMNEX',
+  emnexmovies: 'AFTERFRAME_DISABLE_EMNEX_MOVIES',
 };
 
 function utcDayKey(now = Date.now()) {
@@ -158,7 +159,7 @@ export async function initBudgetStore(options = {}) {
   rolloverEgress();
   const dayKey = `egress:day:${egressDay}`;
   const monthKey = `egress:month:${egressMonth}`;
-  const knownProviders = ['emnex', 'omdb'];
+  const knownProviders = ['emnex', 'emnexmovies', 'omdb'];
   const providerKeys = knownProviders.map(name => `provider:${name}:${egressDay}`);
 
   try {

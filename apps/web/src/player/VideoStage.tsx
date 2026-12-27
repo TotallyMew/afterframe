@@ -17,6 +17,7 @@ import { BingeEmbed } from './BingeEmbed';
 import { buildCineSrcEmbedUrl, useCineSrcController } from './cineSrcProtocol';
 import { EmbedNoticeBar } from './EmbedNoticeBar';
 import { pickInitialSubLang, useEmnexController } from './emnexController';
+import { useEmnexMoviesController } from './emnexMoviesController';
 import { PlayerControls } from './PlayerControls';
 import { MOBILE_PLAYER_QUERY } from './PlayerViewport';
 import {
@@ -175,11 +176,13 @@ interface VideoStageProps {
 
 function deriveStageMode(media: ActiveMedia, provider: AnimeProvider, providerControls: boolean) {
   const isEmnex = Boolean(media.embed && provider === 'emnex');
+  const isEmnexMovies = Boolean(media.embed && provider === 'emnexmovies');
+  const isCustomHls = isEmnex || isEmnexMovies;
   const isCineSrc = Boolean(media.embed && provider === 'cinesrc');
-  const isNativeVideo = !media.embed || isEmnex;
+  const isNativeVideo = !media.embed || isCustomHls;
   const externalControls = provider === 'binge' || (isCineSrc && providerControls);
   const showOverlay = isNativeVideo || (isCineSrc && !providerControls);
-  return { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay };
+  return { isEmnex, isEmnexMovies, isCustomHls, isCineSrc, isNativeVideo, externalControls, showOverlay };
 }
 
 function initialTrackingProgress(
@@ -220,7 +223,7 @@ export function VideoStage({
   const [provider, setProvider] = useState<AnimeProvider>(initialSelectedProvider);
   const [allSourcesFailed, setAllSourcesFailed] = useState(false);
   const [cineServerOverride, setCineServerOverride] = useState<string | null>(null);
-  const { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay } = deriveStageMode(media, provider, providerControls);
+  const { isEmnex, isEmnexMovies, isCustomHls, isCineSrc, isNativeVideo, externalControls, showOverlay } = deriveStageMode(media, provider, providerControls);
 
   const videoBoxRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<VideoWithAudioTracks>(null);
@@ -276,6 +279,7 @@ export function VideoStage({
   const skippedToRef = useRef<number | undefined>(undefined);
   const unidentifiedEpisodeRef = useRef<boolean>(false);
   const emnexResumeTimeRef = useRef<number | null>(null);
+  const movieResumeTimeRef = useRef<number | null>(null);
   const emnexTimingsRef = useRef<{ intro: { start: number; end: number } | null; outro: { start: number; end: number } | null }>({ intro: null, outro: null });
 
   const [direct, setDirect] = useState(true);
@@ -372,6 +376,7 @@ export function VideoStage({
   const allSourcesFailedRef = useRef(false);
   const manualSwitchProviderRef = useRef<AnimeProvider | null>(null);
   const resetEmnexForSwitchRef = useRef<() => void>(() => {});
+  const resetMoviesForSwitchRef = useRef<() => void>(() => {});
   const adjacentRef = useRef(adjacent);
   adjacentRef.current = adjacent;
   const onNavigateEpisodeRef = useRef(onNavigateEpisode);
@@ -460,6 +465,9 @@ export function VideoStage({
     if (next === 'emnex' && resumeAt !== undefined && resumeAt > 2) {
       emnexResumeTimeRef.current = resumeAt;
     }
+    if (next === 'emnexmovies' && resumeAt !== undefined && resumeAt > 2) {
+      movieResumeTimeRef.current = resumeAt;
+    }
     if (endedRef.current) {
       endedRef.current = false;
       setEnded(false);
@@ -509,6 +517,7 @@ export function VideoStage({
     const next = nextUntriedProvider(failedProvider, failedProvidersRef.current, eligibleProvidersRef.current);
     if (next) {
       if (failedProvider === 'emnex') resetEmnexForSwitchRef.current();
+      if (failedProvider === 'emnexmovies') resetMoviesForSwitchRef.current();
       setEmbedStatus({ message: `Switching to ${animePlayers[next].label}…`, canRetry: false });
       selectProvider(next);
       return;
@@ -529,6 +538,7 @@ export function VideoStage({
     if (providerRef.current === next) return;
     if (settingsMenuRef.current) settingsMenuRef.current.open = false;
     if (providerRef.current === 'emnex') resetEmnexForSwitchRef.current();
+    if (providerRef.current === 'emnexmovies') resetMoviesForSwitchRef.current();
     failedProvidersRef.current.delete(next);
     allSourcesFailedRef.current = false;
     setAllSourcesFailed(false);
@@ -608,7 +618,7 @@ export function VideoStage({
   }, []);
 
   const sendRawCommand = useCallback((command: string, ...args: unknown[]) => {
-    if (!media.embed || providerRef.current === 'emnex') {
+    if (!media.embed || providerRef.current === 'emnex' || providerRef.current === 'emnexmovies') {
       applyNativeVideoCommand(videoRef.current, command, args, trackingRef.current, () => setAutoplayBlocked(true));
       return;
     }
@@ -801,6 +811,59 @@ export function VideoStage({
   });
   resetEmnexForSwitchRef.current = resetEmnexForSwitch;
 
+  const tmdbCoords = useMemo(() => {
+    const sourceItem = displayItem.virtualSeasons?.length || displayItem.seasons?.some(s => s.virtual)
+      ? displayItem
+      : media.item;
+    return resolveTmdbEpisodeCoords(sourceItem, epSeason, epNumber);
+  }, [displayItem, media.item, epSeason, epNumber]);
+
+  const {
+    hlsRef: movieHlsRef,
+    movieStream,
+    activeMovieSource,
+    movieServers,
+    hlsLevels: movieHlsLevels,
+    hlsLevel: movieHlsLevel,
+    hlsAudioTracks: movieHlsAudioTracks,
+    tryNextMovieServerOrFail,
+    handleMovieServerChange,
+    handleHlsLevelChange: handleMovieHlsLevelChange,
+    handleHlsAudioTrackChange: handleMovieHlsAudioTrackChange,
+    resetMoviesForSwitch,
+  } = useEmnexMoviesController({
+    isEmnexMovies: isEmnexMovies && !allSourcesFailed,
+    media,
+    tmdbSeason: tmdbCoords.season,
+    tmdbEpisode: tmdbCoords.episode,
+    originalLanguage: displayItem.originalLanguage ?? media.item.originalLanguage,
+    initialProgressRef,
+    controlsRef,
+    providerRef,
+    positionRef,
+    videoRef,
+    trackingRef,
+    sourceRevisionRef,
+    segmentDurationRef,
+    autoSkippedRef,
+    subDownloadRef,
+    subLoadingRef,
+    subTracksRef,
+    movieResumeTimeRef,
+    suppressAutoplayRef,
+    externalSubsMergedRef,
+    onProviderFail: failCurrentProvider,
+    onProviderReady: confirmProviderWorking,
+    setActiveCues,
+    setSubTracks,
+    setSubStatus,
+    setBufferedCss,
+    setAutoplayBlocked,
+    setPictureVisible,
+    setEmbedStatus,
+  });
+  resetMoviesForSwitchRef.current = resetMoviesForSwitch;
+
   const handleCaptionStyleChange = useCallback((next: CaptionStyle) => {
     setCaptionStyle(next);
     writeCaptionStyle(next);
@@ -813,7 +876,11 @@ export function VideoStage({
       }
     }
     const track = activeCues?.url;
-    const source = provider === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
+    const source = provider === 'emnex'
+      ? emnexStream?.provider ?? null
+      : provider === 'emnexmovies'
+        ? activeMovieSource?.id ?? null
+        : sourceIdRef.current;
     if (track) {
       writeCaptionTiming(JSON.stringify([media.progressKey, provider, source, track]), next);
       const timingChanged = next.offset !== captionStyleRef.current.offset
@@ -839,7 +906,7 @@ export function VideoStage({
         });
       }
     }
-  }, [activeCues?.url, media.progressKey, provider, emnexStream?.provider, controls]);
+  }, [activeCues?.url, media.progressKey, provider, emnexStream?.provider, activeMovieSource?.id, controls]);
 
   const nudgeSubtitleOffset = useCallback((delta: number) => {
     const current = captionStyleRef.current;
@@ -852,13 +919,6 @@ export function VideoStage({
     else if (nextOffset > 0) showFeedback(`Subtitles +${nextOffset.toFixed(1)}s later`);
     else showFeedback(`Subtitles ${nextOffset.toFixed(1)}s earlier`);
   }, [handleCaptionStyleChange, showFeedback]);
-
-  const tmdbCoords = useMemo(() => {
-    const sourceItem = displayItem.virtualSeasons?.length || displayItem.seasons?.some(s => s.virtual)
-      ? displayItem
-      : media.item;
-    return resolveTmdbEpisodeCoords(sourceItem, epSeason, epNumber);
-  }, [displayItem, media.item, epSeason, epNumber]);
 
   // Compute iframe src ONLY when CineSrc config/source intentionally changes
   const embedSrc = useMemo(() => {
@@ -880,6 +940,7 @@ export function VideoStage({
 
   const handleRetryAllSources = (requested?: AnimeProvider) => {
     resetEmnexForSwitchRef.current();
+    resetMoviesForSwitchRef.current();
     failedProvidersRef.current.clear();
     cineAttemptsRef.current = 1;
     triedCineServersRef.current.clear();
@@ -1165,7 +1226,11 @@ export function VideoStage({
         }
       }
       setActiveCues({ url: track.url, cues });
-      const source = providerRef.current === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
+      const source = providerRef.current === 'emnex'
+        ? emnexStream?.provider ?? null
+        : providerRef.current === 'emnexmovies'
+          ? activeMovieSource?.id ?? null
+          : sourceIdRef.current;
       const timing = resolveSubtitleTiming(
         JSON.stringify([media.progressKey, providerRef.current, source, track.url]),
         controlsRef.current.library.subtitles?.[media.progressKey],
@@ -1212,7 +1277,7 @@ export function VideoStage({
       setSubStatus('This track could not load. Try another version.');
       return 'error';
     }
-  }, [loadCachedSubtitleCues, media.progressKey, media.item.key, media.item.type, emnexStream?.provider]);
+  }, [loadCachedSubtitleCues, media.progressKey, media.item.key, media.item.type, emnexStream?.provider, activeMovieSource?.id]);
 
   const compareSubtitleTimings = useCallback(async () => {
     const base = activeCuesRef.current;
@@ -1257,7 +1322,11 @@ export function VideoStage({
 
   const autoSelectSubtitlesFromTracks = useCallback(async (tracks: SubtitleTrack[], lang: string) => {
     const candidates = orderAutoSubtitleCandidates(tracks, lang, preferDubCaptions);
-    const source = providerRef.current === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
+    const source = providerRef.current === 'emnex'
+      ? emnexStream?.provider ?? null
+      : providerRef.current === 'emnexmovies'
+        ? activeMovieSource?.id ?? null
+        : sourceIdRef.current;
     const localUrl = readSubtitleChoice(JSON.stringify([media.progressKey, providerRef.current, source]));
     const normalizedLang = playbackLanguage(lang).toLowerCase();
     const localGroup = media.item.type === 'tv'
@@ -1276,7 +1345,7 @@ export function VideoStage({
     if (!loaded && tracks.length && !candidates.length) {
       setSubStatus(`${lang} subtitles are unavailable for this video.`);
     }
-  }, [chooseSubtitleTrack, preferDubCaptions, media.progressKey, media.item.key, media.item.type, emnexStream?.provider]);
+  }, [chooseSubtitleTrack, preferDubCaptions, media.progressKey, media.item.key, media.item.type, emnexStream?.provider, activeMovieSource?.id]);
 
   const subLookupAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => { subLookupAbortRef.current?.abort(); }, []);
@@ -1325,12 +1394,20 @@ export function VideoStage({
     try {
       const tracks = await findSubtitles(displayItemRef.current, media.episode, AbortSignal.any([ctrl.signal, AbortSignal.timeout(10_000)]));
       if (ctrl.signal.aborted || isStale()) return;
+      const movieBuiltins: SubtitleTrack[] = isEmnexMovies && movieStream?.subtitles?.length
+        ? movieStream.subtitles.map(entry => ({
+            url: entry.url,
+            language: playbackLanguage(entry.lang) || entry.lang,
+            release: entry.lang,
+          }))
+        : [];
+      const merged = movieBuiltins.length ? mergeDistinctSubTracks(tracks, movieBuiltins) : tracks;
       externalSubsMergedRef.current = true;
-      setSubTracks(tracks);
-      subTracksRef.current = tracks;
-      setSubLang(pickInitialSubLang(tracks, autoSelectLang || preferredSubtitleLang));
-      setSubStatus(tracks.length ? '' : 'No subtitle tracks available.');
-      if (autoSelectLang) await autoSelectSubtitlesFromTracks(tracks, autoSelectLang);
+      setSubTracks(merged);
+      subTracksRef.current = merged;
+      setSubLang(pickInitialSubLang(merged, autoSelectLang || preferredSubtitleLang));
+      setSubStatus(merged.length ? '' : 'No subtitle tracks available.');
+      if (autoSelectLang) await autoSelectSubtitlesFromTracks(merged, autoSelectLang);
     } catch {
       if (!ctrl.signal.aborted && !isStale()) {
         setSubStatus('Subtitle tracks could not load. Reopen the menu to retry.');
@@ -1338,7 +1415,7 @@ export function VideoStage({
     } finally {
       if (subLookupAbortRef.current === ctrl) subLoadingRef.current = false;
     }
-  }, [isEmnex, preferDubCaptions, media.episode, preferredSubtitleLang, autoSelectSubtitlesFromTracks]);
+  }, [isEmnex, isEmnexMovies, movieStream?.subtitles, preferDubCaptions, media.episode, preferredSubtitleLang, autoSelectSubtitlesFromTracks]);
 
   // Keyboard shortcuts (Space, Left/Right, J/L, Up/Down, M, C, S, T, E, F, Shift+N/P, 0-9)
   const singleKeyEnabled = controls.library.preferences.singleKeyShortcuts !== false;
@@ -1413,9 +1490,9 @@ export function VideoStage({
     };
   }, [sendCommand, revealControls]);
 
-  // Auto-load preferred subtitles on CineSrc and when subtitle preference changes
+  // Auto-load preferred subtitles on CineSrc / EmnexMovies and when subtitle preference changes
   useEffect(() => {
-    if (!isCineSrc || !showOverlay) return;
+    if ((!isCineSrc && !isEmnexMovies) || !showOverlay) return;
     if (!preferredSubtitleLang) {
       subDownloadRef.current?.abort();
       setActiveCues(null);
@@ -1423,7 +1500,7 @@ export function VideoStage({
       return;
     }
     void loadEmbedSubtitles(preferredSubtitleLang);
-  }, [isCineSrc, showOverlay, preferredSubtitleLang, loadEmbedSubtitles]);
+  }, [isCineSrc, isEmnexMovies, showOverlay, preferredSubtitleLang, loadEmbedSubtitles]);
 
   const computeSeekPreview = (time: number) => {
     if (position.duration <= 0 || !markersRef.current) return;
@@ -1760,6 +1837,9 @@ export function VideoStage({
   const lastRevealMoveRef = useRef(0);
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const liveAnnouncement = useLiveAnnouncements(activeSegment, singleKeyEnabled, countdown, adjacent.next, actionFeedback, undoSkip);
+  const movieStreamMeta = isEmnexMovies && activeMovieSource
+    ? activeMovieSource.label
+    : undefined;
   const {
     showNativeVideo,
     playedPct,
@@ -1781,6 +1861,7 @@ export function VideoStage({
     media,
     provider,
     isEmnex,
+    isEmnexMovies,
     isCineSrc,
     providerControls,
     isNativeVideo,
@@ -1799,21 +1880,30 @@ export function VideoStage({
     emnexStream,
     emnexServer,
     emnexFallbackNotice,
+    movieStreamMeta,
     nextStillPath,
     blurPref: controls.library.preferences.blur,
   });
+
+  const activeHlsLevels = isEmnex ? hlsLevels : isEmnexMovies ? movieHlsLevels : [];
+  const activeHlsLevel = isEmnex ? hlsLevel : isEmnexMovies ? movieHlsLevel : -1;
+  const activeHlsLevelChange = isEmnex ? handleHlsLevelChange : isEmnexMovies ? handleMovieHlsLevelChange : undefined;
 
   const playerControlsNode = (
     <PlayerControls
       media={media}
       useNativeVideo={isNativeVideo}
       isEmnex={isEmnex}
+      isEmnexMovies={isEmnexMovies}
       emnexAudio={emnexStream?.type ?? emnexAudio}
       emnexAvailableTypes={emnexAvailableTypes}
       emnexServer={activeEmnexServer}
       emnexServers={emnexServers}
-      hlsLevels={hlsLevels}
-      hlsLevel={hlsLevel}
+      movieServer={activeMovieSource?.id}
+      movieServers={movieServers}
+      hlsAudioTracks={isEmnexMovies ? movieHlsAudioTracks : []}
+      hlsLevels={activeHlsLevels}
+      hlsLevel={activeHlsLevel}
       controls={controls}
       position={position}
       displayTime={displayTime}
@@ -1891,7 +1981,9 @@ export function VideoStage({
       onSpeedChange={val => { setSpeed(val); sendCommand('setPlaybackRate', val); showFeedback(`${val}×`); }}
       onEmnexAudioChange={handleEmnexAudioChange}
       onEmnexServerChange={handleEmnexServerChange}
-      onHlsLevelChange={handleHlsLevelChange}
+      onMovieServerChange={handleMovieServerChange}
+      onHlsAudioTrackChange={isEmnexMovies ? handleMovieHlsAudioTrackChange : undefined}
+      onHlsLevelChange={activeHlsLevelChange}
       provider={provider}
       sourceOptions={manualSourceOptions}
       onSelectProvider={handleSelectProvider}
@@ -1944,19 +2036,30 @@ export function VideoStage({
         show={showNativeVideo}
         videoRef={videoRef}
         src={media.embed ? undefined : nativeSrc}
-        crossOrigin={isEmnex ? 'anonymous' : undefined}
+        crossOrigin={isCustomHls ? 'anonymous' : undefined}
         poster={displayItem.backdrop}
         titleText={titleText}
         captionsSrc={captionsSrc}
         onLoadedMetadata={event => {
           const video = event.currentTarget;
           const saved = initialProgressRef.current;
-          const savedMatches = !isEmnex || saved?.provider === 'emnex';
-          const emnexResume = emnexResumeTimeRef.current;
-          emnexResumeTimeRef.current = null;
-          if (emnexResume !== null && emnexResume > 2 && emnexResume < video.duration - 2) {
-            video.currentTime = emnexResume;
-          } else if (!inPartyModeRef.current && pref('resume') && savedMatches && saved && saved.time > 5 && saved.time < video.duration - 2) {
+          const savedMatches = isEmnex
+            ? saved?.provider === 'emnex'
+            : isEmnexMovies
+              ? (!saved?.provider || saved.provider === 'emnexmovies' || saved.provider === 'cinesrc')
+              : true;
+          const resumeOverride = isEmnex
+            ? emnexResumeTimeRef.current
+            : isEmnexMovies
+              ? movieResumeTimeRef.current
+              : null;
+          if (isEmnex) emnexResumeTimeRef.current = null;
+          if (isEmnexMovies) movieResumeTimeRef.current = null;
+          const movieMismatch = isEmnexMovies && media.item.type === 'movie' && saved?.duration && video.duration > 0
+            && Math.abs(video.duration - saved.duration) > Math.max(1200, video.duration * 0.25);
+          if (resumeOverride !== null && resumeOverride > 2 && resumeOverride < video.duration - 2) {
+            video.currentTime = resumeOverride;
+          } else if (!inPartyModeRef.current && pref('resume') && savedMatches && !movieMismatch && saved && saved.time > 5 && saved.time < video.duration - 2) {
             video.currentTime = saved.time;
           }
           if (pref('volume')) {
@@ -1964,7 +2067,7 @@ export function VideoStage({
             video.muted = mutedRef.current;
           }
           if (speedRef.current !== 1) video.playbackRate = speedRef.current;
-          if (!isEmnex) {
+          if (!isCustomHls) {
             const track = video.textTracks[0];
             if (track) {
               const want = samePlaybackLanguage(playbackLanguage(track.language) || track.label, preferredSubtitleLang);
@@ -1974,7 +2077,7 @@ export function VideoStage({
           } else {
             setPictureVisible(true);
             setEmbedStatus({ message: '', canRetry: false });
-            confirmProviderWorking('emnex');
+            confirmProviderWorking(isEmnex ? 'emnex' : 'emnexmovies');
           }
           pausedRef.current = video.paused;
           handleSample({ currentTime: video.currentTime, duration: video.duration, paused: video.paused }, true);
@@ -1999,7 +2102,7 @@ export function VideoStage({
           clearTimeout(bufferingTimerRef.current);
           setBuffering(false);
           setAutoplayBlocked(false);
-          if (isEmnex) {
+          if (isCustomHls) {
             setPictureVisible(true);
             setEmbedStatus({ message: '', canRetry: false });
           }
@@ -2081,7 +2184,7 @@ export function VideoStage({
           setBuffering(false);
           setAutoplayBlocked(false);
           setHasPlayed(true);
-          if (isEmnex) {
+          if (isCustomHls) {
             setPictureVisible(true);
             setEmbedStatus({ message: '', canRetry: false });
           }
@@ -2111,6 +2214,10 @@ export function VideoStage({
           if (isEmnex) {
             if (!hlsRef.current && emnexStream?.hls && videoRef.current?.src) {
               void tryNextEmnexServerOrFail(emnexStream.provider);
+            }
+          } else if (isEmnexMovies) {
+            if (!movieHlsRef.current && activeMovieSource?.hls && videoRef.current?.src) {
+              tryNextMovieServerOrFail(activeMovieSource.id);
             }
           } else if (direct) {
             setDirect(false);
@@ -2250,7 +2357,7 @@ export function VideoStage({
         adjacent={adjacent}
         captions={useMobileSheets && nativeCaptionsOn && captionsSrc
           ? <MobileTrackCaptions videoRef={videoRef} style={captionStyle} />
-          : activeCues && (isCineSrc || isEmnex) && <SubtitleOverlay cues={activeCues.cues} position={position} playbackRate={speed} style={captionStyle} videoRef={isEmnex ? videoRef : undefined} />}
+          : activeCues && (isCineSrc || isCustomHls) && <SubtitleOverlay cues={activeCues.cues} position={position} playbackRate={speed} style={captionStyle} videoRef={isCustomHls ? videoRef : undefined} />}
         countdown={countdown}
         nextStillUrl={nextStillUrl}
         blurNextStill={blurNextStill}

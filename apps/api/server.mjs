@@ -14,6 +14,7 @@ import { resolveMalImportEntries, validMalEntry } from './catalog/mal-import.mjs
 import { catalogAnimeRatingDetails, malRating } from './catalog/mal.mjs';
 import { comicCoverResponse, comicPageResponse, comicsApi, latestComicChapter } from './comics/comics.mjs';
 import { animeStreamSource, emnexEpisode, emnexServers, enrichAnimeDetails, hasEmnexKey } from './catalog/anime.mjs';
+import { emnexMoviesStream, hasEmnexMoviesKey } from './catalog/emnex-movies.mjs';
 import { trimStoredMetadata, cacheMetadata, cacheStats, cachedFacts, closeMetadataPool, imdbRating, refreshMetadataPeriodically, setOmdbKey, validateOmdbKey } from './catalog/metadata.mjs';
 import { imdbDataset } from './catalog/imdb-dataset.mjs';
 import { basicTitle, catalogFacts, connectionStatus, discover, hasTmdbCredential, loadInitialCredentials, personMetadata, rawTitleMetadata, setTmdbCredential, studioMetadata, titleMetadata, tmdb, tvRatingsMap } from './catalog/tmdb.mjs';
@@ -518,6 +519,39 @@ async function handleAnimeSourceRoute(match, searchParams, send) {
   }
 }
 
+async function handleEmnexMoviesStreamRoute(request, response, match, searchParams, send) {
+  if (isFeatureDisabled('emnexmovies')) return send(503, { error: 'EmnexMovies is temporarily disabled.' });
+  if (!hasEmnexMoviesKey()) return send(503, { error: 'EmnexMovies is not configured on this server.' });
+  if (enforceRateLimit(request, response, 'emnexmovies-stream', { limit: 15, windowMs: 60_000 })) return;
+  const [, mediaType, tmdbId] = match;
+  const refresh = searchParams.get('refresh') === '1';
+  if (refresh && enforceRateLimit(request, response, 'movies-refresh', { limit: 6, windowMs: 60_000 })) return;
+  let season;
+  let episode;
+  if (mediaType === 'tv') {
+    const rawSeason = searchParams.get('s') || '';
+    const rawEpisode = searchParams.get('e') || '';
+    if (!/^[1-9]\d{0,3}$/.test(rawSeason) || !/^[1-9]\d{0,3}$/.test(rawEpisode)) {
+      return send(400, { error: 'Invalid episode coordinates.' });
+    }
+    season = Number(rawSeason);
+    episode = Number(rawEpisode);
+  }
+  const ip = clientAddress(request);
+  try {
+    const stream = await emnexMoviesStream(mediaType, Number(tmdbId), { season, episode, refresh, clientIp: ip });
+    return send(200, stream);
+  } catch (error) {
+    if (error?.statusCode === 429) return send(429, { error: error.message || 'Daily movie stream lookup quota reached. Try again later.' });
+    if (error?.statusCode === 400) return send(400, { error: error.message || 'Invalid request.' });
+    const status = error?.upstreamStatus;
+    if (status === 404) return send(404, { error: 'No EmnexMovies stream is available for this title.' });
+    if (status === 429) return send(429, { error: 'EmnexMovies is temporarily limiting requests. Try again shortly.' });
+    if (status === 503) return send(503, { error: 'EmnexMovies is busy. Try again shortly.' });
+    return send(502, { error: 'EmnexMovies stream is temporarily unavailable.' });
+  }
+}
+
 async function handleAnimeGetRoutes(request, response, pathname, searchParams, send) {
   const fillerRoute = /^\/api\/anime\/tv\/([1-9]\d{0,9})\/filler$/.exec(pathname);
   if (fillerRoute) {
@@ -707,6 +741,8 @@ async function dispatchGetRoutes(request, response, pathname, searchParams, send
   if (pathname === '/api/comics' || pathname.startsWith('/api/comics/')) {
     return handleComicsGetRoute(request, response, pathname, searchParams, send);
   }
+  const emnexMoviesRoute = /^\/api\/movies\/stream\/(movie|tv)\/([1-9]\d{0,9})$/.exec(pathname);
+  if (emnexMoviesRoute) return handleEmnexMoviesStreamRoute(request, response, emnexMoviesRoute, searchParams, send);
   const animeResult = await handleAnimeGetRoutes(request, response, pathname, searchParams, send);
   if (animeResult !== UNHANDLED) return animeResult;
   const imdbResult = await handleImdbAndFactsRoutes(request, response, pathname, searchParams, send);
@@ -729,7 +765,7 @@ export async function handleApi(request, response, url) {
   }
   if (pathname === '/api/status' && request.method === 'GET') {
     const monitor = searchParams.get('monitor') === '1' && process.env.AFTERFRAME_EXTERNAL_RELEASES === '1';
-    return send(200, { ...connectionStatus(), providers: { binge: !isFeatureDisabled('binge') },
+    return send(200, { ...connectionStatus(), providers: { binge: !isFeatureDisabled('binge'), emnexMovies: hasEmnexMoviesKey() && !isFeatureDisabled('emnexmovies') },
       ...(monitor ? { jobs: await scheduledJobStatus() } : {}) });
   }
   if (request.method === 'GET') {
@@ -799,7 +835,7 @@ function isCrossSiteRequest(request) {
 
 const RATE_LIMIT_PATH_BUCKETS = new Set([
   '/api/health', '/api/status', '/api/account', '/api/connection', '/api/import',
-  '/api/party', '/api/pair', '/api/comics', '/api/anime', '/api/tv', '/api/movie',
+  '/api/party', '/api/pair', '/api/comics', '/api/anime', '/api/movies', '/api/tv', '/api/movie',
   '/api/search', '/api/discover', '/api/airing-schedule', '/api/catalog', '/api/mal',
 ]);
 

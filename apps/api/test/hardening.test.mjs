@@ -478,6 +478,111 @@ test('EmnexAnime stream and server routes validate input, sanitize URLs, and req
   }
 });
 
+test('emnexmovies route validates config/params, ranks concrete Multi/English HLS sources, strips untrusted URLs, and exposes CSP/status', async t => {
+  const prevKey = process.env.EMNEX_MOVIES_API_KEY;
+  const prevDisable = process.env.AFTERFRAME_DISABLE_EMNEX_MOVIES;
+  const { handleApi } = await import('../server.mjs');
+  const { applySecurityHeaders } = await import('../http-settings.mjs');
+  const invoke = async path => {
+    const req = { method: 'GET', url: path, headers: { host: 'localhost:4173' }, socket: { remoteAddress: '127.0.0.1' } };
+    let statusCode = 200;
+    let body = '';
+    const headers = {};
+    const res = {
+      setHeader(k, v) { headers[k.toLowerCase()] = v; },
+      writeHead(code, h = {}) { statusCode = code; Object.assign(headers, h); },
+      end(chunk) { if (chunk) body += chunk; },
+    };
+    applySecurityHeaders(res);
+    await handleApi(req, res, new URL(`http://localhost:4173${path}`));
+    return { statusCode, headers, body: body ? JSON.parse(body) : null };
+  };
+
+  try {
+    delete process.env.EMNEX_MOVIES_API_KEY;
+    delete process.env.AFTERFRAME_DISABLE_EMNEX_MOVIES;
+    const unconfigured = await invoke('/api/movies/stream/movie/550');
+    assert.equal(unconfigured.statusCode, 503);
+    const statusOff = await invoke('/api/status');
+    assert.equal(statusOff.body.providers.emnexMovies, false);
+    assert.match(statusOff.headers['content-security-policy'], /media-src[^;]*https:\/\/api\.emnexmovies\.cc/);
+    assert.match(statusOff.headers['content-security-policy'], /connect-src[^;]*https:\/\/api\.emnexmovies\.cc/);
+
+    process.env.EMNEX_MOVIES_API_KEY = 'emx_test_key';
+    process.env.AFTERFRAME_DISABLE_EMNEX_MOVIES = '1';
+    assert.equal((await invoke('/api/movies/stream/movie/550')).statusCode, 503);
+    assert.equal((await invoke('/api/status')).body.providers.emnexMovies, false);
+    delete process.env.AFTERFRAME_DISABLE_EMNEX_MOVIES;
+    assert.equal((await invoke('/api/status')).body.providers.emnexMovies, true);
+
+    assert.equal((await invoke('/api/movies/stream/tv/1396?s=0&e=1')).statusCode, 400);
+    assert.equal((await invoke('/api/movies/stream/tv/1396?s=1')).statusCode, 400);
+
+    let fetchCount = 0;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      fetchCount++;
+      assert.equal(init?.headers?.['x-api-key'], 'emx_test_key');
+      if (String(url).includes('/movie/550')) {
+        return Response.json({
+          adFree: true,
+          sources: [
+            { quality: 'HD', resolution: 0, lang: 'English', format: 'hls', url: 'https://api.emnexmovies.cc/mhls?u=hd_en' },
+            { quality: '720p', resolution: 720, lang: 'Hindi', format: 'hls', url: 'https://api.emnexmovies.cc/mhls?u=720_hi' },
+            { quality: '720p', resolution: 720, lang: 'English', format: 'hls', url: 'https://api.emnexmovies.cc/mhls?u=720_en' },
+            { quality: '720p', resolution: 720, lang: '', format: 'hls', url: 'https://api.emnexmovies.cc/mhls?u=720_multi' },
+            { quality: '1080p', resolution: 1080, lang: 'English', format: 'hls', url: 'https://evil.example/stream.m3u8' },
+            { quality: '720p', resolution: 720, lang: 'English', format: 'hls', url: 'https://api.emnexmovies.cc/mhls?u=720_en' },
+          ],
+          subtitles: [
+            { lang: 'English', url: 'https://api.emnexmovies.cc/sub/en.vtt', default: true },
+            { lang: 'Evil', url: 'https://evil.example/bad.vtt', default: false },
+          ],
+        });
+      }
+      if (String(url).includes('/tv/1396?season=1&episode=1')) {
+        return Response.json({
+          adFree: true,
+          sources: [
+            { quality: '1080p', resolution: 1080, lang: 'English', format: 'hls', url: 'https://api.emnexmovies.cc/mhls?u=tv_1080' },
+          ],
+          subtitles: [],
+        });
+      }
+      return Response.json({ adFree: true, sources: [{ quality: 'HD', resolution: 0, format: 'hls', url: 'https://evil.example/nope.m3u8' }] });
+    });
+
+    const movie1 = await invoke('/api/movies/stream/movie/550');
+    assert.equal(movie1.statusCode, 200);
+    assert.equal(movie1.body.adFree, true);
+    assert.deepEqual(
+      movie1.body.sources.map(s => [s.id, s.hls, s.label]),
+      [
+        ['server-1', 'https://api.emnexmovies.cc/mhls?u=720_multi', 'Server 1 · 720p (Multi)'],
+        ['server-2', 'https://api.emnexmovies.cc/mhls?u=720_en', 'Server 2 · 720p (English)'],
+        ['server-3', 'https://api.emnexmovies.cc/mhls?u=720_hi', 'Server 3 · 720p (Hindi)'],
+        ['server-4', 'https://api.emnexmovies.cc/mhls?u=hd_en', 'Server 4 · HD (English)'],
+      ],
+    );
+    assert.deepEqual(movie1.body.subtitles, [{ lang: 'English', url: 'https://api.emnexmovies.cc/sub/en.vtt', default: true }]);
+
+    const movie2 = await invoke('/api/movies/stream/movie/550');
+    assert.equal(movie2.statusCode, 200);
+    assert.equal(fetchCount, 1, 'cached response should avoid a duplicate upstream call');
+
+    const tv = await invoke('/api/movies/stream/tv/1396?s=1&e=1');
+    assert.equal(tv.statusCode, 200);
+    assert.equal(tv.body.sources[0].hls, 'https://api.emnexmovies.cc/mhls?u=tv_1080');
+
+    const empty = await invoke('/api/movies/stream/movie/999999');
+    assert.equal(empty.statusCode, 404);
+  } finally {
+    if (prevKey === undefined) delete process.env.EMNEX_MOVIES_API_KEY;
+    else process.env.EMNEX_MOVIES_API_KEY = prevKey;
+    if (prevDisable === undefined) delete process.env.AFTERFRAME_DISABLE_EMNEX_MOVIES;
+    else process.env.AFTERFRAME_DISABLE_EMNEX_MOVIES = prevDisable;
+  }
+});
+
 test('accounts sanitize malformed timestamps, check complete-series accountId, and isolate per-IP login rate limits', async () => {
   let cookie = '';
   const captureRes = {

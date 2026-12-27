@@ -177,6 +177,7 @@ describe('PlayerPage regressions', () => {
     expect(screen.getByText(/Playback unavailable/)).toBeTruthy();
     expect(screen.getByText(/All playback sources failed/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await act(async () => {});
     expect(container.querySelector('iframe')?.src).toContain('cinesrc.st/embed/movie/550');
   });
 
@@ -1450,18 +1451,26 @@ describe('PlayerPage regressions', () => {
     const animeSpecial = eligibleEmbedProviders({ animeEligible: true, mediaType: 'tv', season: 0 });
     expect(animeSpecial).toEqual(['emnex', 'cinesrc']);
     const movie = eligibleEmbedProviders({ animeEligible: false, mediaType: 'movie' });
-    expect(movie).toEqual(['cinesrc', 'binge']);
+    expect(movie).toEqual(['emnexmovies', 'cinesrc', 'binge']);
+    const tvSpecial = eligibleEmbedProviders({ animeEligible: false, mediaType: 'tv', season: 0 });
+    expect(tvSpecial).toEqual(['cinesrc']);
 
     expect(pickInitialProvider('binge', animeSpecial)).toBe('emnex');
-    expect(pickInitialProvider('emnex', movie)).toBe('cinesrc');
+    expect(pickInitialProvider('emnex', movie)).toBe('emnexmovies');
+    expect(pickInitialProvider('cinesrc', movie)).toBe('cinesrc');
     expect(pickInitialProvider('binge', movie)).toBe('binge');
 
-    const failed = new Set<'emnex' | 'cinesrc' | 'binge'>(['binge']);
+    const failed = new Set<'emnex' | 'emnexmovies' | 'cinesrc' | 'binge'>(['binge']);
     expect(nextUntriedProvider('binge', failed, animeRegular)).toBe('emnex');
     failed.add('emnex');
     expect(nextUntriedProvider('emnex', failed, animeRegular)).toBe('cinesrc');
     failed.add('cinesrc');
     expect(nextUntriedProvider('cinesrc', failed, animeRegular)).toBeNull();
+
+    const failedMovie = new Set<'emnex' | 'emnexmovies' | 'cinesrc' | 'binge'>(['emnexmovies']);
+    expect(nextUntriedProvider('emnexmovies', failedMovie, movie)).toBe('cinesrc');
+    failedMovie.add('cinesrc');
+    expect(nextUntriedProvider('cinesrc', failedMovie, movie)).toBe('binge');
   });
 
   it('preserves watched coverage across mid-episode failover and marks episode complete on BingeAPI', async () => {

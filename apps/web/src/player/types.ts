@@ -18,6 +18,7 @@ export function serverAttemptMessage(provider: 'CineSrc', server: string | null 
 export const animePlayers = {
   binge: { label: 'BingeAPI', origin: bingeOrigin },
   emnex: { label: 'EmnexAnime', origin: 'https://api.emnexanime.site' },
+  emnexmovies: { label: 'EmnexMovies', origin: 'https://api.emnexmovies.cc' },
   cinesrc: { label: 'CineSrc', origin: cineSrcOrigin },
 };
 
@@ -29,9 +30,12 @@ export function eligibleEmbedProviders(opts: {
   season?: number;
 }): AnimeProvider[] {
   const canUseBinge = opts.mediaType === 'movie' || (opts.season ?? 1) > 0;
+  const canUseEmnexMovies = opts.mediaType === 'movie' || (opts.season ?? 1) > 0;
   const base: AnimeProvider[] = opts.animeEligible
     ? ['emnex', 'cinesrc', 'binge']
-    : ['cinesrc', 'binge'];
+    : canUseEmnexMovies
+      ? ['emnexmovies', 'cinesrc', 'binge']
+      : ['cinesrc', 'binge'];
   return canUseBinge ? base : base.filter(provider => provider !== 'binge');
 }
 
@@ -88,6 +92,28 @@ export interface EmnexStreamData {
   servers?: EmnexServerOption[];
   availableTypes?: EmnexAvailableTypes;
   fallbackFrom?: 'sub' | 'dub';
+}
+
+export interface EmnexMovieSource {
+  id: string;
+  label: string;
+  quality: string;
+  resolution: number;
+  lang: string;
+  hls: string;
+}
+
+export interface EmnexMoviesStreamData {
+  adFree: boolean;
+  sources: EmnexMovieSource[];
+  subtitles: EmnexSubtitle[];
+}
+
+export interface HlsAudioTrackOption {
+  index: number;
+  label: string;
+  language: string;
+  enabled: boolean;
 }
 
 const animeShowAudioKey = 'afterframe.animeShowAudio';

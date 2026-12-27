@@ -311,21 +311,24 @@ function computeStageVisibility(opts: {
   isCineSrc: boolean;
   providerControls: boolean;
   isEmnex: boolean;
+  isEmnexMovies?: boolean;
   allSourcesFailed: boolean;
   embedStatus: { message: string; canRetry: boolean };
   pictureVisible: boolean;
   provider: AnimeProvider;
   emnexStream: EmnexStreamData | null;
   emnexFallbackNotice?: string;
+  movieStreamMeta?: string;
 }) {
   const hasMsg = Boolean(opts.embedStatus.message);
-  const showCineLoading = !opts.allSourcesFailed && hasMsg && !opts.embedStatus.canRetry && (opts.isCineSrc || (opts.isEmnex && !opts.pictureVisible));
+  const isCustomHls = opts.isEmnex || Boolean(opts.isEmnexMovies);
+  const showCineLoading = !opts.allSourcesFailed && hasMsg && !opts.embedStatus.canRetry && (opts.isCineSrc || (isCustomHls && !opts.pictureVisible));
   const showAllSourcesFailed = opts.allSourcesFailed && opts.mediaEmbed;
   const showPictureLayer = !opts.allSourcesFailed && (opts.isNativeVideo || (opts.isCineSrc && !opts.providerControls && opts.pictureVisible));
   const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || (opts.isCineSrc && opts.providerControls) || Boolean(opts.emnexStream?.fallbackFrom) || (opts.isEmnex && Boolean(opts.emnexFallbackNotice)));
   const emnexStreamMeta = opts.isEmnex && opts.emnexStream
     ? `${opts.emnexStream.provider} · ${opts.emnexStream.type.toUpperCase()}`
-    : undefined;
+    : opts.movieStreamMeta;
   return { showCineLoading, showAllSourcesFailed, showPictureLayer, showEmbedNotice, emnexStreamMeta };
 }
 
@@ -563,6 +566,7 @@ export function deriveStageFlags(opts: {
   media: ActiveMedia;
   provider: AnimeProvider;
   isEmnex: boolean;
+  isEmnexMovies?: boolean;
   isCineSrc: boolean;
   providerControls: boolean;
   isNativeVideo: boolean;
@@ -581,10 +585,11 @@ export function deriveStageFlags(opts: {
   emnexStream: EmnexStreamData | null;
   emnexServer: string;
   emnexFallbackNotice?: string;
+  movieStreamMeta?: string;
   nextStillPath?: string | null;
   blurPref: boolean | undefined;
 }) {
-  const showNativeVideo = !opts.allSourcesFailed && (opts.isEmnex || (!opts.media.embed && Boolean(opts.media.nativeMedia)));
+  const showNativeVideo = !opts.allSourcesFailed && (opts.isEmnex || Boolean(opts.isEmnexMovies) || (!opts.media.embed && Boolean(opts.media.nativeMedia)));
   const playedPct = opts.position.duration > 0 ? `${(opts.displayTime / opts.position.duration) * 100}%` : '0%';
   const volumePct = `${Math.round(opts.volume * 100)}%`;
   const titleText = opts.displayEpisode?.title || opts.displayItem.title;
@@ -605,12 +610,14 @@ export function deriveStageFlags(opts: {
     isCineSrc: opts.isCineSrc,
     providerControls: opts.providerControls,
     isEmnex: opts.isEmnex,
+    isEmnexMovies: opts.isEmnexMovies,
     allSourcesFailed: opts.allSourcesFailed,
     embedStatus: opts.embedStatus,
     pictureVisible: opts.pictureVisible,
     provider: opts.provider,
     emnexStream: opts.emnexStream,
     emnexFallbackNotice: opts.emnexFallbackNotice,
+    movieStreamMeta: opts.movieStreamMeta,
   });
   const activeEmnexServer = opts.emnexServer || opts.emnexStream?.provider || '';
   const captionsSrc = opts.media.embed ? undefined : opts.media.nativeMedia?.captions;
