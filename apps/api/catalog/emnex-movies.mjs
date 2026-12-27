@@ -70,7 +70,7 @@ function sourcePriorityTier(resolution, lang) {
 function formatSourceLabel(index, quality, resolution, lang) {
   const detail = resolution > 0 ? `${resolution}p` : (quality || 'HD');
   const audioTag = lang || (resolution > 0 ? 'Multi' : '');
-  return audioTag ? `Server ${index} · ${detail} (${audioTag})` : `Server ${index} · ${detail}`;
+  return audioTag ? `Server ${index} · ${detail} ${audioTag}` : `Server ${index} · ${detail}`;
 }
 
 export function rankEmnexMovieSources(rawSources) {
@@ -105,7 +105,9 @@ export function rankEmnexMovieSources(rawSources) {
     });
   }
   candidates.sort((a, b) => (a.tier - b.tier) || (b.resolution - a.resolution) || (a.order - b.order));
-  return candidates.map((item, idx) => ({
+  const concrete = candidates.filter(item => item.resolution > 0);
+  const selected = concrete.length >= 2 ? concrete : candidates;
+  return selected.map((item, idx) => ({
     id: `server-${idx + 1}`,
     label: formatSourceLabel(idx + 1, item.quality, item.resolution, item.lang),
     quality: item.quality,

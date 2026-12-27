@@ -132,7 +132,7 @@ For a local Node install, the API start script loads `afterframe/.env` and `apps
 | `OMDB_API_KEY` | Optional fallback for IMDb ratings absent from the official dataset. [Get a key](https://www.omdbapi.com/apikey.aspx). |
 | `MAL_CLIENT_ID` | Optional MyAnimeList scores for mapped anime and manga. [API settings](https://myanimelist.net/apiconfig). |
 | `EMNEX_API_KEY` | Enables EmnexAnime playback for mapped anime episodes. CineSrc and BingeAPI provide alternative playback paths. |
-| `EMNEX_MOVIES_API_KEY` | Enables EmnexMovies custom HLS playback (primary player) for movies and regular TV episodes before CineSrc and BingeAPI. Set `AFTERFRAME_DISABLE_EMNEX_MOVIES=1` to disable it. |
+| `EMNEX_MOVIES_API_KEY` | Enables EmnexMovies custom HLS playback (secondary player after CineSrc, before BingeAPI) for movies and regular TV episodes. Set `AFTERFRAME_DISABLE_EMNEX_MOVIES=1` to disable it. |
 | `AFTERFRAME_ACCOUNTS_DATABASE_URL` | Stores accounts and libraries in PostgreSQL. Omit for local SQLite storage. |
 | `DATABASE_URL` | Persists metadata caching and usage budgets in PostgreSQL. Without it, those caches and counters use memory, and the IMDb snapshot uses a local file. |
 | `AFTERFRAME_ORIGIN` | The public HTTPS origin, for example `https://afterframe.example.com`. Required in production unless explicitly running in local-production mode. |

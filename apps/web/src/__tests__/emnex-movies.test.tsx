@@ -143,7 +143,7 @@ describe('EmnexMovies custom HLS player', () => {
     ], undefined, 'ja')).toBe(1);
   });
 
-  it('renders native video with quality, audio, and server controls, auto-selects English, and rotates before CineSrc fallback', async () => {
+  it('switches from CineSrc to EmnexMovies, wraps server buttons, switches servers, auto-selects English, and rotates on error', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
       if (/^\/api\/movie\/550(?:\/playback)?$/.test(url)) {
@@ -153,8 +153,8 @@ describe('EmnexMovies custom HLS player', () => {
         return Response.json({
           adFree: true,
           sources: [
-            { id: 'server-1', label: 'Server 1 · 720p (Multi)', quality: '720p', resolution: 720, lang: '', hls: 'https://api.emnexmovies.cc/mhls?u=s1' },
-            { id: 'server-2', label: 'Server 2 · 720p (English)', quality: '720p', resolution: 720, lang: 'English', hls: 'https://api.emnexmovies.cc/mhls?u=s2' },
+            { id: 'server-1', label: 'Server 1 · 720p Multi', quality: '720p', resolution: 720, lang: '', hls: 'https://api.emnexmovies.cc/mhls?u=s1' },
+            { id: 'server-2', label: 'Server 2 · 720p English', quality: '720p', resolution: 720, lang: 'English', hls: 'https://api.emnexmovies.cc/mhls?u=s2' },
           ],
           subtitles: [],
         });
@@ -165,6 +165,14 @@ describe('EmnexMovies custom HLS player', () => {
 
     const controls = makeControls();
     const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={controls} />);
+
+    // CineSrc loads first for movies
+    await waitFor(() => expect(container.querySelector('iframe')?.src).toContain('cinesrc.st/embed/movie/550'));
+
+    // Switch manually to EmnexMovies via Playback settings
+    const settingsBtn = screen.getByLabelText('Playback settings');
+    fireEvent.click(settingsBtn);
+    fireEvent.click(screen.getByRole('button', { name: 'EmnexMovies' }));
 
     await waitFor(() => expect(hlsInstances.length).toBe(1));
     expect(container.querySelector('iframe')).toBeNull();
@@ -182,15 +190,17 @@ describe('EmnexMovies custom HLS player', () => {
     // Auto-selects English (id 1) over Italian DEFAULT=YES (id 0)
     expect(firstHls.audioTrack).toBe(1);
 
-    // Open playback settings and verify Audio, Server, and Quality controls (no CineSrc controls button)
-    fireEvent.click(screen.getByLabelText('Playback settings'));
+    // Re-open playback settings and verify Audio, Server (wrapped 2-col grid), and Quality controls
+    const settingsDetails = screen.getByLabelText('Playback settings').closest('details')!;
+    settingsDetails.open = true;
     expect(screen.queryByText(/CineSrc controls/i)).toBeNull();
     expect(screen.getByRole('button', { name: '720p' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '480p' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Italian' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'English' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Server 1 · 720p (Multi)' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Server 2 · 720p (English)' })).toBeTruthy();
+    const server1Btn = screen.getByRole('button', { name: 'Server 1 · 720p Multi' });
+    const server2Btn = screen.getByRole('button', { name: 'Server 2 · 720p English' });
+    expect(server1Btn.parentElement?.className).toContain('af-player-choice-group-wrap');
 
     // Switch quality to 480p (level index 0) and audio to Italian (track id 0)
     fireEvent.click(screen.getByRole('button', { name: '480p' }));
@@ -198,16 +208,23 @@ describe('EmnexMovies custom HLS player', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Italian' }));
     expect(firstHls.audioTrack).toBe(0);
 
-    // Fatal manifest error on Server 1 rotates to Server 2
-    await act(async () => {
-      firstHls.emit(FakeHls.Events.ERROR, { fatal: true, type: FakeHls.ErrorTypes.NETWORK_ERROR, details: FakeHls.ErrorDetails.MANIFEST_LOAD_ERROR });
-    });
+    // Manually switch to Server 2 -> loads s2 and closes the settings menu
+    fireEvent.click(server2Btn);
     await waitFor(() => expect(hlsInstances.length).toBe(2));
     expect(hlsInstances[1].source).toBe('https://api.emnexmovies.cc/mhls?u=s2');
+    expect(settingsDetails.open).toBe(false);
 
-    // Fatal manifest error on Server 2 falls back to CineSrc iframe
+    // Fatal manifest error on Server 2 rotates back to Server 1 (untried since manual switch cleared nothing else, wait: server-1 wasn't failed)
     await act(async () => {
       hlsInstances[1].emit(FakeHls.Events.ERROR, { fatal: true, type: FakeHls.ErrorTypes.NETWORK_ERROR, details: FakeHls.ErrorDetails.MANIFEST_LOAD_ERROR });
+    });
+    await waitFor(() => expect(hlsInstances.length).toBe(3));
+    expect(hlsInstances[2].source).toBe('https://api.emnexmovies.cc/mhls?u=s1');
+    expect(screen.getAllByText(/Server 2 · 720p English unavailable · Switched to Server 1 · 720p Multi/).length).toBeGreaterThan(0);
+
+    // Fatal manifest error on Server 1 exhausts all servers and falls back to CineSrc
+    await act(async () => {
+      hlsInstances[2].emit(FakeHls.Events.ERROR, { fatal: true, type: FakeHls.ErrorTypes.NETWORK_ERROR, details: FakeHls.ErrorDetails.MANIFEST_LOAD_ERROR });
     });
     await waitFor(() => expect(container.querySelector('iframe')?.src).toContain('cinesrc.st/embed/movie/550'));
   });

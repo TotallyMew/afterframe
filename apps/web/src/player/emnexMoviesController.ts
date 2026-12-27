@@ -99,6 +99,7 @@ export interface EmnexMoviesControllerOptions {
   externalSubsMergedRef?: RefObject<boolean>;
   onProviderFail: (provider: AnimeProvider, reason?: string) => void;
   onProviderReady?: (provider: AnimeProvider) => void;
+  onFeedback?: (label: string) => void;
   setActiveCues: (cues: { url: string; cues: SubtitleCue[] } | null) => void;
   setSubTracks: (tracks: SubtitleTrack[] | null) => void;
   setSubStatus: (status: string) => void;
@@ -113,12 +114,13 @@ export function useEmnexMoviesController(opts: EmnexMoviesControllerOptions) {
     isEmnexMovies, media, tmdbSeason, tmdbEpisode, originalLanguage,
     initialProgressRef, controlsRef, providerRef, positionRef, videoRef,
     trackingRef, sourceRevisionRef, segmentDurationRef, autoSkippedRef, subDownloadRef, subLoadingRef, subTracksRef,
-    movieResumeTimeRef, suppressAutoplayRef, externalSubsMergedRef, onProviderFail, onProviderReady,
+    movieResumeTimeRef, suppressAutoplayRef, externalSubsMergedRef, onProviderFail, onProviderReady, onFeedback,
     setActiveCues, setSubTracks, setSubStatus, setBufferedCss, setAutoplayBlocked, setPictureVisible, setEmbedStatus,
   } = opts;
 
   const hlsRef = useRef<Hls | null>(null);
   const failedServersRef = useRef(new Set<string>());
+  const manualServerSwitchRef = useRef<string | null>(null);
   const userPickedAudioRef = useRef(false);
   const audioAutoAppliedRef = useRef(false);
   const originalLanguageRef = useRef(originalLanguage);
@@ -148,6 +150,7 @@ export function useEmnexMoviesController(opts: EmnexMoviesControllerOptions) {
   // Reset per-title/episode server state when switching media
   useEffect(() => {
     failedServersRef.current.clear();
+    manualServerSwitchRef.current = null;
     userPickedAudioRef.current = false;
     audioAutoAppliedRef.current = false;
     setSelectedServerId('');
@@ -210,19 +213,23 @@ export function useEmnexMoviesController(opts: EmnexMoviesControllerOptions) {
     if (providerRef.current !== 'emnexmovies') return;
     if (failedId) failedServersRef.current.add(failedId);
     const list = movieServersRef.current;
+    const failedEntry = list.find(entry => entry.id === failedId);
+    const wasManual = manualServerSwitchRef.current === failedId;
+    if (wasManual) manualServerSwitchRef.current = null;
     const next = list.find(entry => !failedServersRef.current.has(entry.id));
     if (next) {
       const pos = positionRef.current;
       if (pos.duration > 0 && pos.currentTime > 2) movieResumeTimeRef.current = pos.currentTime;
       userPickedAudioRef.current = false;
       audioAutoAppliedRef.current = false;
+      if (wasManual) onFeedback?.(`${failedEntry?.label || 'Server'} unavailable · Switched to ${next.label}`);
       setEmbedStatus({ message: `Trying ${next.label}…`, canRetry: false });
       setSelectedServerId(next.id);
       return;
     }
     onProviderFail('emnexmovies', 'EmnexMovies servers failed.');
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onProviderFail]);
+  }, [onProviderFail, onFeedback]);
 
   // Attach active EmnexMovies HLS source to <video> via hls.js (or native HLS on Safari)
   useEffect(() => {
@@ -284,6 +291,10 @@ export function useEmnexMoviesController(opts: EmnexMoviesControllerOptions) {
     const markPlaybackReady = () => {
       if (!playbackStarted) {
         playbackStarted = true;
+        if (manualServerSwitchRef.current === activeMovieSource.id) {
+          manualServerSwitchRef.current = null;
+          onFeedback?.(activeMovieSource.label);
+        }
         onProviderReady?.('emnexmovies');
       }
       clearStartupTimer();
@@ -480,11 +491,15 @@ export function useEmnexMoviesController(opts: EmnexMoviesControllerOptions) {
   }, [isEmnexMovies, activeMovieSource?.hls, activeMovieSource?.id, tryNextMovieServerOrFail]);
 
   const handleMovieServerChange = useCallback((nextId: string) => {
-    if (!nextId || nextId === activeSourceRef.current?.id) return;
+    const target = movieServersRef.current.find(entry => entry.id === nextId);
+    if (!target || target.id === activeSourceRef.current?.id) return;
+    failedServersRef.current.delete(nextId);
+    manualServerSwitchRef.current = nextId;
     const pos = positionRef.current;
     if (pos.duration > 0 && pos.currentTime > 2) movieResumeTimeRef.current = pos.currentTime;
     userPickedAudioRef.current = false;
     audioAutoAppliedRef.current = false;
+    setEmbedStatus({ message: `Switching to ${target.label}…`, canRetry: false });
     setSelectedServerId(nextId);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -516,6 +531,7 @@ export function useEmnexMoviesController(opts: EmnexMoviesControllerOptions) {
 
   const resetMoviesForSwitch = useCallback(() => {
     failedServersRef.current.clear();
+    manualServerSwitchRef.current = null;
     userPickedAudioRef.current = false;
     audioAutoAppliedRef.current = false;
     setSelectedServerId('');

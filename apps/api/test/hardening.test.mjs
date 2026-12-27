@@ -544,6 +544,7 @@ test('emnexmovies route validates config/params, ranks concrete Multi/English HL
           adFree: true,
           sources: [
             { quality: '1080p', resolution: 1080, lang: 'English', format: 'hls', url: 'https://api.emnexmovies.cc/mhls?u=tv_1080' },
+            { quality: 'HD', resolution: 0, lang: 'English', format: 'hls', url: 'https://api.emnexmovies.cc/mhls?u=tv_hd' },
           ],
           subtitles: [],
         });
@@ -557,10 +558,9 @@ test('emnexmovies route validates config/params, ranks concrete Multi/English HL
     assert.deepEqual(
       movie1.body.sources.map(s => [s.id, s.hls, s.label]),
       [
-        ['server-1', 'https://api.emnexmovies.cc/mhls?u=720_multi', 'Server 1 · 720p (Multi)'],
-        ['server-2', 'https://api.emnexmovies.cc/mhls?u=720_en', 'Server 2 · 720p (English)'],
-        ['server-3', 'https://api.emnexmovies.cc/mhls?u=720_hi', 'Server 3 · 720p (Hindi)'],
-        ['server-4', 'https://api.emnexmovies.cc/mhls?u=hd_en', 'Server 4 · HD (English)'],
+        ['server-1', 'https://api.emnexmovies.cc/mhls?u=720_multi', 'Server 1 · 720p Multi'],
+        ['server-2', 'https://api.emnexmovies.cc/mhls?u=720_en', 'Server 2 · 720p English'],
+        ['server-3', 'https://api.emnexmovies.cc/mhls?u=720_hi', 'Server 3 · 720p Hindi'],
       ],
     );
     assert.deepEqual(movie1.body.subtitles, [{ lang: 'English', url: 'https://api.emnexmovies.cc/sub/en.vtt', default: true }]);
@@ -571,7 +571,13 @@ test('emnexmovies route validates config/params, ranks concrete Multi/English HL
 
     const tv = await invoke('/api/movies/stream/tv/1396?s=1&e=1');
     assert.equal(tv.statusCode, 200);
-    assert.equal(tv.body.sources[0].hls, 'https://api.emnexmovies.cc/mhls?u=tv_1080');
+    assert.deepEqual(
+      tv.body.sources.map(s => [s.id, s.hls, s.label]),
+      [
+        ['server-1', 'https://api.emnexmovies.cc/mhls?u=tv_1080', 'Server 1 · 1080p English'],
+        ['server-2', 'https://api.emnexmovies.cc/mhls?u=tv_hd', 'Server 2 · HD English'],
+      ],
+    );
 
     const empty = await invoke('/api/movies/stream/movie/999999');
     assert.equal(empty.statusCode, 404);

@@ -854,6 +854,7 @@ export function VideoStage({
     externalSubsMergedRef,
     onProviderFail: failCurrentProvider,
     onProviderReady: confirmProviderWorking,
+    onFeedback: showFeedback,
     setActiveCues,
     setSubTracks,
     setSubStatus,

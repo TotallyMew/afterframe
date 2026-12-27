@@ -1451,13 +1451,13 @@ describe('PlayerPage regressions', () => {
     const animeSpecial = eligibleEmbedProviders({ animeEligible: true, mediaType: 'tv', season: 0 });
     expect(animeSpecial).toEqual(['emnex', 'cinesrc']);
     const movie = eligibleEmbedProviders({ animeEligible: false, mediaType: 'movie' });
-    expect(movie).toEqual(['emnexmovies', 'cinesrc', 'binge']);
+    expect(movie).toEqual(['cinesrc', 'emnexmovies', 'binge']);
     const tvSpecial = eligibleEmbedProviders({ animeEligible: false, mediaType: 'tv', season: 0 });
     expect(tvSpecial).toEqual(['cinesrc']);
 
     expect(pickInitialProvider('binge', animeSpecial)).toBe('emnex');
-    expect(pickInitialProvider('emnex', movie)).toBe('emnexmovies');
-    expect(pickInitialProvider('cinesrc', movie)).toBe('cinesrc');
+    expect(pickInitialProvider('emnex', movie)).toBe('cinesrc');
+    expect(pickInitialProvider('emnexmovies', movie)).toBe('emnexmovies');
     expect(pickInitialProvider('binge', movie)).toBe('binge');
 
     const failed = new Set<'emnex' | 'emnexmovies' | 'cinesrc' | 'binge'>(['binge']);
@@ -1467,10 +1467,10 @@ describe('PlayerPage regressions', () => {
     failed.add('cinesrc');
     expect(nextUntriedProvider('cinesrc', failed, animeRegular)).toBeNull();
 
-    const failedMovie = new Set<'emnex' | 'emnexmovies' | 'cinesrc' | 'binge'>(['emnexmovies']);
-    expect(nextUntriedProvider('emnexmovies', failedMovie, movie)).toBe('cinesrc');
-    failedMovie.add('cinesrc');
-    expect(nextUntriedProvider('cinesrc', failedMovie, movie)).toBe('binge');
+    const failedMovie = new Set<'emnex' | 'emnexmovies' | 'cinesrc' | 'binge'>(['cinesrc']);
+    expect(nextUntriedProvider('cinesrc', failedMovie, movie)).toBe('emnexmovies');
+    failedMovie.add('emnexmovies');
+    expect(nextUntriedProvider('emnexmovies', failedMovie, movie)).toBe('binge');
   });
 
   it('preserves watched coverage across mid-episode failover and marks episode complete on BingeAPI', async () => {

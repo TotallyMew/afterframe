@@ -200,9 +200,9 @@ function EmnexSettingsSection({
     </div>}
     {onEmnexServerChange && emnexServerChoices.length > 0 && <div>
       <p className="af-meta">Server</p>
-      <div className="af-player-choice-group">
+      <div className={emnexServerChoices.length > 3 ? 'af-player-choice-group af-player-choice-group-wrap' : 'af-player-choice-group'}>
         {emnexServerChoices.map(srv => (
-          <button key={srv} type="button" aria-pressed={emnexServer === srv} onClick={() => onEmnexServerChange(srv)}>{srv}</button>
+          <button key={srv} type="button" title={srv} aria-pressed={emnexServer === srv} onClick={() => onEmnexServerChange(srv)}>{srv}</button>
         ))}
       </div>
     </div>}
@@ -240,9 +240,9 @@ function EmnexMoviesSettingsSection({
   return <>
     {onHlsAudioTrackChange && hlsAudioTracks && hlsAudioTracks.length > 1 && <div>
       <p className="af-meta">Audio</p>
-      <div className="af-player-choice-group">
+      <div className={hlsAudioTracks.length > 2 ? 'af-player-choice-group af-player-choice-group-wrap' : 'af-player-choice-group'}>
         {hlsAudioTracks.map(track => (
-          <button key={track.index} type="button" aria-pressed={track.enabled} onClick={() => onHlsAudioTrackChange(track.index)}>
+          <button key={track.index} type="button" title={track.label} aria-pressed={track.enabled} onClick={() => onHlsAudioTrackChange(track.index)}>
             {track.label}
           </button>
         ))}
@@ -250,9 +250,9 @@ function EmnexMoviesSettingsSection({
     </div>}
     {onMovieServerChange && movieServers && movieServers.length > 1 && <div>
       <p className="af-meta">Server</p>
-      <div className="af-player-choice-group">
+      <div className="af-player-choice-group af-player-choice-group-wrap">
         {movieServers.map(srv => (
-          <button key={srv.id} type="button" aria-pressed={movieServer === srv.id} onClick={() => onMovieServerChange(srv.id)}>
+          <button key={srv.id} type="button" title={srv.label} aria-pressed={movieServer === srv.id} onClick={() => onMovieServerChange(srv.id)}>
             {srv.label}
           </button>
         ))}
@@ -933,7 +933,11 @@ export const PlayerControls = memo(function PlayerControls(props: Readonly<Playe
             onSpeedChange={onSpeedChange}
             onEmnexAudioChange={onEmnexAudioChange}
             onEmnexServerChange={onEmnexServerChange}
-            onMovieServerChange={onMovieServerChange}
+            onMovieServerChange={onMovieServerChange ? serverId => {
+              if (settingsMenuRef.current) settingsMenuRef.current.open = false;
+              setSettingsSheetOpen(false);
+              onMovieServerChange(serverId);
+            } : undefined}
             onHlsAudioTrackChange={onHlsAudioTrackChange}
             onHlsLevelChange={onHlsLevelChange}
             onSelectProvider={onSelectProvider ? next => { setSettingsSheetOpen(false); onSelectProvider(next); } : undefined}

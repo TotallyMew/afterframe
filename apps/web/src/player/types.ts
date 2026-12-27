@@ -34,7 +34,7 @@ export function eligibleEmbedProviders(opts: {
   const base: AnimeProvider[] = opts.animeEligible
     ? ['emnex', 'cinesrc', 'binge']
     : canUseEmnexMovies
-      ? ['emnexmovies', 'cinesrc', 'binge']
+      ? ['cinesrc', 'emnexmovies', 'binge']
       : ['cinesrc', 'binge'];
   return canUseBinge ? base : base.filter(provider => provider !== 'binge');
 }
