@@ -71,7 +71,7 @@ const dubScriptPattern = /\bdub(?:titles?|[\s._-]*(?:cc|captions?|subs?|script))
 const japaneseSubPattern = /(?:\bjapanese\b|\bcr\b|\bcrunchyroll\b|\bsub(?:bed|s)?\b)/i;
 const openSubFileIdPattern = /\/file\/(\d+)(?:\/|$)/;
 const brightGraceMs = 2500;
-const supportedFormats = new Set(['srt', 'vtt']);
+const supportedFormats = new Set(['srt', 'vtt', 'ass', 'ssa']);
 const releaseGroupNoise = new Set([
   'dl', 'rip', 'web', 'webrip', 'webdl', 'hdtv', 'bluray', 'brrip', 'bdrip',
   'x264', 'x265', 'h264', 'h265', 'hevc', 'avc', 'aac', 'ddp', 'ac3',
@@ -378,6 +378,26 @@ function appendExtraDubCaptionTracks(merged, brightTracks, coveredFileIds) {
   }
 }
 
+function appendExtraNormalTracks(merged, brightTracks, coveredFileIds) {
+  const seenUrls = new Set(merged.map(t => t.url));
+  const normalPerLang = new Map();
+  const addedPerLang = new Map();
+  for (const track of merged) {
+    if (!track.forced) normalPerLang.set(track.language, (normalPerLang.get(track.language) ?? 0) + 1);
+  }
+  for (const track of brightTracks) {
+    if (track.forced || seenUrls.has(track.url)) continue;
+    if (track._fileId && coveredFileIds.has(track._fileId)) continue;
+    const hadOpen = normalPerLang.get(track.language) ?? 0;
+    const added = addedPerLang.get(track.language) ?? 0;
+    const limit = hadOpen === 0 ? 5 : 3;
+    if (added >= limit) continue;
+    addedPerLang.set(track.language, added + 1);
+    seenUrls.add(track.url);
+    merged.push(stripInternal(track));
+  }
+}
+
 function mergeSubtitleTracks(openTracks, brightTracks) {
   const brightByFileId = new Map();
   for (const track of brightTracks) {
@@ -403,6 +423,7 @@ function mergeSubtitleTracks(openTracks, brightTracks) {
   });
   appendExtraForcedTracks(merged, brightTracks, coveredFileIds);
   appendExtraDubCaptionTracks(merged, brightTracks, coveredFileIds);
+  appendExtraNormalTracks(merged, brightTracks, coveredFileIds);
   return sortTracks(merged);
 }
 
@@ -438,6 +459,10 @@ function resolveAbsoluteAnimeEpisode(item, episode, details) {
       ? collectSeasonCounts(details.seasons)
       : null;
   if (!byNum) return null;
+  const currentCount = byNum.get(season);
+  if (currentCount > 0 && number > currentCount) {
+    return { season: 1, number };
+  }
   let prior = 0;
   for (let s = 1; s < season; s++) prior += byNum.get(s);
   return { season: 1, number: prior + number };
@@ -622,6 +647,83 @@ function isShortAllCapsSignText(text) {
   return true;
 }
 
+function parseAssTimestamp(raw) {
+  const match = /^(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})$/.exec((raw || '').trim());
+  if (!match) return Number.NaN;
+  const frac = match[4].length === 2 ? Number(match[4]) / 100 : Number(match[4]) / 10 ** match[4].length;
+  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) + frac;
+}
+
+function decodeSubtitleEntities(raw) {
+  const entities = { nbsp: ' ', amp: '&', quot: '"', '#39': "'", apos: "'", lt: '<', gt: '>' };
+  return raw.replace(/&(nbsp|amp|quot|#39|apos|lt|gt);/gi, (_, name) => entities[name.toLowerCase()] ?? _);
+}
+
+function parseAssSubtitles(normalized, playRes) {
+  const cues = [];
+  let inEvents = false;
+  let startIdx = 1;
+  let endIdx = 2;
+  let textIdx = 9;
+  for (const line of normalized.split('\n')) {
+    const trimmed = line.trim();
+    if (/^\[[^\]]+\]$/.test(trimmed)) {
+      inEvents = /^\[events\]$/i.test(trimmed);
+      continue;
+    }
+    if (!inEvents && !/^Dialogue:/i.test(trimmed)) continue;
+    if (/^Format:/i.test(trimmed)) {
+      const cols = trimmed.slice(7).split(',').map(col => col.trim().toLowerCase());
+      const s = cols.indexOf('start');
+      const e = cols.indexOf('end');
+      const t = cols.indexOf('text');
+      if (s >= 0 && e >= 0 && t >= 0) {
+        startIdx = s;
+        endIdx = e;
+        textIdx = t;
+      }
+      continue;
+    }
+    if (!/^Dialogue:/i.test(trimmed)) continue;
+    const body = trimmed.slice(9).trimStart();
+    const fields = [];
+    let cursor = 0;
+    for (let i = 0; i < textIdx; i++) {
+      const comma = body.indexOf(',', cursor);
+      if (comma < 0) break;
+      fields.push(body.slice(cursor, comma));
+      cursor = comma + 1;
+    }
+    if (fields.length < textIdx) continue;
+    const rawText = body.slice(cursor);
+    if (/\{\\p[1-9][^}]*\}/.test(rawText)) continue;
+    const start = parseAssTimestamp(fields[startIdx]);
+    const end = parseAssTimestamp(fields[endIdx]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const assPos = parseAssTags(rawText, playRes);
+    const text = decodeSubtitleEntities(
+      rawText
+        .replace(/\{\\[^{}]*\}/g, '')
+        .replace(/\{[^{}]*\}/g, '')
+        .replace(/\\[Nn]/g, '\n')
+        .replace(/\\h/g, ' ')
+        .replace(/<[^<>]*>/g, ''),
+    ).trim();
+    if (!text) continue;
+    const cue = { start, end, text };
+    if (Object.keys(assPos).length > 0) cue.pos = assPos;
+    cues.push(cue);
+  }
+  return cues;
+}
+
+export function isSparseSubtitleTrack(cues, durationSec) {
+  if (!Number.isFinite(durationSec) || durationSec < 600 || !Array.isArray(cues) || cues.length === 0) return false;
+  if (cues.length >= 25) return false;
+  const span = cues.at(-1).end - cues[0].start;
+  return span < durationSec * 0.2;
+}
+
 export async function loadSubtitle(track, signal) {
   const response = await subtitleRequest(track.url, signal);
   const bytes = await response.text();
@@ -647,12 +749,11 @@ export async function loadSubtitle(track, signal) {
     const vttPos = parseVttCueSettings(settings);
     const assPos = parseAssTags(rawBody, playRes);
     const rawBoldOnly = /^\s*<b>(?:(?!<\/b>)[\s\S])*<\/b>\s*$/i.test(rawBody.replace(/\{\\[^{}]*\}/g, ''));
-    const entities = { nbsp: ' ', amp: '&', quot: '"', '#39': "'", apos: "'", lt: '<', gt: '>' };
-    const text = rawBody
-      .replace(/\{\\[^{}]*\}/g, '')
-      .replace(/<[^<>]*>/g, '')
-      .replace(/&(nbsp|amp|quot|#39|apos|lt|gt);/gi, (_, name) => entities[name.toLowerCase()] ?? _)
-      .trim();
+    const text = decodeSubtitleEntities(
+      rawBody
+        .replace(/\{\\[^{}]*\}/g, '')
+        .replace(/<[^<>]*>/g, ''),
+    ).trim();
     if (end > start && text) {
       if (rawBoldOnly) boldOnlyCount += 1;
       const mergedPos = { ...vttPos, ...assPos };
@@ -661,6 +762,9 @@ export async function loadSubtitle(track, signal) {
       if (rawBoldOnly) cue._boldOnly = true;
       cues.push(cue);
     }
+  }
+  if (!cues.length && (/^\[Events\]/im.test(normalized) || /^Dialogue:/im.test(normalized))) {
+    cues.push(...parseAssSubtitles(normalized, playRes));
   }
   if (!cues.length) throw new Error('This subtitle file has no readable captions.');
   const boldRatio = boldOnlyCount / cues.length;

@@ -75,6 +75,39 @@ const mappingFixture = {
     'anilist:555003': { '1-12': '1-12' },
     'mal:555004': { '1-12': '1-12' },
   },
+  'tmdb_show:43018:s1': {
+    'anidb:288:R': { '1-96': '1-96' },
+  },
+  'anidb:288:R': {
+    'anilist:1453': { '1-96': '1-96' },
+    'mal:1453': { '1-96': '1-96' },
+  },
+  'tmdb_movie:1496207': {
+    'tvdb_movie:35789': { '1': '1' },
+  },
+  'tvdb_movie:35789': {
+    'anilist:999001': { '1': '1' },
+    'mal:999002': { '1': '1' },
+  },
+  'tmdb_movie:48628': {
+    'anidb:876:R': { '1': '1' },
+  },
+  'anidb:876:R': {
+    'anilist:888001': { '1': '1' },
+  },
+  'tmdb_show:126437:s2': {
+    'tvdb_show:407840:s2': { '1-24': '1-24' },
+  },
+  'tvdb_show:407840:s2': {
+    'anilist:191788': { '1-12': '1-12' },
+  },
+  'tmdb_show:312360:s1': {
+    'tvdb_show:473155:s1': { '1-19': '1-19' },
+  },
+  'tvdb_show:473155:s1': {
+    'anilist:206815': { '1-9': '1-9' },
+    'mal:63368': { '1-9': '1-9' },
+  },
 };
 
 test('unchanged redirected mapping files reuse the index for a full day', async t => {
@@ -252,4 +285,71 @@ test('hops through aligned TVDB mappings when a direct TMDB entry lacks AniList/
   await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/555001?s=1&e=15'));
   assert.equal(status, 200);
   assert.deepEqual(body.source, { id: 555003, episode: 3, idType: 'anilist' });
+});
+
+test('hops through AniDB and tvdb_movie mappings and extends stale ranges only for verified RELEASING single-entry anime', async t => {
+  setTmdbCredential('fixture-credential');
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = String(input);
+    if (url.includes('anibridge-mappings')) return Response.json(mappingFixture);
+    if (url.includes('graphql.anilist.co')) {
+      const payload = JSON.parse(init?.body || '{}');
+      if (payload?.variables?.id === 206815) {
+        return Response.json({
+          data: { Media: { id: 206815, idMal: 63368, status: 'RELEASING', episodes: null, nextAiringEpisode: { episode: 12 } } },
+        });
+      }
+      if (payload?.variables?.id === 191788) {
+        return Response.json({
+          data: { Media: { id: 191788, idMal: 59001, status: 'FINISHED', episodes: 24, nextAiringEpisode: null } },
+        });
+      }
+    }
+    return Response.json({});
+  });
+
+  await cacheMetadata('title:v2:tv:43018:', 60000, async () => ({
+    id: 43018, name: 'Maison Ikkoku', original_language: 'ja', origin_country: ['JP'],
+    genres: [{ id: 16 }], first_air_date: '1986-03-26', number_of_episodes: 96,
+    seasons: [{ season_number: 1, episode_count: 96 }],
+  }), true);
+  await cacheMetadata('title:v2:movie:1496207:', 60000, async () => ({
+    id: 1496207, title: 'TVDB Hop Movie', original_language: 'ja', origin_country: ['JP'],
+    genres: [{ id: 16 }], release_date: '2025-01-01',
+  }), true);
+  await cacheMetadata('title:v2:movie:48628:', 60000, async () => ({
+    id: 48628, title: 'AniDB Hop Movie', original_language: 'ja', origin_country: ['JP'],
+    genres: [{ id: 16 }], release_date: '2001-01-01',
+  }), true);
+  await cacheMetadata('title:v2:tv:126437:', 60000, async () => ({
+    id: 126437, name: 'Aoashi', original_language: 'ja', origin_country: ['JP'],
+    genres: [{ id: 16 }], first_air_date: '2022-04-09', number_of_episodes: 48,
+    external_ids: { tvdb_id: 407840 },
+    seasons: [{ season_number: 1, episode_count: 24 }, { season_number: 2, episode_count: 24 }],
+  }), true);
+
+  let status;
+  let body;
+  const response = { writeHead(code) { status = code; }, end(chunk) { body = JSON.parse(chunk); } };
+
+  // AniDB hop for TV show
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/43018?s=1&e=1'));
+  assert.equal(status, 200);
+  assert.deepEqual(body.source, { id: 1453, episode: 1, idType: 'anilist' });
+
+  // tvdb_movie and AniDB hops for movies
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/movie/1496207'));
+  assert.equal(status, 200);
+  assert.deepEqual(body.source, { id: 999001, episode: 1, idType: 'anilist' });
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/movie/48628'));
+  assert.equal(status, 200);
+  assert.deepEqual(body.source, { id: 888001, episode: 1, idType: 'anilist' });
+
+  // RELEASING tail extension works for Ep 10 (<= nextAiringEpisode 12), rejected past 12 and on FINISHED shows
+  const { animeStreamSource } = await import('../catalog/anime.mjs');
+  assert.deepEqual(await animeStreamSource('tv', '312360', 1, 10, { tvdbId: 473155, seasons: [{ season_number: 1, episode_count: 12 }] }), {
+    id: 206815, episode: 10, idType: 'anilist',
+  });
+  assert.equal(await animeStreamSource('tv', '312360', 1, 13, { tvdbId: 473155, seasons: [{ season_number: 1, episode_count: 19 }] }), null);
+  assert.equal(await animeStreamSource('tv', '126437', 2, 13, { tvdbId: 407840, seasons: [{ season_number: 1, episode_count: 24 }, { season_number: 2, episode_count: 24 }] }), null);
 });

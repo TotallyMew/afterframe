@@ -1,10 +1,10 @@
 import { createRef } from 'react';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { BingeEmbed, buildBingeEmbedUrl } from '../player/BingeEmbed';
+import { BingeEmbed, BINGE_STARTUP_MS, buildBingeEmbedUrl, resetBingeStatusCache } from '../player/BingeEmbed';
 import { bingeOrigin, SERVER_STARTUP_MS } from '../player/types';
 
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); resetBingeStatusCache(); vi.useRealTimers(); vi.restoreAllMocks(); });
 it('reports failure if the availability check never returns', () => {
   vi.useFakeTimers();
   vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}));
@@ -61,4 +61,22 @@ it('triggers failover when playback stalls while unpaused, but not while paused'
   send('play');
   act(() => vi.advanceTimersByTime(25_000));
   expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ canRetry: true }));
+});
+it('uses the extended startup timeout and caches confirmed BingeAPI availability', async () => {
+  vi.useFakeTimers();
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ providers: { binge: true } }));
+  const onStatus = vi.fn();
+  const first = render(<BingeEmbed frameRef={createRef()} title="Test" type="movie" id={550} anime={false} audio="english" startAt={0} skipIntro={false} skipOutro={false} onStatus={onStatus} onPlayback={vi.fn()} />);
+  await act(async () => {});
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  act(() => vi.advanceTimersByTime(BINGE_STARTUP_MS - 1));
+  expect(onStatus).not.toHaveBeenCalledWith(expect.objectContaining({ canRetry: true }));
+  act(() => vi.advanceTimersByTime(1));
+  expect(onStatus).toHaveBeenLastCalledWith({ message: 'BingeAPI timed out.', canRetry: true });
+  first.unmount();
+
+  const second = render(<BingeEmbed frameRef={createRef()} title="Test" type="movie" id={550} anime={false} audio="english" startAt={0} skipIntro={false} skipOutro={false} onStatus={vi.fn()} onPlayback={vi.fn()} />);
+  await act(async () => {});
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  second.unmount();
 });

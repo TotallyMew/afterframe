@@ -233,11 +233,28 @@ export async function titleMetadata(type, id, season, refresh = false) {
   return { ...details, number_of_seasons: counts.seasons, number_of_episodes: counts.episodes };
 }
 
-export function basicTitle(type, id) {
+export async function basicTitle(type, id) {
   const cached = peekMetadata(`title:v2:${type}:${id}:`);
-  if (cached) return Promise.resolve(cached);
-  return cacheMetadata(`basic:${type}:${id}:`, 12 * 3600000,
+  if (cached) return cached;
+  const data = await cacheMetadata(`basic:${type}:${id}:`, 12 * 3600000,
     () => tmdb(`/${type}/${id}`, { language: 'en-US', append_to_response: type === 'tv' ? 'external_ids' : 'release_dates' }));
+  if (type === 'tv' && data && isAnimeTitle(data)) {
+    const regular = (data.seasons ?? []).filter(entry => entry.season_number > 0);
+    if (regular.length === 1 && regular[0].season_number === 1 && !regular[0].virtual) {
+      const vPlan = await animeVirtualSeasonPlan(id).catch(() => null);
+      if (Array.isArray(vPlan) && vPlan.length >= 2) {
+        return {
+          ...data,
+          virtual_seasons: vPlan.map(entry => ({
+            season: entry.season,
+            start: entry.start,
+            end: Number.isFinite(entry.end) ? entry.end : null,
+          })),
+        };
+      }
+    }
+  }
+  return data;
 }
 
 async function resolveFactDetails(key, type, id, hasCachedRating, hasMal) {

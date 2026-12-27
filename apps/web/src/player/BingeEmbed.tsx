@@ -1,7 +1,31 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from 'react';
-import { request } from '../catalog';
-import type { AniflowEmbed } from './AniflowEmbed';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { PlaybackPosition } from '@afterframe/shared/playback';
+import { request, type MediaType } from '../catalog';
 import { bingeOrigin, SERVER_STARTUP_MS } from './types';
+
+export const BINGE_STARTUP_MS = 15_000;
+
+let cachedBingeEnabled: boolean | null = null;
+
+export function resetBingeStatusCache() {
+  cachedBingeEnabled = null;
+}
+
+export interface BingeEmbedProps {
+  frameRef: RefObject<HTMLIFrameElement | null>;
+  title: string;
+  type: MediaType;
+  id: number;
+  season?: number;
+  episode?: number;
+  startAt: number;
+  anime?: boolean;
+  audio?: string;
+  skipIntro?: boolean;
+  skipOutro?: boolean;
+  onStatus: (status: { message: string; canRetry: boolean; ready?: boolean }) => void;
+  onPlayback: (position: PlaybackPosition | null, event: string) => void;
+}
 
 export function buildBingeEmbedUrl(type: 'movie' | 'tv', id: number, season = 1, episode = 1) {
   if (!Number.isSafeInteger(id) || id < 1 || (type === 'tv' && (!Number.isSafeInteger(season) || season < 1 || !Number.isSafeInteger(episode) || episode < 1))) return null;
@@ -10,13 +34,21 @@ export function buildBingeEmbedUrl(type: 'movie' | 'tv', id: number, season = 1,
   return url.href;
 }
 
-export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
+export function BingeEmbed(props: Readonly<BingeEmbedProps>) {
   const initial = useRef(props).current;
   const callbacks = useRef(props);
   callbacks.current = props;
   const src = buildBingeEmbedUrl(initial.type, initial.id, initial.season, initial.episode);
-  const [enabled, setEnabled] = useState(false);
+  const [enabled, setEnabled] = useState(() => cachedBingeEnabled === true);
   useEffect(() => {
+    if (cachedBingeEnabled === true) {
+      setEnabled(true);
+      return;
+    }
+    if (cachedBingeEnabled === false) {
+      callbacks.current.onStatus({ message: 'BingeAPI is disabled on this server.', canRetry: true });
+      return;
+    }
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       callbacks.current.onStatus({ message: 'Could not verify whether BingeAPI is enabled.', canRetry: true });
@@ -24,8 +56,13 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
     }, SERVER_STARTUP_MS);
     void request<{ providers?: { binge?: boolean } }>('/api/status', { signal: controller.signal }).then(config => {
       if (controller.signal.aborted) return;
-      if (config.providers?.binge === true) setEnabled(true);
-      else callbacks.current.onStatus({ message: 'BingeAPI is disabled on this server.', canRetry: true });
+      if (config.providers?.binge === true) {
+        cachedBingeEnabled = true;
+        setEnabled(true);
+      } else {
+        cachedBingeEnabled = false;
+        callbacks.current.onStatus({ message: 'BingeAPI is disabled on this server.', canRetry: true });
+      }
     }).catch(() => {
       if (!controller.signal.aborted) callbacks.current.onStatus({ message: 'Could not verify whether BingeAPI is enabled.', canRetry: true });
     }).finally(() => clearTimeout(timer));
@@ -54,7 +91,7 @@ export function BingeEmbed(props: ComponentProps<typeof AniflowEmbed>) {
     const timer = window.setTimeout(() => {
       clearStallTimer();
       callbacks.current.onStatus({ message: 'BingeAPI timed out.', canRetry: true });
-    }, SERVER_STARTUP_MS);
+    }, BINGE_STARTUP_MS);
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== bingeOrigin || !initial.frameRef.current || event.source !== initial.frameRef.current.contentWindow) return;
       const data = event.data;

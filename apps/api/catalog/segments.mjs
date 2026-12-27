@@ -1,3 +1,4 @@
+import { isAnimeTitle } from '@afterframe/shared/discover';
 import { animeMalSource, animeVirtualEpisodeCoords } from './anime.mjs';
 import { cacheMetadata } from './metadata.mjs';
 import { fetchWithRetry, readJsonWithLimit } from '../http-client.mjs';
@@ -184,7 +185,7 @@ export function mergeSkipCandidates(candidates, durationSec) {
  * Resolve TMDB title context (IMDb ID, TVDB ID, seasons) from cached TMDB basic title metadata.
  * @param {'movie' | 'tv'} type
  * @param {string} id
- * @returns {Promise<{ imdbId: string | null, tvdbId: number | undefined, seasons: any } | null>}
+ * @returns {Promise<{ imdbId: string | null, tvdbId: number | undefined, seasons: any, isAnime: boolean } | null>}
  */
 async function resolveTitleContext(type, id) {
   const { basicTitle, hasTmdbCredential } = await import('./tmdb.mjs');
@@ -195,7 +196,30 @@ async function resolveTitleContext(type, id) {
     imdbId: imdbIdPattern.test(raw) ? raw : null,
     tvdbId: details?.external_ids?.tvdb_id,
     seasons: details?.seasons,
+    isAnime: isAnimeTitle(details),
   };
+}
+
+function resolveAbsoluteAnimeSeasonCoords(ctx, season, episode) {
+  if (!ctx?.isAnime || !Array.isArray(ctx.seasons)) return null;
+  const seasonNum = Number(season);
+  const epNum = Number(episode);
+  if (!Number.isSafeInteger(seasonNum) || seasonNum <= 1 || !Number.isSafeInteger(epNum) || epNum < 1) return null;
+  const byNum = new Map();
+  for (const entry of ctx.seasons) {
+    if (Number.isSafeInteger(entry?.season_number) && Number.isSafeInteger(entry?.episode_count) && entry.episode_count > 0) {
+      byNum.set(entry.season_number, entry.episode_count);
+    }
+  }
+  const currentCount = byNum.get(seasonNum);
+  if (currentCount > 0 && epNum > currentCount) return { season: '1', episode: String(epNum) };
+  let prior = 0;
+  for (let s = 1; s < seasonNum; s++) {
+    const count = byNum.get(s);
+    if (!count) return null;
+    prior += count;
+  }
+  return { season: '1', episode: String(prior + epNum) };
 }
 
 function scoreAniSkipEntry(isMixed, reportedLen, durationSec) {
@@ -558,11 +582,32 @@ export async function loadSegments(searchParams) {
 
   // Resolve TMDB metadata (instant cached hit during playback) for IMDb ID, TVDB fallback, and virtual season coordinates.
   const titleContextPromise = resolveTitleContext(type, id);
+  const resolveEffective = async ctx => {
+    const virtualCoords = type === 'tv'
+      ? await animeVirtualEpisodeCoords(id, season, episode, ctx ?? undefined).catch(() => null)
+      : null;
+    const effectiveSeason = virtualCoords ? String(virtualCoords.season) : season;
+    const effectiveEpisode = virtualCoords ? String(virtualCoords.episode) : episode;
+    const absCoords = type === 'tv' && !virtualCoords
+      ? resolveAbsoluteAnimeSeasonCoords(ctx, season, episode)
+      : null;
+    return { effectiveSeason, effectiveEpisode, absCoords };
+  };
   const [aniSkipRes, theIntroDbRes, skipDbRes, introDbRes] = await Promise.allSettled([
     titleContextPromise.then(ctx => loadAniSkipSegments(type, id, season, episode, durationSec, ctx ?? undefined)),
     titleContextPromise.then(ctx => loadTheIntroDbSegments(type, id, season, episode, duration, ctx ?? undefined)),
-    titleContextPromise.then(ctx => loadSkipDbSegments(type, ctx?.imdbId ?? null, season, episode, durationSec)),
-    titleContextPromise.then(ctx => loadIntroDbSegments(type, ctx?.imdbId ?? null, season, episode, durationSec)),
+    titleContextPromise.then(async ctx => {
+      const { effectiveSeason, effectiveEpisode, absCoords } = await resolveEffective(ctx);
+      const primary = await loadSkipDbSegments(type, ctx?.imdbId ?? null, effectiveSeason, effectiveEpisode, durationSec);
+      if (primary.length || !absCoords) return primary;
+      return loadSkipDbSegments(type, ctx?.imdbId ?? null, absCoords.season, absCoords.episode, durationSec);
+    }),
+    titleContextPromise.then(async ctx => {
+      const { effectiveSeason, effectiveEpisode, absCoords } = await resolveEffective(ctx);
+      const primary = await loadIntroDbSegments(type, ctx?.imdbId ?? null, effectiveSeason, effectiveEpisode, durationSec);
+      if (primary.length || !absCoords) return primary;
+      return loadIntroDbSegments(type, ctx?.imdbId ?? null, absCoords.season, absCoords.episode, durationSec);
+    }),
   ]);
 
   /** @type {SegmentCandidate[]} */

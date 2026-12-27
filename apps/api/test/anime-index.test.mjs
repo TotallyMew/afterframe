@@ -20,7 +20,7 @@ test('a restart reuses the saved anime index until its original expiry, preservi
   let now = saved + day - 1000;
   t.mock.method(Date, 'now', () => now);
   t.mock.method(pg.Pool.prototype, 'query', async (sql, params) => {
-    if (params?.[0] !== 'anime:mappings:v2') return { rows: [] };
+    if (params?.[0] !== 'anime:mappings:v3') return { rows: [] };
     return { rows: [{ payload, etag: '"saved"', updated_at: String(saved) }] };
   });
   const validators = [];

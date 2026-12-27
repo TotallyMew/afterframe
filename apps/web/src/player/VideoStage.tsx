@@ -5,7 +5,7 @@ import {
   type PlaybackPosition, type SkipSegment, type ViewingSession,
 } from '@afterframe/shared/playback';
 import {
-  estimateSubtitleOffset, extractSubtitleReleaseGroup, findSubtitles, loadSubtitle,
+  estimateSubtitleOffset, extractSubtitleReleaseGroup, findSubtitles, isSparseSubtitleTrack, loadSubtitle,
   orderTracksForAudio, playbackLanguage, samePlaybackLanguage,
   type SubtitleCue, type SubtitleTrack,
 } from '@afterframe/shared/subtitles';
@@ -14,7 +14,6 @@ import type { EpisodePosition, Title } from '../catalog';
 import { isWatchedKey, type LibraryControls } from '../library';
 import { useMediaQuery } from '../UiControls';
 import { BingeEmbed } from './BingeEmbed';
-import { AniflowEmbed } from './AniflowEmbed';
 import { buildCineSrcEmbedUrl, useCineSrcController } from './cineSrcProtocol';
 import { EmbedNoticeBar } from './EmbedNoticeBar';
 import { pickInitialSubLang, useEmnexController } from './emnexController';
@@ -35,9 +34,9 @@ import {
   type CaptionStyle, type TrackTimingComparison,
 } from './SubtitleMenu';
 import { MobileTrackCaptions, SubtitleOverlay } from './SubtitleOverlay';
-import { getDemotedCineServers, markCineServerDeadlocked, preferredCineServerFor } from './route';
+import { getDemotedCineServers, markCineServerDeadlocked, preferredCineServerFor, resolveTmdbEpisodeCoords } from './route';
 import {
-  aniflowOrigin, animePlayers, bingeOrigin, CINESRC_BACKUP_SERVERS, cineSrcOrigin, cineSrcServers,
+  animePlayers, bingeOrigin, CINESRC_BACKUP_SERVERS, cineSrcOrigin, cineSrcServers,
   eligibleEmbedProviders, MAX_SERVER_ATTEMPTS, nextUntriedProvider, pickInitialProvider, segmentNames, serverAttemptMessage,
   type ActiveMedia, type AnimeProvider, type CineRestoreState, type VideoWithAudioTracks,
 } from './types';
@@ -132,11 +131,19 @@ function mergeDistinctSubTracks(first: SubtitleTrack[], second: SubtitleTrack[])
 async function trySubtitleCandidates(
   candidates: SubtitleTrack[],
   index: number,
-  chooseSubtitleTrack: (track: SubtitleTrack, remember: boolean) => Promise<boolean>,
+  chooseSubtitleTrack: (track: SubtitleTrack, remember: boolean, opts?: { rejectSparse?: boolean }) => Promise<'ok' | 'sparse' | 'error'>,
+  sparseFallback: SubtitleTrack | null = null,
 ): Promise<boolean> {
-  if (index >= candidates.length) return false;
-  if (await chooseSubtitleTrack(candidates[index], false)) return true;
-  return trySubtitleCandidates(candidates, index + 1, chooseSubtitleTrack);
+  if (index >= candidates.length) {
+    if (sparseFallback) {
+      return (await chooseSubtitleTrack(sparseFallback, false, { rejectSparse: false })) === 'ok';
+    }
+    return false;
+  }
+  const result = await chooseSubtitleTrack(candidates[index], false, { rejectSparse: true });
+  if (result === 'ok') return true;
+  const nextSparse = result === 'sparse' && !sparseFallback ? candidates[index] : sparseFallback;
+  return trySubtitleCandidates(candidates, index + 1, chooseSubtitleTrack, nextSparse);
 }
 
 interface VideoStageProps {
@@ -170,7 +177,7 @@ function deriveStageMode(media: ActiveMedia, provider: AnimeProvider, providerCo
   const isEmnex = Boolean(media.embed && provider === 'emnex');
   const isCineSrc = Boolean(media.embed && provider === 'cinesrc');
   const isNativeVideo = !media.embed || isEmnex;
-  const externalControls = provider === 'binge' || provider === 'aniflow' || (isCineSrc && providerControls);
+  const externalControls = provider === 'binge' || (isCineSrc && providerControls);
   const showOverlay = isNativeVideo || (isCineSrc && !providerControls);
   return { isEmnex, isCineSrc, isNativeVideo, externalControls, showOverlay };
 }
@@ -615,12 +622,6 @@ export function VideoStage({
       }
       return;
     }
-    if (providerRef.current === 'aniflow') {
-      const key = { seek: 'time', setVolume: 'volume', setMuted: 'muted', setPlaybackRate: 'rate' }[command];
-      if (command === 'seek') trackingRef.current.sample = null;
-      targetWindow.postMessage({ source: 'aniembed', version: 1, type: 'command', name: command, data: key ? { [key]: args[0] } : {} }, aniflowOrigin);
-      return;
-    }
     if (durationMismatchRef.current && ['play', 'seek'].includes(command)) return;
     if (command === 'seek') {
       const target = Number(args[0]);
@@ -852,13 +853,20 @@ export function VideoStage({
     else showFeedback(`Subtitles ${nextOffset.toFixed(1)}s earlier`);
   }, [handleCaptionStyleChange, showFeedback]);
 
+  const tmdbCoords = useMemo(() => {
+    const sourceItem = displayItem.virtualSeasons?.length || displayItem.seasons?.some(s => s.virtual)
+      ? displayItem
+      : media.item;
+    return resolveTmdbEpisodeCoords(sourceItem, epSeason, epNumber);
+  }, [displayItem, media.item, epSeason, epNumber]);
+
   // Compute iframe src ONLY when CineSrc config/source intentionally changes
   const embedSrc = useMemo(() => {
     if (!isCineSrc || allSourcesFailed) return '';
     return buildCineSrcEmbedUrl({
       item: media.item,
-      epSeason,
-      epNumber,
+      epSeason: tmdbCoords.season,
+      epNumber: tmdbCoords.episode,
       providerControls,
       autoPlayEpisode,
       suppressAutoplay: suppressAutoplayRef.current,
@@ -868,7 +876,7 @@ export function VideoStage({
       saved: initialProgressRef.current,
       initPrefs: initialPrefsRef.current,
     });
-  }, [isCineSrc, allSourcesFailed, media.item, epSeason, epNumber, providerControls, autoPlayEpisode, cineServerOverride]);
+  }, [isCineSrc, allSourcesFailed, media.item, tmdbCoords.season, tmdbCoords.episode, providerControls, autoPlayEpisode, cineServerOverride]);
 
   const handleRetryAllSources = (requested?: AnimeProvider) => {
     resetEmnexForSwitchRef.current();
@@ -1136,14 +1144,26 @@ export function VideoStage({
     return cues;
   }, []);
 
-  const chooseSubtitleTrack = useCallback(async (track: SubtitleTrack, remember = true) => {
+  const chooseSubtitleTrack = useCallback(async (
+    track: SubtitleTrack,
+    remember = true,
+    opts?: { rejectSparse?: boolean },
+  ): Promise<'ok' | 'sparse' | 'error'> => {
     subDownloadRef.current?.abort();
     const controller = new AbortController();
     subDownloadRef.current = controller;
     setSubStatus('Loading subtitles…');
     try {
       const cues = await loadCachedSubtitleCues(track, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
-      if (subDownloadRef.current !== controller || controller.signal.aborted) return false;
+      if (subDownloadRef.current !== controller || controller.signal.aborted) return 'error';
+      if (opts?.rejectSparse && !track.forced) {
+        const estimatedDur = positionRef.current.duration
+          || (displayItemRef.current.duration ? displayItemRef.current.duration * 60 : 0)
+          || (media.item.type === 'tv' ? 1200 : 0);
+        if (isSparseSubtitleTrack(cues, estimatedDur)) {
+          return 'sparse';
+        }
+      }
       setActiveCues({ url: track.url, cues });
       const source = providerRef.current === 'emnex' ? emnexStream?.provider ?? null : sourceIdRef.current;
       const timing = resolveSubtitleTiming(
@@ -1186,11 +1206,11 @@ export function VideoStage({
         void controlsRef.current.setPreference('subtitleLanguage', track.language, 'Preferred subtitles');
       }
       setSubStatus(track.subScript ? 'Subtitles follow the Japanese audio (no English dub captions available).' : '');
-      return true;
+      return 'ok';
     } catch {
-      if (controller.signal.aborted) return false;
+      if (controller.signal.aborted) return 'error';
       setSubStatus('This track could not load. Try another version.');
-      return false;
+      return 'error';
     }
   }, [loadCachedSubtitleCues, media.progressKey, media.item.key, media.item.type, emnexStream?.provider]);
 
@@ -1252,7 +1272,7 @@ export function VideoStage({
       lang,
       extractGroup: extractSubtitleReleaseGroup,
     });
-    const loaded = await trySubtitleCandidates(ordered, 0, (track) => chooseSubtitleTrack(track, false));
+    const loaded = await trySubtitleCandidates(ordered, 0, (track, remember, opts) => chooseSubtitleTrack(track, remember, opts));
     if (!loaded && tracks.length && !candidates.length) {
       setSubStatus(`${lang} subtitles are unavailable for this video.`);
     }
@@ -1538,7 +1558,7 @@ export function VideoStage({
     }
   }, [sendRawCommand]);
 
-  // Flush any queued initial Watch Party sync the moment the player finishes loading (including after AniFlow fallback)
+  // Flush any queued initial Watch Party sync the moment the player finishes loading (including after fallback)
   useEffect(() => {
     if (position.duration <= 0) return;
     const pending = pendingPartySyncRef.current;
@@ -1547,7 +1567,7 @@ export function VideoStage({
     applyPartySyncNow(pending);
   }, [position.duration, provider, applyPartySyncNow]);
 
-  // Fallback detector ONLY for external iframe controls (AniFlow or CineSrc fallback controls) where clicks stay inside the iframe
+  // Fallback detector ONLY for external iframe controls (BingeAPI or CineSrc fallback controls) where clicks stay inside the iframe
   useEffect(() => {
     if (!externalControls) {
       lastObservedExternalRef.current.initialized = false;
@@ -1653,9 +1673,6 @@ export function VideoStage({
         settlingRemote?: boolean;
       }>).detail;
       if (!detail) return;
-      if (providerRef.current === 'aniflow') {
-        frameRef.current?.contentWindow?.postMessage({ source: 'aniembed', version: 1, type: 'command', name: 'getStatus' }, aniflowOrigin);
-      }
       const pos = positionRef.current;
       const rate = speedRef.current || 1;
       const ready = pos.duration > 0;
@@ -1738,8 +1755,6 @@ export function VideoStage({
     lastControlInteractionAtRef.current = performance.now();
     revealControls();
   };
-
-  const ExternalEmbed = provider === 'binge' ? BingeEmbed : AniflowEmbed;
 
   const displayTime = scrubTime ?? position.currentTime;
   const lastRevealMoveRef = useRef(0);
@@ -2116,13 +2131,13 @@ export function VideoStage({
         referrerPolicy="no-referrer"
       />}
 
-      {(provider === 'aniflow' || provider === 'binge') && media.embed && !allSourcesFailed && <ExternalEmbed
+      {provider === 'binge' && media.embed && !allSourcesFailed && <BingeEmbed
         key={`${provider}:${animeEligible ? emnexAudio : ''}`}
         frameRef={frameRef}
         type={media.item.type}
         id={media.item.id}
-        season={epSeason}
-        episode={epNumber}
+        season={tmdbCoords.season}
+        episode={tmdbCoords.episode}
         anime={animeEligible}
         audio={animeEligible ? emnexAudio : (initialPrefsRef.current.audioLanguage || 'english').toLowerCase()}
         startAt={(() => {

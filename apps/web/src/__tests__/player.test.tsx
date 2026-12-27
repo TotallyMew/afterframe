@@ -2,10 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PlayerPage, parsePlayerRoute, playerTitleKey } from '../PlayerPage';
 import { resetActionCooldowns } from '../double-click-guard';
+import { resetBingeStatusCache } from '../player/BingeEmbed';
 import { CINESRC_STALL_TIMEOUT_MS, startCinePolling } from '../player/cineSrcProtocol';
 import { pickPreferredHlsLevel } from '../player/emnexController';
-import { preferredCineServerFor, resetCineServerMemory } from '../player/route';
-import { CINESRC_BACKUP_SERVERS, eligibleEmbedProviders, MAX_SERVER_ATTEMPTS, nextUntriedProvider, pickInitialProvider, SERVER_STARTUP_MS } from '../player/types';
+import { preferredCineServerFor, resetCineServerMemory, resolveTmdbEpisodeCoords } from '../player/route';
+import { CINESRC_BACKUP_SERVERS, eligibleEmbedProviders, nextUntriedProvider, pickInitialProvider, SERVER_STARTUP_MS } from '../player/types';
 import type { LibraryControls } from '../library';
 
 it('slows a confirmed CineSrc pause, immediately resumes normal polling and stops on cleanup', () => {
@@ -26,17 +27,6 @@ it('slows a confirmed CineSrc pause, immediately resumes normal polling and stop
     expect(times()).toBe(10);
   } finally { vi.useRealTimers(); }
 });
-
-function failAniFlowServers(container: HTMLElement) {
-  for (let i = 0; i < MAX_SERVER_ATTEMPTS; i++) {
-    const frame = container.querySelector('iframe')!;
-    expect(frame.src).toContain('api.aniflow.cc');
-    act(() => window.dispatchEvent(new MessageEvent('message', {
-      origin: 'https://api.aniflow.cc', source: frame.contentWindow,
-      data: { type: 'PLAYER_EVENT', data: { type: 'error' } },
-    })));
-  }
-}
 
 function makeControls(overrides: Partial<LibraryControls> = {}): LibraryControls {
   return {
@@ -133,6 +123,7 @@ describe('PlayerPage regressions', () => {
   afterEach(() => {
     cleanup();
     resetCineServerMemory();
+    resetBingeStatusCache();
     vi.useRealTimers();
     vi.restoreAllMocks();
     window.location.hash = '';
@@ -142,7 +133,7 @@ describe('PlayerPage regressions', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
       String(input).startsWith('/api/movie/550')
         ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
-        : { segments: [] },
+        : { segments: [], providers: { binge: true } },
     ));
     const controls = makeControls();
     vi.useFakeTimers();
@@ -162,22 +153,25 @@ describe('PlayerPage regressions', () => {
     await act(async () => vi.advanceTimersByTime(SERVER_STARTUP_MS - 1));
     expect(container.querySelector('iframe')?.src).toContain('lastserver=erebus');
     await act(async () => vi.advanceTimersByTime(1));
-    const frame = container.querySelector('iframe')!;
-    expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
+    await act(async () => {});
+    expect(container.querySelector('iframe')?.src).toContain('bingeapi.st/embed/movie/550');
     expect(screen.queryByRole('button', { name: /Reload|Switch to|Try fallback/ })).toBeNull();
-    const message = (type: string, currentTime: number) => act(() => window.dispatchEvent(new MessageEvent('message', {
-      origin: 'https://api.aniflow.cc', source: frame.contentWindow,
-      data: { type: 'PLAYER_EVENT', data: { type, currentTime, duration: 8340, paused: type === 'pause' || type === 'ended' } },
+    const frame = container.querySelector('iframe')!;
+    const bingeMessage = (event: string, info: unknown) => act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://bingeapi.st', source: frame.contentWindow,
+      data: { source: 'bingeapi_player', event, info },
     })));
-    message('progress', 120);
+    bingeMessage('duration', 8340);
+    bingeMessage('play', null);
+    bingeMessage('time', 120);
     act(() => vi.advanceTimersByTime(5000));
-    message('progress', 125);
-    expect(controls.recordProgress).toHaveBeenLastCalledWith('movie-550/cinesrc', expect.objectContaining({ provider: 'aniflow', time: 125, ranges: [[120, 125]] }));
+    bingeMessage('time', 125);
+    expect(controls.recordProgress).toHaveBeenLastCalledWith('movie-550/cinesrc', expect.objectContaining({ provider: 'binge', time: 125, ranges: [[120, 125]] }));
     // Skipping to the end never earns unwatched coverage.
-    message('seeked', 8339);
-    message('ended', 8340);
+    bingeMessage('seek', 8339);
+    bingeMessage('ended', null);
     expect(controls.toggleWatched).not.toHaveBeenCalled();
-    failAniFlowServers(container);
+    bingeMessage('error', 'failed');
     await act(async () => vi.advanceTimersByTime(60_000));
     expect(container.querySelector('iframe')).toBeNull();
     expect(screen.getByText(/Playback unavailable/)).toBeTruthy();
@@ -459,6 +453,7 @@ describe('PlayerPage regressions', () => {
         }), { status: 200 });
       }
       if (url === '/api/movie/550') return fullDetailsPromise;
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url.startsWith('/api/segments')) {
         return new Response(JSON.stringify({ segments: [{ kind: 'intro', start: 60, end: 120 }] }), { status: 200 });
       }
@@ -526,12 +521,11 @@ describe('PlayerPage regressions', () => {
     expect(screen.queryByRole('button', { name: /Provider video sources|Use CineSrc controls|Use EmnexAnime/ })).toBeNull();
     expect(container.querySelector('.af-embed-notice')).toBeNull();
     expect(new URL(container.querySelector('iframe')!.src).searchParams.get('controls')).toBe('false');
-    // A primary stream failure switches to AniFlow at the current playback offset.
+    // A primary stream failure switches to BingeAPI at the current playback offset.
     await act(async () => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://cinesrc.st', source: iframe.contentWindow, data: { type: 'cinesrc:error', message: 'Source failed' },
     })));
-    await waitFor(() => expect(container.querySelector('iframe')?.src).toContain('https://api.aniflow.cc/embed/movie/550'));
-    expect(new URL(container.querySelector('iframe')!.src).searchParams.get('startAt')).toBe('11');
+    await waitFor(() => expect(container.querySelector('iframe')?.src).toContain('https://bingeapi.st/embed/movie/550'));
     expect(container.querySelector('.af-embed-notice')?.getAttribute('data-mode')).toBe('external');
   });
 
@@ -539,6 +533,7 @@ describe('PlayerPage regressions', () => {
     let failStream = false;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return new Response(JSON.stringify({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -600,7 +595,7 @@ describe('PlayerPage regressions', () => {
     act(() => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://cinesrc.st', source: cineFrame.contentWindow, data: { type: 'cinesrc:error' },
     })));
-    await waitFor(() => expect(fallbackContainer.querySelector('iframe')?.src).toContain('https://api.aniflow.cc/embed/ani/113415/1/sub'));
+    await waitFor(() => expect(fallbackContainer.querySelector('iframe')?.src).toContain('https://bingeapi.st/embed/tv/95479/1/1'));
   });
 
   it('preserves the watch stage element across episode switches on the same TV show', async () => {
@@ -647,6 +642,7 @@ describe('PlayerPage regressions', () => {
   it('initializes fullscreen as false, supports EmnexAnime video, and supports Theatre mode & Episodes drawer', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return new Response(JSON.stringify({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -849,6 +845,7 @@ describe('PlayerPage regressions', () => {
     const requestedStreams: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return new Response(JSON.stringify({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -1003,6 +1000,7 @@ describe('PlayerPage regressions', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return Response.json({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -1122,6 +1120,7 @@ describe('PlayerPage regressions', () => {
     const requestedProviders: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return Response.json({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -1181,6 +1180,7 @@ describe('PlayerPage regressions', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return Response.json({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -1246,6 +1246,7 @@ describe('PlayerPage regressions', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return Response.json({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -1294,7 +1295,7 @@ describe('PlayerPage regressions', () => {
     expect(startLoadSpy).not.toHaveBeenCalled();
   });
 
-  it('auto-switches from BingeAPI back around through CineSrc and AniFlow on subsequent episodes', async () => {
+  it('auto-switches from BingeAPI back around through CineSrc on subsequent episodes', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
       if (url === '/api/status') return Response.json({ providers: { binge: true } });
@@ -1320,7 +1321,7 @@ describe('PlayerPage regressions', () => {
     const ep2 = parsePlayerRoute('tv/1396/s1e2')!;
     const { container, rerender } = render(<PlayerPage route={ep1} controls={controls} />);
 
-    // Ep 1: CineSrc errors -> AniFlow errors -> BingeAPI plays and becomes remembered working provider
+    // Ep 1: CineSrc errors -> BingeAPI plays and becomes remembered working provider
     const cine1 = await waitFor(() => {
       const node = container.querySelector('iframe');
       expect(node?.src).toContain('cinesrc.st');
@@ -1329,12 +1330,6 @@ describe('PlayerPage regressions', () => {
     act(() => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://cinesrc.st', source: cine1.contentWindow, data: { type: 'cinesrc:error' },
     })));
-    await waitFor(() => {
-      const node = container.querySelector('iframe');
-      expect(node?.src).toContain('api.aniflow.cc');
-      return node!;
-    });
-    failAniFlowServers(container);
     const binge1 = await waitFor(() => {
       const node = container.querySelector('iframe');
       expect(node?.src).toContain('bingeapi.st/embed/tv/1396/1/1');
@@ -1351,7 +1346,7 @@ describe('PlayerPage regressions', () => {
       }));
     });
 
-    // Ep 2 starts on BingeAPI -> BingeAPI errors mid-playback -> wraps around to CineSrc at timestamp -> CineSrc errors -> AniFlow
+    // Ep 2 starts on BingeAPI -> BingeAPI errors mid-playback -> wraps around to CineSrc at timestamp -> CineSrc errors -> stops
     rerender(<PlayerPage route={ep2} controls={controls} />);
     const binge2 = await waitFor(() => {
       const node = container.querySelector('iframe');
@@ -1383,14 +1378,6 @@ describe('PlayerPage regressions', () => {
       origin: 'https://cinesrc.st', source: cine2.contentWindow, data: { type: 'cinesrc:error' },
     })));
     await waitFor(() => {
-      const node = container.querySelector('iframe');
-      expect(node?.src).toContain('api.aniflow.cc/embed/tv/1396/1/2');
-      expect(node?.src).toContain('startAt=420');
-      return node!;
-    });
-    // Final failure on AniFlow stops without looping back to BingeAPI
-    failAniFlowServers(container);
-    await waitFor(() => {
       expect(container.querySelector('iframe')).toBeNull();
       expect(screen.getByText(/Playback unavailable/)).toBeTruthy();
     });
@@ -1401,6 +1388,7 @@ describe('PlayerPage regressions', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return Response.json({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -1458,27 +1446,25 @@ describe('PlayerPage regressions', () => {
 
   it('computes eligible providers, clamps invalid initial providers, and cycles without repeating', () => {
     const animeRegular = eligibleEmbedProviders({ animeEligible: true, mediaType: 'tv', season: 1 });
-    expect(animeRegular).toEqual(['emnex', 'cinesrc', 'aniflow', 'binge']);
+    expect(animeRegular).toEqual(['emnex', 'cinesrc', 'binge']);
     const animeSpecial = eligibleEmbedProviders({ animeEligible: true, mediaType: 'tv', season: 0 });
-    expect(animeSpecial).toEqual(['emnex', 'cinesrc', 'aniflow']);
+    expect(animeSpecial).toEqual(['emnex', 'cinesrc']);
     const movie = eligibleEmbedProviders({ animeEligible: false, mediaType: 'movie' });
-    expect(movie).toEqual(['cinesrc', 'aniflow', 'binge']);
+    expect(movie).toEqual(['cinesrc', 'binge']);
 
     expect(pickInitialProvider('binge', animeSpecial)).toBe('emnex');
     expect(pickInitialProvider('emnex', movie)).toBe('cinesrc');
-    expect(pickInitialProvider('aniflow', movie)).toBe('aniflow');
+    expect(pickInitialProvider('binge', movie)).toBe('binge');
 
-    const failed = new Set<'emnex' | 'cinesrc' | 'aniflow' | 'binge'>(['binge']);
+    const failed = new Set<'emnex' | 'cinesrc' | 'binge'>(['binge']);
     expect(nextUntriedProvider('binge', failed, animeRegular)).toBe('emnex');
     failed.add('emnex');
     expect(nextUntriedProvider('emnex', failed, animeRegular)).toBe('cinesrc');
     failed.add('cinesrc');
-    expect(nextUntriedProvider('cinesrc', failed, animeRegular)).toBe('aniflow');
-    failed.add('aniflow');
-    expect(nextUntriedProvider('aniflow', failed, animeRegular)).toBeNull();
+    expect(nextUntriedProvider('cinesrc', failed, animeRegular)).toBeNull();
   });
 
-  it('preserves watched coverage across mid-episode failover and marks episode complete on AniFlow and BingeAPI', async () => {
+  it('preserves watched coverage across mid-episode failover and marks episode complete on BingeAPI', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
       if (url === '/api/status') return Response.json({ providers: { binge: true } });
@@ -1518,18 +1504,20 @@ describe('PlayerPage regressions', () => {
       act(() => vi.advanceTimersByTime(10_000));
     }
 
-    // CineSrc fails mid-episode -> auto-switches to AniFlow
+    // CineSrc fails mid-episode -> auto-switches to BingeAPI
     await act(async () => { cineMsg('error', 500); });
-    const aniFrame = container.querySelector('iframe')!;
-    expect(aniFrame.src).toContain('api.aniflow.cc/embed/tv/1396/1/1');
+    const binge1 = container.querySelector('iframe')!;
+    expect(binge1.src).toContain('bingeapi.st/embed/tv/1396/1/1');
 
-    // Watch second half (500 -> 960s) on AniFlow and emit ended without timestamps
-    const aniMsg = (data: Record<string, unknown>) => act(() => window.dispatchEvent(new MessageEvent('message', {
-      origin: 'https://api.aniflow.cc', source: aniFrame.contentWindow,
-      data: { type: 'PLAYER_EVENT', data },
+    // Watch second half (500 -> 960s) on BingeAPI
+    const binge1Msg = (event: string, info: unknown = null) => act(() => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://bingeapi.st', source: binge1.contentWindow,
+      data: { source: 'bingeapi_player', event, info },
     })));
+    binge1Msg('duration', 1000);
+    binge1Msg('play');
     for (let t = 500; t <= 960; t += 10) {
-      aniMsg({ type: 'progress', currentTime: t, duration: 1000, paused: false });
+      binge1Msg('time', t);
       act(() => vi.advanceTimersByTime(10_000));
     }
     expect(controls.toggleWatched).toHaveBeenCalledWith(
@@ -1547,7 +1535,6 @@ describe('PlayerPage regressions', () => {
     await act(async () => window.dispatchEvent(new MessageEvent('message', {
       origin: 'https://cinesrc.st', source: cine2.contentWindow, data: { type: 'cinesrc:error' },
     })));
-    failAniFlowServers(bingeContainer);
     await act(async () => {});
     const bingeFrame = bingeContainer.querySelector('iframe')!;
     expect(bingeFrame.src).toContain('bingeapi.st/embed/tv/1396/1/2');
@@ -1575,6 +1562,7 @@ describe('PlayerPage regressions', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return Response.json({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -1630,6 +1618,7 @@ describe('PlayerPage regressions', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
+      if (url === '/api/status') return Response.json({ providers: { binge: true } });
       if (url === '/api/tv/95479/playback' || url === '/api/tv/95479') {
         return Response.json({
           id: 95479, name: 'Jujutsu Kaisen', original_language: 'ja', genres: [{ id: 16, name: 'Animation' }],
@@ -2358,7 +2347,19 @@ describe('PlayerPage regressions', () => {
     expect(frame.src).toContain('lastserver=erebus');
   });
 
-  it('exposes AniFlow controls but falls through to BingeAPI if the playlist never loads', async () => {
+  it('falls directly through from CineSrc to BingeAPI after server attempts exhaust and resolves virtual anime season coordinates', async () => {
+    expect(CINESRC_BACKUP_SERVERS).not.toContain('tempest');
+    expect(CINESRC_BACKUP_SERVERS).not.toContain('thunder');
+    expect(CINESRC_BACKUP_SERVERS).not.toContain('paris');
+    expect(CINESRC_BACKUP_SERVERS).not.toContain('brisa');
+    expect(CINESRC_BACKUP_SERVERS.at(-1)).toBe('flux');
+    expect(resolveTmdbEpisodeCoords({
+      virtualSeasons: [{ season: 1, start: 1, end: 24 }, { season: 2, start: 25, end: 48 }],
+    }, 2, 1)).toEqual({ season: 1, episode: 25 });
+    expect(resolveTmdbEpisodeCoords({
+      seasons: [{ season_number: 1, episode_count: 24, virtual: true }, { season_number: 2, episode_count: 24, virtual: true }],
+    }, 2, 3)).toEqual({ season: 1, episode: 27 });
+
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
       String(input).startsWith('/api/movie/550')
         ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
@@ -2388,106 +2389,31 @@ describe('PlayerPage regressions', () => {
       sendCine({ type: 'cinesrc:sourceused', sourceId: 'nebula' });
     }
 
-    // Move on before trying the entire CineSrc list.
+    // Moves directly to BingeAPI without AniFlow
+    await act(async () => {});
     frame = container.querySelector('iframe')!;
-    expect(frame.src).toContain('api.aniflow.cc/embed/movie/550');
-
-    // A ready message and repeated 0:00 / 0:00 responses do not prove media availability.
-    const aniMessage = (type: string) => act(() => {
-      window.dispatchEvent(new MessageEvent('message', {
-        origin: 'https://api.aniflow.cc', source: frame.contentWindow,
-        data: { type: 'PLAYER_EVENT', data: { type, currentTime: 0, duration: 0, paused: true } },
-      }));
-    });
-    for (const server of [null, 'nimbus', 'citadel']) {
-      frame = container.querySelector('iframe')!;
-      expect(new URL(frame.src).searchParams.get('server')).toBe(server);
-      aniMessage('ready');
-      expect(container.querySelector('.af-embed-loading')).toBeNull();
-      for (let i = 0; i < SERVER_STARTUP_MS / 2000 - 1; i++) {
-        act(() => vi.advanceTimersByTime(2000));
-        aniMessage('status');
-      }
-      expect(container.querySelector('iframe')).toBe(frame);
-      await act(async () => { vi.advanceTimersByTime(2000); });
-    }
-    expect(container.querySelector('iframe')?.src).toContain('bingeapi.st/embed/movie/550');
+    expect(frame.src).toContain('bingeapi.st/embed/movie/550');
   });
 
-  it('excludes foreign and last-two CineSrc backup servers and lets users switch manually between CineSrc and AniFlow while preserving timestamp', async () => {
-    expect(CINESRC_BACKUP_SERVERS).not.toContain('tempest');
-    expect(CINESRC_BACKUP_SERVERS).not.toContain('thunder');
-    expect(CINESRC_BACKUP_SERVERS).not.toContain('paris');
-    expect(CINESRC_BACKUP_SERVERS).not.toContain('brisa');
-    expect(CINESRC_BACKUP_SERVERS.at(-1)).toBe('flux');
-
+  it('rotates unnamed default CineSrc server on mid-playback stall', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
       String(input).startsWith('/api/movie/550')
         ? { id: 550, title: 'Fight Club', runtime: 139, original_language: 'en', genres: [] }
-        : { segments: [] },
+        : { segments: [], providers: { binge: true } },
     ));
 
+    vi.useFakeTimers();
     const { container } = render(<PlayerPage route={parsePlayerRoute('movie/550/watch')!} controls={makeControls()} />);
-    const cineFrame = await waitFor(() => {
-      const node = container.querySelector('iframe');
-      expect(node?.src).toContain('cinesrc.st/embed/movie/550');
-      return node!;
+    await act(async () => {});
+    const frame = container.querySelector('iframe')!;
+    const sendCine = (data: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', { origin: 'https://cinesrc.st', source: frame.contentWindow, data }));
     });
-
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent('message', {
-        origin: 'https://cinesrc.st',
-        source: cineFrame.contentWindow,
-        data: { type: 'cinesrc:loadedmetadata', duration: 8340 },
-      }));
-      window.dispatchEvent(new MessageEvent('message', {
-        origin: 'https://cinesrc.st',
-        source: cineFrame.contentWindow,
-        data: { type: 'cinesrc:timeupdate', currentTime: 420, duration: 8340 },
-      }));
-    });
-
-    // Settings source switcher shows CineSrc (pressed) and AniFlow, without BingeAPI
-    const settingsMenu = container.querySelector('.af-player-tune-btn')!.closest('details')!;
-    settingsMenu.open = true;
-    const cineBtn = screen.getByRole('button', { name: 'CineSrc' });
-    const aniBtn = screen.getByRole('button', { name: 'AniFlow' });
-    expect(cineBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(aniBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(screen.queryByRole('button', { name: 'BingeAPI' })).toBeNull();
-
-    // Switching manually to AniFlow preserves current timestamp (420s)
-    fireEvent.click(aniBtn);
-    const aniFrame = await waitFor(() => {
-      const node = container.querySelector('iframe');
-      expect(node?.src).toContain('api.aniflow.cc/embed/movie/550');
-      return node!;
-    });
-    expect(new URL(aniFrame.src).searchParams.get('startAt')).toBe('420');
-
-    // AniFlow renders EmbedNoticeBar with source switcher -> switching back to CineSrc preserves updated timestamp (450s)
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent('message', {
-        origin: 'https://api.aniflow.cc',
-        source: aniFrame.contentWindow,
-        data: { type: 'PLAYER_EVENT', data: { type: 'time', currentTime: 450, duration: 8340, paused: false } },
-      }));
-    });
-
-    const noticeAniBtn = screen.getByRole('button', { name: 'AniFlow' });
-    const noticeCineBtn = screen.getByRole('button', { name: 'CineSrc' });
-    expect(noticeAniBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(noticeCineBtn.getAttribute('aria-pressed')).toBe('false');
-
-    fireEvent.click(noticeCineBtn);
-    const restoredCineFrame = await waitFor(() => {
-      const node = container.querySelector('iframe');
-      expect(node?.src).toContain('cinesrc.st/embed/movie/550');
-      return node!;
-    });
-    const restoredUrl = new URL(restoredCineFrame.src);
-    expect(restoredUrl.searchParams.get('t')).toBe('450');
-    expect(restoredUrl.searchParams.get('controls')).toBe('false');
+    sendCine({ type: 'cinesrc:loadedmetadata', duration: 8340 });
+    sendCine({ type: 'cinesrc:play' });
+    sendCine({ type: 'cinesrc:timeupdate', currentTime: 240, duration: 8340 });
+    await act(async () => vi.advanceTimersByTime(CINESRC_STALL_TIMEOUT_MS));
+    expect(container.querySelector('iframe')?.src).toContain('lastserver=light');
   });
 
   it('shows failure feedback when manually switching an anime episode back to unavailable EmnexAnime', async () => {

@@ -36,6 +36,7 @@ export interface RawTitle {
   external_ids?: { imdb_id?: string };
   status?: string;
   seasons?: { season_number: number; episode_count: number; virtual?: boolean }[];
+  virtual_seasons?: { season: number; start: number; end?: number | null }[];
   home_release_date?: string | null;
   release_dates?: {
     results?: {
@@ -70,6 +71,7 @@ export interface Title {
   mal?: number;
   totalEpisodes?: number;
   seasons?: { season_number: number; episode_count: number; virtual?: boolean }[];
+  virtualSeasons?: { season: number; start: number; end?: number | null }[];
 }
 
 export interface Comic {
@@ -325,10 +327,20 @@ export function normalizeTitle(raw: RawTitle, type = raw.media_type): Title {
         ...(entry.virtual ? { virtual: true } : {}),
       }))
     : undefined;
+  const virtualSeasons = Array.isArray(raw.virtual_seasons)
+    ? raw.virtual_seasons
+      .filter(entry => Number.isSafeInteger(entry?.season) && entry.season >= 1 && Number.isSafeInteger(entry?.start) && entry.start >= 1)
+      .map(entry => ({
+        season: entry.season,
+        start: entry.start,
+        end: typeof entry.end === 'number' && Number.isSafeInteger(entry.end) ? entry.end : null,
+      }))
+    : undefined;
   return {
     key: `${mediaType}-${raw.id}`, type: mediaType, id: raw.id, title: raw.title || raw.name || 'Untitled',
     year: date?.slice(0, 4), date, status: raw.catalog_facts?.status ?? raw.status,
     ...(seasons?.length ? { seasons } : {}),
+    ...(virtualSeasons?.length ? { virtualSeasons } : {}),
     ...(homeReleaseDate !== undefined ? { homeReleaseDate } : {}),
     description: raw.overview,
     poster: imagePath(raw.poster_path), backdrop: imagePath(raw.backdrop_path, 'w1280'),

@@ -319,11 +319,10 @@ function computeStageVisibility(opts: {
   emnexFallbackNotice?: string;
 }) {
   const hasMsg = Boolean(opts.embedStatus.message);
-  const isAniflow = opts.provider === 'aniflow';
-  const showCineLoading = !opts.allSourcesFailed && hasMsg && !opts.embedStatus.canRetry && (opts.isCineSrc || ((opts.isEmnex || isAniflow) && !opts.pictureVisible));
+  const showCineLoading = !opts.allSourcesFailed && hasMsg && !opts.embedStatus.canRetry && (opts.isCineSrc || (opts.isEmnex && !opts.pictureVisible));
   const showAllSourcesFailed = opts.allSourcesFailed && opts.mediaEmbed;
   const showPictureLayer = !opts.allSourcesFailed && (opts.isNativeVideo || (opts.isCineSrc && !opts.providerControls && opts.pictureVisible));
-  const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || isAniflow || (opts.isCineSrc && opts.providerControls) || Boolean(opts.emnexStream?.fallbackFrom) || (opts.isEmnex && Boolean(opts.emnexFallbackNotice)));
+  const showEmbedNotice = opts.mediaEmbed && !opts.allSourcesFailed && (opts.provider === 'binge' || (opts.isCineSrc && opts.providerControls) || Boolean(opts.emnexStream?.fallbackFrom) || (opts.isEmnex && Boolean(opts.emnexFallbackNotice)));
   const emnexStreamMeta = opts.isEmnex && opts.emnexStream
     ? `${opts.emnexStream.provider} · ${opts.emnexStream.type.toUpperCase()}`
     : undefined;

@@ -38,6 +38,7 @@ export function isClosedCaptionSubtitle(text?: string): boolean;
 export function isDubScriptSubtitle(text?: string): boolean;
 export function extractSubtitleReleaseGroup(release?: string, explicitGroup?: string): string;
 export function estimateSubtitleOffset(baseCues: SubtitleCue[], otherCues: SubtitleCue[]): SubtitleTimingDiff | null;
+export function isSparseSubtitleTrack(cues: SubtitleCue[], durationSec: number): boolean;
 export function orderTracksForAudio(
   tracks: SubtitleTrack[],
   options: { language: string; preferDubCaptions?: boolean },

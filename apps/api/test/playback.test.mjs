@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { activeSkipSegment, bufferedIntervals, completionReached, movieDurationMismatch, samplePlayback, viewingSession } from '@afterframe/shared/playback';
-import { findSubtitles, isClosedCaptionSubtitle, isDubScriptSubtitle, isForcedSubtitle, isHearingImpairedSubtitle, orderTracksForAudio, playbackLanguage, samePlaybackLanguage } from '@afterframe/shared/subtitles';
+import { findSubtitles, isClosedCaptionSubtitle, isDubScriptSubtitle, isForcedSubtitle, isHearingImpairedSubtitle, isSparseSubtitleTrack, loadSubtitle, orderTracksForAudio, playbackLanguage, samePlaybackLanguage } from '@afterframe/shared/subtitles';
 import {
   isReasonableSegment,
   loadSegments,
@@ -614,4 +614,69 @@ test('a new signed-in session receives synced subtitle track, series release gro
   assert.equal(otherDevice.code, 200);
   assert.deepEqual({ ...otherDevice.body.library.subtitles['tv-124364/cinesrc-s1e7'] }, epChoice);
   assert.deepEqual({ ...otherDevice.body.library.subtitles['tv-124364'] }, seriesChoice);
+});
+
+test('findSubtitles keeps continuous TMDB episode numbers, retains extra Bright67/ASS tracks, parses ASS, and detects sparse stubs', async () => {
+  const originalFetch = globalThis.fetch;
+  const assSample = [
+    '[Script Info]',
+    'PlayResX: 1280',
+    'PlayResY: 720',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    'Dialogue: 0,0:00:01.00,0:00:04.50,Default,,0,0,0,,{\\an8\\pos(640,100)}Hello, world!\\NSecond line',
+    'Dialogue: 0,0:00:05.00,0:00:08.00,Sign,,0,0,0,,{\\p1}m 0 0 l 10 10',
+  ].join('\n');
+
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith('https://opensubtitles-v3.strem.io/subtitles/series/tt0409591:2:53.json')) {
+      return Response.json({ subtitles: [] });
+    }
+    if (url.startsWith('https://subs.bright67.online/search?id=46260&season=2&episode=53')) {
+      return Response.json({ code: 400, message: 'No subtitles found' }, { status: 400 });
+    }
+    if (url.startsWith('https://opensubtitles-v3.strem.io/subtitles/series/tt0409591:1:53.json')) {
+      return Response.json({
+        subtitles: [
+          { id: '1', url: 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/5053', lang: 'eng', subtitleFileName: 'Naruto.053.srt' },
+        ],
+      });
+    }
+    if (url.startsWith('https://subs.bright67.online/search?id=46260&season=1&episode=53')) {
+      return Response.json([
+        { id: '9001', url: 'https://subs.bright67.online/c/abc/id/9001?format=ass', format: 'ass', display: 'English', release: '[SubGroup] Naruto - 053.ass' },
+        { id: '9002', url: 'https://subs.bright67.online/c/abc/id/9002?format=srt', format: 'srt', display: 'Spanish', release: 'Naruto.053.es.srt' },
+      ]);
+    }
+    if (url === 'https://subs.bright67.online/c/abc/id/9001?format=ass') {
+      return new Response(assSample, { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  try {
+    const naruto = {
+      id: 46260, type: 'tv', imdb: 'tt0409591', title: 'Naruto',
+      originalLanguage: 'ja', genreIds: [16],
+      seasons: [{ season_number: 1, episode_count: 52 }, { season_number: 2, episode_count: 52 }],
+    };
+    const tracks = await findSubtitles(naruto, { season: 2, number: 53 }, AbortSignal.timeout(5000));
+    // Resolves S2E53 -> S1E53 (not S1E105) and keeps both Bright67 extra English ASS and missing Spanish track
+    assert.equal(tracks.length, 3);
+    const assTrack = tracks.find(t => t.url.includes('format=ass'));
+    assert.ok(assTrack);
+    assert.ok(tracks.some(t => t.language === 'Spanish'));
+
+    const cues = await loadSubtitle(assTrack, AbortSignal.timeout(5000));
+    assert.equal(cues.length, 1);
+    assert.equal(cues[0].text, 'Hello, world!\nSecond line');
+    assert.equal(cues[0].pos?.isSign, true);
+
+    assert.equal(isSparseSubtitleTrack([{ start: 30, end: 35, text: 'OP' }], 1400), true);
+    assert.equal(isSparseSubtitleTrack(Array.from({ length: 30 }, (_, i) => ({ start: i * 40, end: i * 40 + 3, text: 'Line' })), 1400), false);
+    assert.equal(isSparseSubtitleTrack([{ start: 30, end: 35, text: 'Short' }], 300), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

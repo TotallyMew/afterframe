@@ -19,7 +19,7 @@ export function EmbedNoticeBar({
   onSelectProvider?: (next: AnimeProvider) => void;
   onReturnToAfterframeControls?: () => void;
 }>) {
-  const isExternalControls = provider === 'aniflow' || provider === 'binge' || (provider === 'cinesrc' && providerControls);
+  const isExternalControls = provider === 'binge' || (provider === 'cinesrc' && providerControls);
   const modeLabel = isExternalControls ? 'External controls' : (streamMeta || 'Afterframe controls');
   const detail = fallbackNotice
     || embedStatus.message

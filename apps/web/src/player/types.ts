@@ -3,13 +3,12 @@ import type { EpisodePosition, MediaType, Title } from '../catalog';
 
 export const cineSrcOrigin = 'https://cinesrc.st';
 export const bingeOrigin = 'https://bingeapi.st';
-export const aniflowOrigin = 'https://api.aniflow.cc';
 
 // Bound startup separately from rebuffering. The provider's default counts as an attempt.
 export const SERVER_STARTUP_MS = 8_000;
 export const MAX_SERVER_ATTEMPTS = 3;
 
-export function serverAttemptMessage(provider: 'CineSrc' | 'AniFlow', server: string | null | undefined, attempt: number): string {
+export function serverAttemptMessage(provider: 'CineSrc', server: string | null | undefined, attempt: number): string {
   const label = server
     ? server.slice(0, 100).replace(/[-_]/g, ' ').replace(/\b[a-z]/g, letter => letter.toUpperCase())
     : 'Default server (awaiting server name)';
@@ -20,7 +19,6 @@ export const animePlayers = {
   binge: { label: 'BingeAPI', origin: bingeOrigin },
   emnex: { label: 'EmnexAnime', origin: 'https://api.emnexanime.site' },
   cinesrc: { label: 'CineSrc', origin: cineSrcOrigin },
-  aniflow: { label: 'AniFlow', origin: aniflowOrigin },
 };
 
 export type AnimeProvider = keyof typeof animePlayers;
@@ -32,8 +30,8 @@ export function eligibleEmbedProviders(opts: {
 }): AnimeProvider[] {
   const canUseBinge = opts.mediaType === 'movie' || (opts.season ?? 1) > 0;
   const base: AnimeProvider[] = opts.animeEligible
-    ? ['emnex', 'cinesrc', 'aniflow', 'binge']
-    : ['cinesrc', 'aniflow', 'binge'];
+    ? ['emnex', 'cinesrc', 'binge']
+    : ['cinesrc', 'binge'];
   return canUseBinge ? base : base.filter(provider => provider !== 'binge');
 }
 

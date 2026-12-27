@@ -614,7 +614,7 @@ export function useCineSrcController(opts: CineSrcControllerOptions) {
       clearTimeout(failTimer);
       failTimer = window.setTimeout(() => {
         if (positionRef.current.duration > 0) persistPlayback(positionRef.current, true);
-        if (rotateKnownServer(sourceIdRef.current)) return;
+        if (onRotateCineServer(sourceIdRef.current, requestedServer)) return;
         cineSrcServers.delete(media.item.key);
         onProviderFail('cinesrc', 'CineSrc stalled during playback.');
       }, CINESRC_STALL_TIMEOUT_MS);

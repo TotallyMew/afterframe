@@ -611,7 +611,7 @@ test('security hardening: redirect:error default, private IP/SSRF guards, byte l
   assert.equal(headers.get('x-frame-options'), 'DENY');
   assert.match(headers.get('content-security-policy'), /object-src 'none'/);
   const frameSources = headers.get('content-security-policy').split(';').find(directive => directive.trim().startsWith('frame-src ')).trim().split(/\s+/).slice(1);
-  assert.deepEqual(frameSources, ['https://bingeapi.st', 'https://cinesrc.st', 'https://api.aniflow.cc', 'https://www.youtube-nocookie.com']);
+  assert.deepEqual(frameSources, ['https://bingeapi.st', 'https://cinesrc.st', 'https://www.youtube-nocookie.com']);
   const previousBingeSwitch = process.env.AFTERFRAME_DISABLE_BINGE;
   try {
     process.env.AFTERFRAME_DISABLE_BINGE = '1';

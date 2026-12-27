@@ -175,3 +175,34 @@ export function resetCineServerMemory() {
     }
   }
 }
+
+export function resolveTmdbEpisodeCoords(
+  item: Pick<Title, 'seasons' | 'virtualSeasons'>,
+  season?: number,
+  episode?: number,
+): { season?: number; episode?: number } {
+  if (season === undefined || episode === undefined || season <= 1) return { season, episode };
+  if (item.virtualSeasons?.length) {
+    const match = item.virtualSeasons.find(entry => entry.season === season);
+    if (match) {
+      const abs = match.start + episode - 1;
+      if (match.end == null || abs <= match.end) return { season: 1, episode: abs };
+    }
+  }
+  if (item.seasons?.some(entry => entry.virtual === true)) {
+    const byNum = new Map<number, number>();
+    for (const entry of item.seasons) {
+      if (Number.isSafeInteger(entry.season_number) && Number.isSafeInteger(entry.episode_count) && entry.episode_count > 0) {
+        byNum.set(entry.season_number, entry.episode_count);
+      }
+    }
+    let prior = 0;
+    for (let s = 1; s < season; s++) {
+      const count = byNum.get(s);
+      if (!count) return { season, episode };
+      prior += count;
+    }
+    return { season: 1, episode: prior + episode };
+  }
+  return { season, episode };
+}

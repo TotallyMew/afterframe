@@ -47,6 +47,8 @@ const airingScheduleQuery = `query($id:Int!, $page:Int!) {
 }`;
 let mapping;
 let tvdbMapping;
+let anidbMapping;
+let tvdbMovieMapping;
 let mappingByAnilist;
 let catalogsByTarget;
 let mappingByTmdbShow;
@@ -67,6 +69,8 @@ let dubSchedulesRequest;
 const tmdbDescriptorPattern = /^tmdb_(show|movie):([1-9]\d*)(?::s(\d+))?$/;
 const anilistDescriptorPattern = /^anilist:([1-9]\d*)$/;
 const malDescriptorPattern = /^mal:([1-9]\d*)$/;
+const anidbDescriptorPattern = /^anidb:[1-9]\d*(?::[A-Z])?$/;
+const tvdbMoviePattern = /^tvdb_movie:[1-9]\d*$/;
 
 function recordTmdbShowSeason(byTmdbShow, showId, seasonStr) {
   const sNum = Number(seasonStr);
@@ -116,19 +120,22 @@ function indexAnilistAndTarget(byAnilist, byTarget, catalog, baseSeason, vSeason
   mergeAnilistIndexEntry(byAnilist, id, catalog, season);
 }
 
-function indexTvdbHopRules(byAnilist, byTarget, tvdbByKey, catalog, baseSeason, vSeasons, rules) {
+function indexMapHopRules(byAnilist, byTarget, hopMap, pattern, catalog, baseSeason, vSeasons, rules) {
+  let indexed = false;
   for (const [target, epRules] of Object.entries(rules || {})) {
-    if (!tvdbSeasonPattern.test(target)) continue;
-    const tvdbTargets = tvdbByKey.get(target);
-    if (!tvdbTargets || typeof tvdbTargets !== 'object') continue;
-    for (const [subTarget, subEpRules] of Object.entries(tvdbTargets)) {
+    if (!pattern.test(target)) continue;
+    const targetMap = hopMap.get(target);
+    if (!targetMap || typeof targetMap !== 'object') continue;
+    for (const [subTarget, subEpRules] of Object.entries(targetMap)) {
       if (!subEpRules || (!malDescriptorPattern.test(subTarget) && !anilistDescriptorPattern.test(subTarget))) continue;
       indexAnilistAndTarget(byAnilist, byTarget, catalog, baseSeason, vSeasons, subTarget, epRules);
+      indexed = true;
     }
   }
+  return indexed;
 }
 
-function indexSourceRules(byAnilist, byTmdbShow, byTarget, multiSeasonShows, tvdbByKey, source, rules) {
+function indexSourceRules(byAnilist, byTmdbShow, byTarget, multiSeasonShows, hopMaps, source, rules) {
   if (source[1] === 'show' && source[3]) recordTmdbShowSeason(byTmdbShow, source[2], source[3]);
   const vSeasons = source[1] === 'show' && source[3] === '1' && !multiSeasonShows.has(source[2]) ? virtualSeasonsFromTargets(rules) : null;
   const catalog = `${source[1] === 'show' ? 'tv' : 'movie'}/${source[2]}`;
@@ -139,8 +146,17 @@ function indexSourceRules(byAnilist, byTmdbShow, byTarget, multiSeasonShows, tvd
     // Imports need every distinct match, including ambiguous movies and shows.
     indexAnilistAndTarget(byAnilist, byTarget, catalog, baseSeason, vSeasons, target, epRules);
   }
-  if (source[1] === 'show' && !hasDirectTarget) {
-    indexTvdbHopRules(byAnilist, byTarget, tvdbByKey, catalog, baseSeason, vSeasons, rules);
+  if (!hasDirectTarget) {
+    let hopped = false;
+    if (source[1] === 'show') {
+      hopped = indexMapHopRules(byAnilist, byTarget, hopMaps.tvdbByKey, tvdbSeasonPattern, catalog, baseSeason, vSeasons, rules);
+    }
+    if (!hopped) {
+      hopped = indexMapHopRules(byAnilist, byTarget, hopMaps.anidbByKey, anidbDescriptorPattern, catalog, baseSeason, vSeasons, rules);
+    }
+    if (!hopped && source[1] === 'movie') {
+      indexMapHopRules(byAnilist, byTarget, hopMaps.tvdbMovieByKey, tvdbMoviePattern, catalog, baseSeason, vSeasons, rules);
+    }
   }
 }
 
@@ -175,13 +191,17 @@ function recordTvdbLinkForShow(tvdbCandidates, showId, seasonStr, rules) {
   }
 }
 
-function buildMappingIndexes(entries, tvdbEntries = []) {
+function buildMappingIndexes(entries, tvdbEntries = [], anidbEntries = [], tvdbMovieEntries = []) {
   const byAnilist = new Map();
   const byTarget = new Map();
   const byTmdbShow = new Map();
   const tvdbCandidates = new Map();
   const multiSeasonShows = new Set();
-  const tvdbByKey = new Map(tvdbEntries);
+  const hopMaps = {
+    tvdbByKey: new Map(tvdbEntries),
+    anidbByKey: new Map(anidbEntries),
+    tvdbMovieByKey: new Map(tvdbMovieEntries),
+  };
   for (const [descriptor] of entries) {
     const source = tmdbDescriptorPattern.exec(descriptor);
     if (source && source[1] === 'show' && Number(source[3]) > 1) {
@@ -191,7 +211,7 @@ function buildMappingIndexes(entries, tvdbEntries = []) {
   for (const [descriptor, rules] of entries) {
     const source = tmdbDescriptorPattern.exec(descriptor);
     if (!source) continue;
-    indexSourceRules(byAnilist, byTmdbShow, byTarget, multiSeasonShows, tvdbByKey, source, rules);
+    indexSourceRules(byAnilist, byTmdbShow, byTarget, multiSeasonShows, hopMaps, source, rules);
     if (source[1] === 'show' && source[3]) recordTvdbLinkForShow(tvdbCandidates, source[2], source[3], rules);
   }
   const tvdbLinks = new Map();
@@ -374,26 +394,34 @@ function hydrateMappings(data) {
   const tmdbEntries = [];
   /** @type {Array<[string, any]>} */
   const tvdbEntries = [];
+  /** @type {Array<[string, any]>} */
+  const anidbEntries = [];
+  /** @type {Array<[string, any]>} */
+  const tvdbMovieEntries = [];
   for (const [key, value] of Object.entries(data)) {
     if (/^tmdb_(?:show|movie):/.test(key)) tmdbEntries.push([key, value]);
     else if (tvdbSeasonPattern.test(key)) tvdbEntries.push([key, value]);
+    else if (anidbDescriptorPattern.test(key)) anidbEntries.push([key, value]);
+    else if (tvdbMoviePattern.test(key)) tvdbMovieEntries.push([key, value]);
   }
   if (!tmdbEntries.length) return null;
-  const indexes = buildMappingIndexes(tmdbEntries, tvdbEntries);
+  const indexes = buildMappingIndexes(tmdbEntries, tvdbEntries, anidbEntries, tvdbMovieEntries);
   mapping = seasonRules(tmdbEntries);
   tvdbMapping = seasonRules(tvdbEntries);
+  anidbMapping = seasonRules(anidbEntries);
+  tvdbMovieMapping = seasonRules(tvdbMovieEntries);
   mappingByAnilist = indexes.byAnilist;
   catalogsByTarget = indexes.byTarget;
   mappingByTmdbShow = indexes.byTmdbShow;
   tvdbByTmdbShow = indexes.tvdbByTmdbShow;
-  return { tmdbEntries, tvdbEntries };
+  return { tmdbEntries, tvdbEntries, anidbEntries, tvdbMovieEntries };
 }
 
 async function animeMappings() {
   if (mapping && Date.now() < mappingExpiry) return mapping;
   mappingRequest ??= (async () => {
     if (!mapping) {
-      const snapshot = await loadMetadataSnapshot('anime:mappings:v2');
+      const snapshot = await loadMetadataSnapshot('anime:mappings:v3');
       if (snapshot && hydrateMappings(snapshot.data)) {
         mappingEtag = snapshot.etag || '';
         const now = Date.now();
@@ -420,14 +448,20 @@ async function animeMappings() {
     mappingEtag = nextEtag;
     mappingExpiry = Date.now() + day;
     void saveMetadataSnapshot(
-      'anime:mappings:v2',
-      Object.fromEntries([...hydrated.tmdbEntries, ...hydrated.tvdbEntries]),
+      'anime:mappings:v3',
+      Object.fromEntries([
+        ...hydrated.tmdbEntries,
+        ...hydrated.tvdbEntries,
+        ...hydrated.anidbEntries,
+        ...hydrated.tvdbMovieEntries,
+      ]),
       mappingEtag,
     );
     return mapping;
   })().catch(async error => {
     if (!mapping) {
-      const snapshot = (await loadMetadataSnapshot('anime:mappings:v2'))
+      const snapshot = (await loadMetadataSnapshot('anime:mappings:v3'))
+        ?? (await loadMetadataSnapshot('anime:mappings:v2'))
         ?? (await loadMetadataSnapshot('anime:mappings:v1'));
       if (hydrateMappings(snapshot?.data)) {
         mappingEtag = snapshot.etag || '';
@@ -526,29 +560,121 @@ function hasDirectPrefixRule(targets, episode, prefix) {
   return false;
 }
 
-function matchTvdbHopEpisode(targets, episode, prefix = 'anilist', { allowCompiled = false } = {}) {
-  if (!targets || !tvdbMapping) return null;
+function matchMapHopEpisode(targets, episode, hopMap, pattern, prefix = 'anilist', { allowCompiled = false } = {}) {
+  if (!targets || !hopMap) return null;
   const matches = new Map();
   for (const [descriptor, rules] of Object.entries(targets)) {
-    if (!tvdbSeasonPattern.test(descriptor) || !rules || typeof rules !== 'object') continue;
-    const tvdbTargets = tvdbMapping.get(descriptor);
-    if (!tvdbTargets) continue;
+    if (!pattern.test(descriptor) || !rules || typeof rules !== 'object') continue;
+    const hopTargets = hopMap.get(descriptor);
+    if (!hopTargets) continue;
     for (const [from, to] of Object.entries(rules)) {
       const mapped = mapEpisodeRule(from, to, episode);
       if (!mapped.matched) continue;
       if (mapped.number === null) return null;
-      const hopped = matchAnimeEpisode(tvdbTargets, mapped.number, prefix, { allowCompiled });
+      const hopped = matchAnimeEpisode(hopTargets, mapped.number, prefix, { allowCompiled });
       if (hopped) matches.set(`${hopped.id}/${hopped.episode}`, hopped);
     }
   }
   return matches.size === 1 ? matches.values().next().value : null;
 }
 
+function matchSecondaryHopEpisode(targets, episode, prefix = 'anilist', opts = {}) {
+  return matchMapHopEpisode(targets, episode, tvdbMapping, tvdbSeasonPattern, prefix, opts)
+    ?? matchMapHopEpisode(targets, episode, anidbMapping, anidbDescriptorPattern, prefix, opts)
+    ?? matchMapHopEpisode(targets, episode, tvdbMovieMapping, tvdbMoviePattern, prefix, opts);
+}
+
 function matchResolvedAnimeEpisode(targets, episode, prefix = 'anilist', { allowCompiled = false } = {}) {
   const direct = matchAnimeEpisode(targets, episode, prefix, { allowCompiled });
   if (direct) return direct;
   if (hasDirectPrefixRule(targets, episode, prefix)) return null;
-  return matchTvdbHopEpisode(targets, episode, prefix, { allowCompiled });
+  return matchSecondaryHopEpisode(targets, episode, prefix, { allowCompiled });
+}
+
+function parseSinglePrefixRule(targetMap, prefixPattern) {
+  if (!targetMap || typeof targetMap !== 'object') return null;
+  const entries = Object.entries(targetMap).filter(([descriptor]) => prefixPattern.test(descriptor));
+  if (entries.length !== 1) return null;
+  const [descriptor, rules] = entries[0];
+  if (!rules || typeof rules !== 'object') return null;
+  const ruleEntries = Object.entries(rules);
+  if (ruleEntries.length !== 1) return null;
+  const [from, to] = ruleEntries[0];
+  const src = range(from);
+  const [intervals, ratio = '1'] = String(to).split('|');
+  const dst = range(intervals);
+  if (!src || !dst || ratio !== '1' || src.start !== 1 || dst.start !== 1) return null;
+  if (!Number.isFinite(src.end) || !Number.isFinite(dst.end) || src.end !== dst.end) return null;
+  const id = Number(descriptor.split(':')[1]);
+  return Number.isSafeInteger(id) && id > 0 ? { id, end: src.end } : null;
+}
+
+function findReleasingTailInMap(targetMap, episode) {
+  const anilist = parseSinglePrefixRule(targetMap, anilistDescriptorPattern);
+  if (!anilist || episode <= anilist.end) return null;
+  const mal = parseSinglePrefixRule(targetMap, malDescriptorPattern);
+  return {
+    anilistId: anilist.id,
+    malId: mal && mal.end === anilist.end ? mal.id : null,
+    episode,
+  };
+}
+
+function findReleasingTailCandidate(targets, episode) {
+  if (!targets || !Number.isSafeInteger(episode) || episode < 1) return null;
+  const direct = findReleasingTailInMap(targets, episode);
+  if (direct) return direct;
+  if (hasDirectPrefixRule(targets, episode, 'anilist') || !tvdbMapping) return null;
+  const candidates = new Map();
+  for (const [descriptor, rules] of Object.entries(targets)) {
+    if (!tvdbSeasonPattern.test(descriptor) || !rules || typeof rules !== 'object') continue;
+    const tvdbTargets = tvdbMapping.get(descriptor);
+    if (!tvdbTargets) continue;
+    for (const [from, to] of Object.entries(rules)) {
+      const mapped = mapEpisodeRule(from, to, episode);
+      if (!mapped.matched || mapped.number === null) continue;
+      const cand = findReleasingTailInMap(tvdbTargets, mapped.number);
+      if (cand) candidates.set(`${cand.anilistId}/${cand.episode}`, cand);
+    }
+  }
+  return candidates.size === 1 ? candidates.values().next().value : null;
+}
+
+async function anilistMediaStatus(anilistId) {
+  return cacheMetadata(`anilist-status:v1:${anilistId}`, 30 * 60_000, async () => {
+    const response = await fetchWithRetry('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query: 'query($id:Int!) { Media(id:$id,type:ANIME) { id idMal status episodes nextAiringEpisode { episode } } }',
+        variables: { id: anilistId },
+      }),
+    }, { timeoutMs: 4500, retries: 0, hostKey: 'anilist' });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 404) return null;
+      throw new Error('AniList status lookup is temporarily unavailable.');
+    }
+    const payload = await readJsonWithLimit(response, 256 * 1024);
+    if (Array.isArray(payload?.errors) && payload.errors.length) {
+      throw new Error('AniList status lookup returned an error.');
+    }
+    return payload?.data?.Media ?? null;
+  });
+}
+
+async function resolveReleasingTailSource(targets, resolvedEp) {
+  const candidate = findReleasingTailCandidate(targets, resolvedEp);
+  if (!candidate) return null;
+  const media = await anilistMediaStatus(candidate.anilistId).catch(() => null);
+  if (media?.status !== 'RELEASING') return null;
+  if (typeof media.episodes === 'number' && media.episodes > 0 && candidate.episode > media.episodes) return null;
+  if (typeof media.nextAiringEpisode?.episode === 'number' && candidate.episode > media.nextAiringEpisode.episode) return null;
+  return {
+    anilistId: candidate.anilistId,
+    malId: candidate.malId ?? media.idMal ?? null,
+    episode: candidate.episode,
+  };
 }
 
 function findCoveredMalId(targets, episode) {
@@ -809,6 +935,10 @@ export async function animeStreamSource(type, id, season, episode, options) {
   if (anilist) return { ...anilist, idType: 'anilist' };
   const mal = matchResolvedAnimeEpisode(targets, resolvedEp, 'mal', { allowCompiled: true });
   if (mal) return { ...mal, idType: 'mal' };
+  if (type === 'tv' && !hasDirectPrefixRule(targets, resolvedEp, 'anilist')) {
+    const tail = await resolveReleasingTailSource(targets, resolvedEp);
+    if (tail) return { id: tail.anilistId, episode: tail.episode, idType: 'anilist' };
+  }
   return null;
 }
 
@@ -817,7 +947,13 @@ export async function animeMalSource(type, id, season, episode, options) {
   const mal = matchResolvedAnimeEpisode(targets, resolvedEp, 'mal', { allowCompiled: true });
   if (mal) return { malId: mal.id, episode: mal.episode };
   const anilist = matchResolvedAnimeEpisode(targets, resolvedEp, 'anilist', { allowCompiled: true });
-  if (!anilist) return null;
+  if (!anilist) {
+    if (type === 'tv' && !hasDirectPrefixRule(targets, resolvedEp, 'mal')) {
+      const tail = await resolveReleasingTailSource(targets, resolvedEp);
+      if (tail?.malId) return { malId: tail.malId, episode: tail.episode };
+    }
+    return null;
+  }
   const malId = await cacheMetadata(`anilist-mal:${anilist.id}`, value => (value ? 7 * 86400000 : 15 * 60_000), async () => {
     const response = await fetchWithRetry('https://graphql.anilist.co', {
       method: 'POST',
