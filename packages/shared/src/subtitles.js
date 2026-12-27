@@ -1,3 +1,5 @@
+import { isAnimeTitle } from './discover.js';
+
 const subtitleOrigin = 'https://subs.bright67.online';
 const openSubtitlesOrigin = 'https://opensubtitles-v3.strem.io';
 const downloadOrigin = 'https://subs5.strem.io';
@@ -237,13 +239,11 @@ function parseOpenSubtitleEntry(entry, title, seen) {
   }];
 }
 
-async function openSubtitles(item, episode, signal) {
+async function openSubtitles(item, loadItemDetails, episode, signal) {
   let imdb = item.imdb;
   if (!imdb) {
-    const response = await fetch(`/api/${item.type}/${item.id}`, { signal });
-    if (!response.ok) return [];
-    const details = await response.json();
-    imdb = details.external_ids?.imdb_id || details.imdb_id;
+    const details = await loadItemDetails();
+    imdb = details?.external_ids?.imdb_id || details?.imdb_id;
   }
   if (!/^tt\d{5,12}$/.test(imdb)) return [];
   const id = episode ? `${imdb}:${episode.season}:${episode.number}` : imdb;
@@ -296,7 +296,16 @@ async function brightSubtitles(item, episode, signal) {
     search.searchParams.set('season', episode.season);
     search.searchParams.set('episode', episode.number);
   }
-  const response = await subtitleRequest(search, signal);
+  const response = await fetch(search, {
+    credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  });
+  if (response.status === 404) return [];
+  if (response.status === 400) {
+    const body = await response.json().catch(() => null);
+    if (typeof body?.message === 'string' && /no subtitles found/i.test(body.message)) return [];
+    throw new Error('Subtitles are temporarily unavailable.');
+  }
+  if (!response.ok) throw new Error('Subtitles are temporarily unavailable.');
   const results = await response.json();
   if (!Array.isArray(results)) throw new Error('Subtitles are temporarily unavailable.');
   const tracks = new Map();
@@ -397,10 +406,59 @@ function mergeSubtitleTracks(openTracks, brightTracks) {
   return sortTracks(merged);
 }
 
-export async function findSubtitles(item, episode, signal) {
+function collectSeasonCounts(seasons) {
+  if (!Array.isArray(seasons) || !seasons.length) return null;
+  const byNum = new Map();
+  for (const entry of seasons) {
+    if (Number.isSafeInteger(entry?.season_number) && Number.isSafeInteger(entry?.episode_count) && entry.episode_count > 0) {
+      byNum.set(entry.season_number, entry.episode_count);
+    }
+  }
+  return byNum;
+}
+
+function hasPriorSeasonCounts(seasons, season) {
+  const byNum = collectSeasonCounts(seasons);
+  if (!byNum) return false;
+  for (let s = 1; s < season; s++) {
+    if (!byNum.has(s)) return false;
+  }
+  return true;
+}
+
+function resolveAbsoluteAnimeEpisode(item, episode, details) {
+  if (item?.type !== 'tv') return null;
+  const season = episode?.season;
+  const number = episode?.number;
+  if (!Number.isSafeInteger(season) || season <= 1 || !Number.isSafeInteger(number) || number < 1) return null;
+  if (!isAnimeTitle(details ?? item)) return null;
+  const byNum = hasPriorSeasonCounts(item.seasons, season)
+    ? collectSeasonCounts(item.seasons)
+    : hasPriorSeasonCounts(details?.seasons, season)
+      ? collectSeasonCounts(details.seasons)
+      : null;
+  if (!byNum) return null;
+  let prior = 0;
+  for (let s = 1; s < season; s++) prior += byNum.get(s);
+  return { season: 1, number: prior + number };
+}
+
+function finalizeProviderResults(openResult, brightResult) {
+  if (!openResult.tracks.length && !brightResult.tracks.length) {
+    if (!brightResult.ok && brightResult.error) return { tracks: [], error: brightResult.error };
+    if (!openResult.ok && openResult.error) return { tracks: [], error: openResult.error };
+    return { tracks: [], error: null };
+  }
+  if (!openResult.tracks.length) {
+    return { tracks: sortTracks(brightResult.tracks.map(stripInternal)), error: null };
+  }
+  return { tracks: mergeSubtitleTracks(openResult.tracks, brightResult.tracks), error: null };
+}
+
+async function querySubtitleProviders(item, loadItemDetails, episode, signal) {
   const brightController = new AbortController();
   const brightSignal = AbortSignal.any([signal, brightController.signal]);
-  const openPromise = openSubtitles(item, episode, signal)
+  const openPromise = openSubtitles(item, loadItemDetails, episode, signal)
     .then(tracks => ({ ok: true, tracks }))
     .catch(error => ({ ok: false, error, tracks: [] }));
   const brightPromise = brightSubtitles(item, episode, brightSignal)
@@ -416,17 +474,67 @@ export async function findSubtitles(item, episode, signal) {
   const brightResult = await waitForBrightSubtitles(brightPromise, brightController, openResult);
   if (signal.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
 
-  if (!openResult.tracks.length && !brightResult.tracks.length) {
-    if (!brightResult.ok && brightResult.error) throw brightResult.error;
-    if (!openResult.ok && openResult.error) throw openResult.error;
+  return { openResult, brightResult, ...finalizeProviderResults(openResult, brightResult) };
+}
+
+function mergeDistinctTracks(primaryTracks, fallbackTracks) {
+  const seen = new Set(primaryTracks.map(track => track.url));
+  const merged = [...primaryTracks];
+  for (const track of fallbackTracks) {
+    if (!seen.has(track.url)) {
+      seen.add(track.url);
+      merged.push(track);
+    }
+  }
+  return sortTracks(merged);
+}
+
+export async function findSubtitles(item, episode, signal) {
+  let detailsPromise = null;
+  const loadItemDetails = () => {
+    detailsPromise ??= fetch(`/api/${item.type}/${item.id}`, { signal })
+      .then(response => (response.ok ? response.json() : null))
+      .catch(() => null);
+    return detailsPromise;
+  };
+
+  const primary = await querySubtitleProviders(item, loadItemDetails, episode, signal);
+  const shouldTryAbsoluteAnime = (
+    item?.type === 'tv'
+    && Number.isSafeInteger(episode?.season)
+    && episode.season > 1
+    && isAnimeTitle(item)
+    && (
+      primary.tracks.length === 0
+      || (
+        primary.brightResult.tracks.length === 0
+        && !primary.tracks.some(track => samePlaybackLanguage(track.language, 'English'))
+      )
+    )
+  );
+
+  if (!shouldTryAbsoluteAnime) {
+    if (primary.error) throw primary.error;
+    return primary.tracks;
+  }
+
+  const details = hasPriorSeasonCounts(item.seasons, episode.season) ? null : await loadItemDetails();
+  if (signal.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+  const absEpisode = resolveAbsoluteAnimeEpisode(item, episode, details);
+  if (!absEpisode) {
+    if (primary.error) throw primary.error;
+    return primary.tracks;
+  }
+
+  const fallback = await querySubtitleProviders(item, loadItemDetails, absEpisode, signal);
+  if (primary.tracks.length === 0) {
+    if (fallback.tracks.length > 0) return fallback.tracks;
+    if (fallback.error) throw fallback.error;
+    if (primary.error) throw primary.error;
     return [];
   }
-
-  if (!openResult.tracks.length) {
-    return sortTracks(brightResult.tracks.map(stripInternal));
-  }
-
-  return mergeSubtitleTracks(openResult.tracks, brightResult.tracks);
+  if (fallback.tracks.length === 0) return primary.tracks;
+  return mergeDistinctTracks(primary.tracks, fallback.tracks);
 }
 
 function cueSeconds(value) {

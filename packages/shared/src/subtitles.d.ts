@@ -43,7 +43,16 @@ export function orderTracksForAudio(
   options: { language: string; preferDubCaptions?: boolean },
 ): SubtitleTrack[];
 export function findSubtitles(
-  item: { id: number; type: 'movie' | 'tv'; imdb?: string; title?: string },
+  item: {
+    id: number;
+    type: 'movie' | 'tv';
+    imdb?: string;
+    title?: string;
+    genreIds?: number[];
+    originalLanguage?: string;
+    originCountries?: string[];
+    seasons?: { season_number: number; episode_count: number; virtual?: boolean }[];
+  },
   episode: { season: number; number: number } | null | undefined,
   signal: AbortSignal,
 ): Promise<SubtitleTrack[]>;

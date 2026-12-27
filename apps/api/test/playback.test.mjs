@@ -170,6 +170,123 @@ test('findSubtitles enriches OpenSubtitles tracks with explicit isForced/isHeari
   }
 });
 
+test('findSubtitles treats Bright67 400 "No subtitles found" as empty and falls back to absolute S1 episode for multi-season anime', async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    requested.push(url);
+    if (url.startsWith('https://opensubtitles-v3.strem.io/subtitles/series/tt0121220:3:11.json')) {
+      return Response.json({ subtitles: [] });
+    }
+    if (url.startsWith('https://subs.bright67.online/search?id=12971&season=3&episode=11')) {
+      return Response.json({ code: 400, message: 'No subtitles found' }, { status: 400 });
+    }
+    if (url.startsWith('https://opensubtitles-v3.strem.io/subtitles/series/tt0121220:1:85.json')) {
+      return Response.json({
+        subtitles: [
+          {
+            id: '10',
+            url: 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/2085',
+            lang: 'eng',
+            subtitleFileName: 'DBZ - 085 - The Renewed Goku.srt',
+          },
+        ],
+      });
+    }
+    if (url.startsWith('https://subs.bright67.online/search?id=12971&season=1&episode=85')) {
+      return Response.json([]);
+    }
+    if (url.startsWith('https://opensubtitles-v3.strem.io/subtitles/series/tt0121220:3:12.json')) {
+      return Response.json({
+        subtitles: [
+          {
+            id: '11',
+            url: 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/3012',
+            lang: 'pob',
+            subtitleFileName: 'DBZ - S03E12.srt',
+          },
+        ],
+      });
+    }
+    if (url.startsWith('https://subs.bright67.online/search?id=12971&season=3&episode=12')) {
+      return Response.json({ code: 400, message: 'No subtitles found' }, { status: 400 });
+    }
+    if (url.startsWith('https://opensubtitles-v3.strem.io/subtitles/series/tt0121220:1:86.json')) {
+      return Response.json({
+        subtitles: [
+          {
+            id: '11',
+            url: 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/3012',
+            lang: 'pob',
+            subtitleFileName: 'DBZ - S03E12.srt',
+          },
+          {
+            id: '12',
+            url: 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/2086',
+            lang: 'eng',
+            subtitleFileName: 'DBZ - 086 - The End of Vegeta.srt',
+          },
+        ],
+      });
+    }
+    if (url.startsWith('https://subs.bright67.online/search?id=12971&season=1&episode=86')) {
+      return Response.json([]);
+    }
+    if (url.startsWith('https://opensubtitles-v3.strem.io/subtitles/series/tt9999999:3:11.json')) {
+      return Response.json({ subtitles: [] });
+    }
+    if (url.startsWith('https://subs.bright67.online/search?id=99999&season=3&episode=11')) {
+      return Response.json({ code: 400, message: 'No subtitles found' }, { status: 400 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  try {
+    const dbz = {
+      id: 12971,
+      type: 'tv',
+      imdb: 'tt0121220',
+      title: 'Dragon Ball Z',
+      originalLanguage: 'ja',
+      genreIds: [16],
+      seasons: [
+        { season_number: 1, episode_count: 39 },
+        { season_number: 2, episode_count: 35 },
+        { season_number: 3, episode_count: 33 },
+      ],
+    };
+    const ep85 = await findSubtitles(dbz, { season: 3, number: 11 }, AbortSignal.timeout(5000));
+    assert.equal(ep85.length, 1);
+    assert.equal(ep85[0].language, 'English');
+    assert.equal(ep85[0].release, 'DBZ - 085 - The Renewed Goku');
+
+    const ep86 = await findSubtitles(dbz, { season: 3, number: 12 }, AbortSignal.timeout(5000));
+    assert.equal(ep86.length, 2);
+    assert.deepEqual(ep86.map(t => t.language), ['English', 'Portuguese (Brazil)']);
+
+    requested.length = 0;
+    const drama = {
+      id: 99999,
+      type: 'tv',
+      imdb: 'tt9999999',
+      title: 'Regular Drama',
+      originalLanguage: 'en',
+      genreIds: [18],
+      seasons: [
+        { season_number: 1, episode_count: 10 },
+        { season_number: 2, episode_count: 10 },
+        { season_number: 3, episode_count: 10 },
+      ],
+    };
+    const empty = await findSubtitles(drama, { season: 3, number: 11 }, AbortSignal.timeout(5000));
+    assert.deepEqual(empty, []);
+    assert.equal(requested.some(url => url.includes(':1:') || url.includes('season=1')), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('a new signed-in session receives the account’s playback language settings', async () => {
   const oldDatabase = process.env.AFTERFRAME_DB;
   const oldPostgres = process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;

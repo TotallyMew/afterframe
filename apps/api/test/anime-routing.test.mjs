@@ -5,7 +5,7 @@ process.env.AFTERFRAME_DB = ':memory:';
 delete process.env.AFTERFRAME_ACCOUNTS_DATABASE_URL;
 const { cacheMetadata } = await import('../catalog/metadata.mjs');
 const { setTmdbCredential } = await import('../catalog/tmdb.mjs');
-const { animeMalSource } = await import('../catalog/anime.mjs');
+const { animeCatalogTitles, animeMalSource } = await import('../catalog/anime.mjs');
 const { handleApi } = await import('../server.mjs');
 
 const mappingFixture = {
@@ -58,6 +58,22 @@ const mappingFixture = {
   },
   'tvdb_show:55443:s3': {
     'anilist:55443': { '1-24': '51-74' },
+  },
+  'tmdb_show:312359:s1': {
+    'anidb:19859:R': { '1-12': '1-12' },
+    'tvdb_show:473154:s1': { '1-19': '1-19' },
+  },
+  'tvdb_show:473154:s1': {
+    'anilist:206814': { '1-9': '1-9' },
+    'mal:63367': { '1-9': '1-9' },
+    'tmdb_show:312359:s1': { '1-19': '1-19' },
+  },
+  'tmdb_show:555001:s1': {
+    'tvdb_show:555002:s2': { '13-24': '1-12' },
+  },
+  'tvdb_show:555002:s2': {
+    'anilist:555003': { '1-12': '1-12' },
+    'mal:555004': { '1-12': '1-12' },
   },
 };
 
@@ -193,4 +209,47 @@ test('falls back to aligned TVDB season mappings for Dragon Ball Z S2+ while rej
   await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/99887?s=3&e=1'));
   assert.equal(status, 200);
   assert.equal(body.source, null);
+});
+
+test('hops through aligned TVDB mappings when a direct TMDB entry lacks AniList/MAL targets', async t => {
+  setTmdbCredential('fixture-credential');
+  t.mock.method(globalThis, 'fetch', async input => {
+    if (String(input).includes('anibridge-mappings')) return Response.json(mappingFixture);
+    return Response.json({});
+  });
+
+  await cacheMetadata('title:v2:tv:312359:', 60000, async () => ({
+    id: 312359, name: 'Dragon Ball Super: Beerus', original_language: 'ja', origin_country: ['JP'],
+    genres: [{ id: 16 }], first_air_date: '2026-10-11', number_of_episodes: 12,
+    external_ids: { tvdb_id: 473154 },
+    seasons: [{ season_number: 1, episode_count: 12 }],
+  }), true);
+
+  await cacheMetadata('title:v2:tv:555001:', 60000, async () => ({
+    id: 555001, name: 'Offset TVDB Hop Test', original_language: 'ja', origin_country: ['JP'],
+    genres: [{ id: 16 }], first_air_date: '2025-01-01', number_of_episodes: 24,
+    external_ids: { tvdb_id: 555002 },
+    seasons: [{ season_number: 1, episode_count: 24 }],
+  }), true);
+
+  let status;
+  let body;
+  const response = { writeHead(code) { status = code; }, end(chunk) { body = JSON.parse(chunk); } };
+
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/312359?s=1&e=1'));
+  assert.equal(status, 200);
+  assert.deepEqual(body.source, { id: 206814, episode: 1, idType: 'anilist' });
+
+  assert.deepEqual(await animeMalSource('tv', '312359', 1, 1), { malId: 63367, episode: 1 });
+
+  const catalog = await animeCatalogTitles([206814]);
+  assert.equal(catalog.get(206814)?.catalog, 'tv/312359');
+
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/312359?s=1&e=10'));
+  assert.equal(status, 200);
+  assert.equal(body.source, null);
+
+  await handleApi({ method: 'GET', headers: {} }, response, new URL('http://localhost/api/anime/tv/555001?s=1&e=15'));
+  assert.equal(status, 200);
+  assert.deepEqual(body.source, { id: 555003, episode: 3, idType: 'anilist' });
 });
