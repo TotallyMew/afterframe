@@ -37,10 +37,13 @@ it('searches past the first page and retains picks across searches and collapse'
 });
 
 it('combines votes across batches before ranking and excludes the whole library', async () => {
-  const candidate = (id: number, score: number) => ({ item: { id, name: `Match ${id}`, media_type: 'tv' }, score, hits: 1 });
+  const candidate = (id: number, score: number, source: number) => ({
+    item: { id, name: `Match ${id}`, media_type: 'tv' }, score, hits: 1,
+    sources: [{ key: `tv-${source}`, rank: 21 - score }],
+  });
   const fetch = vi.spyOn(globalThis, 'fetch')
-    .mockResolvedValueOnce(Response.json({ candidates: [candidate(80, 20), candidate(81, 1), candidate(60, 20)], failed: 0 }))
-    .mockResolvedValueOnce(Response.json({ candidates: [candidate(81, 1)], failed: 0 }));
+    .mockResolvedValueOnce(Response.json({ candidates: [candidate(80, 20, 2), candidate(81, 1, 4), candidate(60, 20, 3)], failed: 0 }))
+    .mockResolvedValueOnce(Response.json({ candidates: [candidate(81, 5, 9)], failed: 0 }));
   const toggle = openPicker();
   for (let i = 1; i <= 10; i++) fireEvent.click(screen.getByText(`Series ${i}`));
   expect(screen.getByText('10 selected')).toBeTruthy();
@@ -50,6 +53,11 @@ it('combines votes across batches before ranking and excludes the whole library'
   expect(fetch.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).seeds.map((item: { id: number }) => item.id)))
     .toEqual([[1, 2, 3, 4, 5, 6, 7, 8], [9, 10]]);
   expect(screen.getAllByRole('article').map(article => within(article).getByText(/Match/).textContent)).toEqual(['Match 81', 'Match 80']);
+  expect(screen.getByRole('button', { name: 'Similar to Series 2. Why Match 80?' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Similar to Series 9 +1 more. Why Match 81?' }));
+  const explanation = await screen.findByRole('dialog', { name: 'Why Match 81?' });
+  expect(within(explanation).getAllByRole('link').map(link => (link as HTMLAnchorElement).pathname)).toEqual(['/tv/9', '/tv/4']);
+  fireEvent.click(within(explanation).getByText('Done'));
   fireEvent.click(toggle);
   fireEvent.click(screen.getByText('Clear all'));
   expect(screen.queryByText('Match 81')).toBeNull();
