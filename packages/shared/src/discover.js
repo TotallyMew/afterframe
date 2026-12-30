@@ -17,6 +17,13 @@ export const archiveCategories = {
 export const sortOptions = { popular: 'Popular', newest: 'Newest', oldest: 'Oldest' };
 export const browseGenres = { ...categories, Anime: [16] };
 
+// Bound concurrent catalog lookups per request, independently of the size of the selection.
+export const recommendationBatchSize = 8;
+
+export function compareRecommendations(a, b) {
+  return b.hits - a.hits || b.score - a.score || (b.item.popularity || 0) - (a.item.popularity || 0);
+}
+
 export function isAnime(originalLanguage, genreIds, originCountries) {
   // Co-produced anime can have English catalog language (for example, Edgerunners).
   const japaneseProduction = Array.isArray(originCountries) && originCountries.includes('JP');

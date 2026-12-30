@@ -210,7 +210,7 @@ const genres: Record<number, string> = {
 };
 
 export class RequestError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly retryAfterSeconds?: number) { super(message); }
 }
 
 const apiOrigin = 'https://afterframe.invalid';
@@ -254,7 +254,8 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
   }
   const result = await response.json().catch(() => null);
   if (!response.ok || result === null) {
-    throw new RequestError(result?.error || `Afterframe returned an unexpected response (${response.status}).`, response.status);
+    throw new RequestError(result?.error || `Afterframe returned an unexpected response (${response.status}).`, response.status,
+      Number(response.headers?.get('retry-after')) || undefined);
   }
   return result as T;
 }

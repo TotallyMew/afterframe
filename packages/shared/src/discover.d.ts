@@ -2,6 +2,9 @@ export const categories: Record<string, number[]>;
 export const archiveCategories: Record<string, string[]>;
 export const sortOptions: Record<string, string>;
 export const browseGenres: Record<string, number[]>;
+export const recommendationBatchSize: number;
+export interface ScoredRecommendation<T> { item: T; hits: number; score: number }
+export function compareRecommendations<T>(a: ScoredRecommendation<T>, b: ScoredRecommendation<T>): number;
 export const runtimeRanges: Record<string, { min?: number; max?: number; label: string }>;
 
 export type VideoCategory = 'movie' | 'tv' | 'anime';

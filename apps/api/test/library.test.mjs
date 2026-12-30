@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { migrateAccounts } from '../accounts/account-migrations.mjs';
-import { recommendations } from '../catalog/discovery.mjs';
+import { recommendations, seededRecommendations } from '../catalog/discovery.mjs';
 import { malRating } from '../catalog/mal.mjs';
 import { recommendationProfile, regularSeriesCounts, titleProgress } from '@afterframe/shared/library';
 
@@ -97,6 +97,23 @@ test('discovery explains recommendations and filters dropped titles', async () =
   const personalized = await recommendations({ saved, history }, tmdb, true);
   assert.equal(personalized.personalized, true);
   assert.deepEqual(personalized.sections.flatMap(section => section.items.map(entry => entry.id)), [8004, 8005]);
+});
+
+test('custom batches retain lower-ranked matches, exclude saved titles and report failed lookups', async () => {
+  const seeds = [8301, 8302, 8303].map(id => ({ type: 'tv', id }));
+  const tmdb = async path => {
+    if (path.includes('/8303/')) throw new Error('Unavailable');
+    const start = path.includes('/8301/') ? 8400 : 8500;
+    return { results: [{ id: 8600 }, { id: 8301 }, { id: 8601, adult: true }, { id: 8602 },
+      ...Array.from({ length: 16 }, (_, i) => ({ id: start + i }))] };
+  };
+  const batch = await seededRecommendations(seeds, ['tv-8602'], 'Test', tmdb, true, true);
+  assert.equal(batch.failed, 1);
+  assert.equal(batch.candidates.length, 33);
+  assert.deepEqual(batch.candidates[0], { item: { id: 8600, media_type: 'tv' }, score: 40, hits: 2 });
+  const shelf = await seededRecommendations(seeds, ['tv-8602'], 'Test', tmdb, true);
+  assert.equal(shelf.items.length, 20);
+  assert.equal(shelf.items[0].id, 8600);
 });
 
 test('two manually completed series personalize recommendations without playback history', async () => {
