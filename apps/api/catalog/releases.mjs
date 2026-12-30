@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { claimReleaseBatch, comicReleaseTargets, releaseSnapshot, releaseTargets, requiresReopen, storeComicReleaseEvents, storeReleaseEvents } from '../accounts/accounts.mjs';
+import { claimReleaseBatch, comicReleaseTargets, comicSnapshotKey, releaseSnapshot, releaseSnapshots, releaseTargets, requiresReopen, storeComicReleaseEvents, storeReleaseEvents } from '../accounts/accounts.mjs';
 
 const checkInterval = 15 * 60000;
 
@@ -99,12 +99,12 @@ async function processAnnouncements(announcements, targets, delivered = null, in
   await processAnnouncements(announcements, targets, delivered, index + 1);
 }
 
-export async function checkSeriesRelease(seriesId, followers, loadDetails, loadSeason) {
+export async function checkSeriesRelease(seriesId, followers, loadDetails, loadSeason, baselines = null) {
   try {
     const details = await loadDetails(seriesId);
     const now = new Date();
     const last = details.last_episode_to_air;
-    const baseline = await releaseSnapshot(seriesId);
+    const baseline = baselines ? baselines.get(seriesId) ?? null : await releaseSnapshot(seriesId);
     const change = releaseEvents(seriesId, last, baseline, now);
     // Unchanged shows only need a transaction if a completed record might
     // reopen. The transaction still checks the current saved and watched rows.
@@ -127,11 +127,11 @@ export async function checkSeriesRelease(seriesId, followers, loadDetails, loadS
   }
 }
 
-async function checkSeriesBatch(batch, targets, loadDetails, loadSeason, index = 0) {
-  if (index >= batch.length) return;
-  const seriesId = batch[index];
-  await checkSeriesRelease(seriesId, targets.get(seriesId), loadDetails, loadSeason);
-  await checkSeriesBatch(batch, targets, loadDetails, loadSeason, index + 1);
+async function checkSeriesBatch(batch, targets, loadDetails, loadSeason) {
+  const baselines = await releaseSnapshots(batch).catch(() => null);
+  for (const seriesId of batch) {
+    await checkSeriesRelease(seriesId, targets.get(seriesId), loadDetails, loadSeason, baselines);
+  }
 }
 
 function parseChapterNumber(value) {
@@ -181,12 +181,14 @@ export function createReleaseCheck(loadDetails, canLoad, loadSeason, loadComicLa
     const targets = await comicReleaseTargets();
     const keys = [...targets.keys()].sort();
     if (!keys.length) return;
-    for (const key of await claimReleaseBatch('comic', keys, 12)) {
-      const target = targets.get(key);
-      if (!target) continue;
+    const batch = (await claimReleaseBatch('comic', keys, 12)).map(key => targets.get(key));
+    const baselines = await releaseSnapshots(batch.map(t => comicSnapshotKey(t.comicId, t.language))).catch(() => null);
+    for (const target of batch) {
       try {
         const latest = await loadComicLatest(target.comicId, target.language);
         if (latest) {
+          const previous = baselines?.get(comicSnapshotKey(target.comicId, target.language));
+          if (previous && comicReleaseEvents(target.comicId, latest, previous).snapshot === previous) continue;
           await storeComicReleaseEvents(target.comicId, target.language, target.followers, previous => comicReleaseEvents(target.comicId, latest, previous));
         }
       } catch (error) {

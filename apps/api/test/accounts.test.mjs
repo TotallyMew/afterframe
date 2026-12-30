@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import pg from 'pg';
 import { migrateAccounts } from '../accounts/account-migrations.mjs';
 
 const prevDb = process.env.AFTERFRAME_DB;
@@ -25,7 +26,7 @@ function makeRes() {
   };
 }
 
-test('paired playback validates both entries, preserves newer progress and applies fresh history', async () => {
+test('paired playback validates both entries, preserves newer progress and applies fresh history', async t => {
   const res = makeRes();
   const created = await accountApi({ method: 'POST', headers: {}, socket: { remoteAddress: '10.20.0.99' } },
     res, '/api/account/create', { username: 'checkpoint-user', password: 'strong-password-1' });
@@ -59,7 +60,17 @@ test('paired playback validates both entries, preserves newer progress and appli
   const initial = (await sync('initial')).body;
   assert.equal(initial.partial, false);
   assert.deepEqual(initial.library, snapshot.body.library);
+  // Retry the same data with a newer checkpoint time. Older writes must
+  // still be rejected without forcing another download of either section.
+  const retry = [progress, history].map(edit => ({ ...edit, at: at + 500 }));
+  assert.equal((await post({ playback: retry })).body.stale, false);
+  assert.equal((await post({ ...progress, at: at + 250, value: null })).body.stale, true);
+  const query = process.env.AFTERFRAME_TEST_POSTGRES_URL && t.mock.method(pg.Client.prototype, 'query');
   assert.deepEqual((await sync(initial.cursor)).body.library, {});
+  if (query) {
+    assert.equal(query.mock.callCount(), 1, 'Unchanged account refresh needs one PostgreSQL query');
+    query.mock.restore();
+  }
   assert.equal((await sync('v1:99999:0:1')).body.partial, false);
   await post({ ...progress, value: null, at: at + 1000 });
   const delta = (await sync(initial.cursor)).body;

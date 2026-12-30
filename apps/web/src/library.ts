@@ -383,6 +383,7 @@ function guestChange(update: (library: Library) => Library, keys: (keyof Library
 }
 
 async function reconcileGuestCompletedSeries(library: Library, canApply: () => boolean) {
+  let updated = false;
   const completed = Object.values(library.saved).filter((item): item is SavedTitle & Title =>
     item.type === 'tv' && item.watchStatus === 'completed' && !item.archiveId);
   for (let offset = 0; offset < completed.length && canApply(); offset += 5) {
@@ -401,9 +402,13 @@ async function reconcileGuestCompletedSeries(library: Library, canApply: () => b
         saved[item.key] = next;
         changed = true;
       });
-      if (changed) writeGuestRecords([['saved', saved]]);
+      if (changed) {
+        writeGuestRecords([['saved', saved]]);
+        updated = true;
+      }
     });
   }
+  return updated;
 }
 
 export function savedRating(entry?: PersonalRating) {
@@ -1251,6 +1256,14 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
 
   useEffect(() => {
     void refresh();
+    // Revalidate on interaction without waking both services for an idle tab.
+    const activity = () => {
+      if (!document.hidden && readyRef.current && Date.now() - lastRefreshAtRef.current >= 5 * 60_000) {
+        void refresh();
+      }
+    };
+    const inputs = ['pointerdown', 'keydown', 'wheel', 'click'] as const;
+    for (const type of inputs) window.addEventListener(type, activity, { capture: true, passive: true });
     const restore = (event: Event) => {
       if (event.type === 'pageshow' && !(event as PageTransitionEvent).persisted) return;
       if (event.type === 'focus' && Date.now() - lastRefreshAtRef.current < 5_000) return;
@@ -1277,9 +1290,8 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
     window.addEventListener('focus', restore);
     document.addEventListener('visibilitychange', restore);
     window.addEventListener('storage', storage);
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 5 * 60000);
     return () => {
-      clearInterval(timer);
+      for (const type of inputs) window.removeEventListener(type, activity, true);
       window.removeEventListener('pageshow', restore);
       window.removeEventListener('online', restore);
       window.removeEventListener('focus', restore);
@@ -1287,6 +1299,25 @@ export function useLibrary(confirmAction: ConfirmFn = defaultConfirm) {
       window.removeEventListener('storage', storage);
     };
   }, [refresh]);
+
+  // Guest release checks use local data. They don't require a session lookup.
+  useEffect(() => {
+    if (state !== 'guest') return;
+    let checking = false;
+    let disposed = false;
+    const timer = window.setInterval(async () => {
+      if (checking || document.hidden || running.current.size || inflightRefreshRef.current) return;
+      const current = revision.current;
+      const canApply = () => !disposed && current === revision.current && identity.current === null && !running.current.size;
+      checking = true;
+      try {
+        const changed = await reconcileGuestCompletedSeries(sessionRef.current.library, canApply);
+        if (changed && canApply()) setSession(previous => ({ ...previous, library: guestLibrary() }));
+      } catch { /* Retry on the next release check. */ }
+      finally { checking = false; }
+    }, 5 * 60_000);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [state]);
 
   useEffect(() => {
     if (state !== 'unavailable') return;

@@ -228,18 +228,46 @@ describe('useLibrary and ConfirmProvider', () => {
     expect(JSON.parse(localStorage.getItem('afterframe.saved')!)[sampleSeries.key].watchStatus).toBe('hold');
   });
 
+  it('leaves idle accounts asleep and revalidates once on the next interaction', async () => {
+    vi.useFakeTimers();
+    const account = { id: 12, username: 'syncer' };
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ account, cursor: 'a', library: {} }))
+      .mockResolvedValueOnce(Response.json({ account, cursor: 'b', partial: true, library: { saved: { one: sampleMovie } } }))
+      .mockResolvedValueOnce(Response.json({ account: null, library: null }));
+    const { result } = renderHook(() => useLibrary());
+    await act(async () => { await vi.advanceTimersByTimeAsync(90 * 60_000); });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.pointerDown(document.body);
+      fireEvent.click(document.body);
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1]?.headers).toEqual({ 'X-Library-Revision': 'a' });
+    expect(result.current.library.saved.one).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'afterframe.account-sync', newValue: JSON.stringify({ accountId: null }),
+      }));
+    });
+    expect(result.current.state).toBe('guest');
+    expect(result.current.library.saved.one).toBeUndefined();
+  });
+
   it('checks for newly aired episodes while a guest library stays open', async () => {
     vi.useFakeTimers();
     let episode = 1;
     localStorage.setItem('afterframe.saved', JSON.stringify({ [sampleSeries.key]: { ...sampleSeries, added: 1, watchStatus: 'completed', completedAt: 2 } }));
     localStorage.setItem('afterframe.watched', JSON.stringify({ 'tv-99/cinesrc-s1e1': { item: sampleSeries, updated: 1 } }));
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(String(input) === '/api/account'
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(String(input) === '/api/account'
       ? { account: null, library: null }
       : { last_episode_to_air: { season_number: 1, episode_number: episode, air_date: '2020-01-01' } }));
     await act(async () => { render(<ConfirmProvider><Harness /></ConfirmProvider>); });
     expect(screen.getByTestId('series-status').textContent).toBe('completed');
     episode = 2;
     await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60000); });
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/account')).toHaveLength(1);
     expect(screen.getByTestId('series-status').textContent).toBe('watching');
   });
 

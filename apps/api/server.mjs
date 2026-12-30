@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { catalogFilters, isAnimeTitle, matchesCatalog } from '@afterframe/shared/discover';
 import { archiveEdition, archiveIdPattern } from './catalog/archive.mjs';
-import { claimReleaseBatch, completeReleaseJob, scheduledJobStatus, accountApi, accountStorageHealth, clientAddress, closeAccountStorage, currentAccount, readLibrary, saveProviderCredential } from './accounts/accounts.mjs';
+import { claimMetadataTrim, completeReleaseJob, scheduledJobStatus, accountApi, accountStorageHealth, clientAddress, closeAccountStorage, currentAccount, readLibrary, saveProviderCredential } from './accounts/accounts.mjs';
 import { prewarmSeasonalAnime, recommendations, seasonalAnime, seededRecommendations } from './catalog/discovery.mjs';
 import { movieCollection, titleUniverse } from './catalog/relations.mjs';
 import { prewarmAnimeSchedule, weeklyAiringSchedule } from './catalog/airing.mjs';
@@ -1114,7 +1114,7 @@ async function runReleaseWorker() {
     if (!hasTmdbCredential()) throw new Error('Release worker requires TMDB credentials');
     await releaseCheck();
     await completeReleaseJob();
-    if ((await claimReleaseBatch('metadata-trim', [1], 1, Date.now(), 3600000)).length) await trimStoredMetadata();
+    if (await claimMetadataTrim()) await trimStoredMetadata();
     console.info(JSON.stringify({ event: 'release-check-complete', ...cacheStats() }));
   } finally {
     await Promise.all([closeAccountStorage(), closeMetadataPool(), imdbDataset.close()]);

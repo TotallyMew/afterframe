@@ -152,11 +152,11 @@ const hasRecovery = db.prepare('SELECT 1 AS ok FROM recovery_codes WHERE account
 const consumeRecovery = db.prepare('DELETE FROM recovery_codes WHERE account_id = ? AND code_hash = ? AND (expires IS NULL OR expires > ?)');
 const deleteRecovery = db.prepare('DELETE FROM recovery_codes WHERE account_id = ?');
 const expireSessions = db.prepare('DELETE FROM sessions WHERE expires <= ?');
-const sessionAccount = db.prepare(
-  `SELECT accounts.id, accounts.username, accounts.created_at, accounts.display_name, accounts.avatar_color,
+const sessionSql = `SELECT accounts.id, accounts.username, accounts.created_at, accounts.display_name, accounts.avatar_color,
     sessions.id AS session_id, sessions.expires AS session_expires, sessions.last_seen AS session_last_seen
    FROM sessions JOIN accounts ON accounts.id = sessions.account_id
-   WHERE token_hash = ? AND expires > ?`);
+   WHERE token_hash = ? AND expires > ?`;
+const sessionAccount = db.prepare(sessionSql);
 const listLibrary = db.prepare('SELECT kind, key, value FROM library WHERE account_id = ? ORDER BY rowid',
   'SELECT kind, key, value, sequence FROM library WHERE account_id = ?');
 const libraryUsage = db.prepare('SELECT total, bytes FROM library_usage WHERE account_id = ?');
@@ -167,28 +167,38 @@ const listBuckets = db.prepare(
   'SELECT kind, key, value FROM library WHERE account_id = ? AND kind IN (SELECT value FROM json_each(?)) ORDER BY rowid',
   'SELECT kind, key, value, sequence FROM library WHERE account_id = ? AND kind IN (SELECT jsonb_array_elements_text(?::jsonb))');
 function accountSummarySql(aggregate) {
-  return `SELECT u.total, u.bytes, v.revisions, r.account_id AS recovery_id, r.expires,
-    (SELECT COUNT(*) FROM sessions WHERE account_id = ? AND expires > ?) AS session_count
-    FROM (SELECT ${aggregate}(kind, revision) AS revisions FROM library_revisions WHERE account_id = ?) v
-    LEFT JOIN library_usage u ON u.account_id = ?
-    LEFT JOIN recovery_codes r ON r.account_id = ?`;
+  // Resolve the session and its counters in one snapshot. Other endpoints
+  // still use just sessionSql and never pay for library metadata.
+  return `SELECT s.*, u.total, u.bytes, r.account_id AS recovery_id, r.expires,
+    (SELECT ${aggregate}(kind, revision) FROM library_revisions WHERE account_id = s.id) AS revisions,
+    (SELECT COUNT(*) FROM sessions WHERE account_id = s.id AND expires > ?) AS session_count
+    FROM (${sessionSql}) s
+    LEFT JOIN library_usage u ON u.account_id = s.id
+    LEFT JOIN recovery_codes r ON r.account_id = s.id`;
 }
 const accountSummary = db.prepare(accountSummarySql('json_group_object'), accountSummarySql('json_object_agg'));
 const prunePlaybackVersions = db.prepare(
   'DELETE FROM playback_versions WHERE rowid IN (SELECT rowid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC LIMIT -1 OFFSET ?)',
   'DELETE FROM playback_versions WHERE ctid IN (SELECT ctid FROM playback_versions WHERE account_id = ? ORDER BY updated DESC OFFSET ?)');
-const setEntry = db.prepare('INSERT INTO library (account_id, kind, key, value) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, kind, key) DO UPDATE SET value = excluded.value');
+// An identical retry must still advance conflict protection, but rewriting the
+// library row would also fire quota and section-revision triggers needlessly.
+const updateChangedEntry = `ON CONFLICT (account_id, kind, key) DO UPDATE SET value = excluded.value
+  WHERE library.value <> excluded.value`;
+const setEntry = db.prepare(`INSERT INTO library (account_id, kind, key, value) VALUES (?, ?, ?, ?) ${updateChangedEntry}`);
 const removeEntry = db.prepare('DELETE FROM library WHERE account_id = ? AND kind = ? AND key = ?');
 const getEntry = db.prepare('SELECT value FROM library WHERE account_id = ? AND kind = ? AND key = ?');
 // Start with the requested keys so a deleted entry still returns its revision.
-function revisionSql(keys) {
+function revisionSql(keys, withUsage = false) {
   return `WITH wanted(kind, key) AS (${keys})
-    SELECT w.kind, w.key, l.value, v.updated FROM wanted w
+    SELECT w.kind, w.key, l.value, v.updated${withUsage ? ', u.total, u.bytes' : ''} FROM wanted w
     LEFT JOIN library l ON l.account_id = ? AND l.kind = w.kind AND l.key = w.key
-    LEFT JOIN playback_versions v ON v.account_id = ? AND v.kind = w.kind AND v.key = w.key`;
+    LEFT JOIN playback_versions v ON v.account_id = ? AND v.kind = w.kind AND v.key = w.key
+    ${withUsage ? 'LEFT JOIN library_usage u ON u.account_id = ?' : ''}`;
 }
-const singleRevision = db.prepare(revisionSql('VALUES (?, ?)'));
-const playbackRevisions = db.prepare(revisionSql("VALUES ('progress', ?), ('history', ?)"));
+// Single edits and paired checkpoints return at most two rows. Keep counters
+// out of large import batches, where repeating them would waste bandwidth.
+const singleRevision = db.prepare(revisionSql('VALUES (?, ?)', true));
+const playbackRevisions = db.prepare(revisionSql("VALUES ('progress', ?), ('history', ?)", true));
 const importRevisions = db.prepare(
   revisionSql("SELECT json_extract(value, '$.kind'), json_extract(value, '$.key') FROM json_each(?)"),
   revisionSql('SELECT kind, key FROM jsonb_to_recordset(?::jsonb) AS entries(kind text, key text)'));
@@ -204,25 +214,25 @@ const clearReadNotifications = db.prepare(
   `DELETE FROM library WHERE account_id = ? AND kind = 'notifications' AND json_extract(value, '$.read') = 1`,
   `DELETE FROM library WHERE account_id = ? AND kind = 'notifications' AND COALESCE((value::jsonb->>'read')::boolean, false) = true`);
 const getVersion = db.prepare('SELECT updated FROM playback_versions WHERE account_id = ? AND kind = ? AND key = ?');
-const versionSql = 'INSERT INTO playback_versions VALUES (?, ?, ?, ?) ON CONFLICT(account_id,kind,key) DO UPDATE SET updated = ';
-const setVersion = db.prepare(versionSql + 'max(playback_versions.updated, excluded.updated)',
-  versionSql + 'greatest(playback_versions.updated, excluded.updated)');
+const advanceVersion = `ON CONFLICT (account_id, kind, key) DO UPDATE SET updated = excluded.updated
+  WHERE playback_versions.updated < excluded.updated`;
+const setVersion = db.prepare(`INSERT INTO playback_versions VALUES (?, ?, ?, ?) ${advanceVersion}`);
 const setImportEntries = db.prepare(
   `INSERT INTO library (account_id, kind, key, value)
    SELECT ?, json_extract(value, '$.kind'), json_extract(value, '$.key'), json_extract(value, '$.serialized')
    FROM json_each(?) WHERE true
-   ON CONFLICT (account_id, kind, key) DO UPDATE SET value = excluded.value`,
+   ${updateChangedEntry}`,
   `INSERT INTO library (account_id, kind, key, value)
    SELECT ?, kind, key, serialized FROM jsonb_to_recordset(?::jsonb) AS entries(kind text, key text, serialized text)
-   ON CONFLICT (account_id, kind, key) DO UPDATE SET value = excluded.value`);
+   ${updateChangedEntry}`);
 const setImportVersions = db.prepare(
   `INSERT INTO playback_versions (account_id, kind, key, updated)
    SELECT ?, json_extract(value, '$.kind'), json_extract(value, '$.key'), json_extract(value, '$.version')
    FROM json_each(?) WHERE true
-   ON CONFLICT (account_id, kind, key) DO UPDATE SET updated = max(playback_versions.updated, excluded.updated)`,
+   ${advanceVersion}`,
   `INSERT INTO playback_versions (account_id, kind, key, updated)
    SELECT ?, kind, key, version FROM jsonb_to_recordset(?::jsonb) AS entries(kind text, key text, version bigint)
-   ON CONFLICT (account_id, kind, key) DO UPDATE SET updated = greatest(playback_versions.updated, excluded.updated)`);
+   ${advanceVersion}`);
 const setWatchedEpisodes = db.prepare(
   `INSERT INTO library (account_id, kind, key, value)
    SELECT ?, 'watched', value, ? FROM json_each(?) WHERE true ON CONFLICT DO NOTHING`,
@@ -234,11 +244,11 @@ const clearEpisodeProgress = db.prepare(
 const setEpisodeVersions = db.prepare(
   `INSERT INTO playback_versions (account_id, kind, key, updated)
    SELECT ?, kinds.column1, episodes.value, ? FROM json_each(?) AS episodes CROSS JOIN (VALUES ('watched'), ('progress')) AS kinds
-   WHERE true ON CONFLICT (account_id, kind, key) DO UPDATE SET updated = max(playback_versions.updated, excluded.updated)`,
+   WHERE true ${advanceVersion}`,
   `INSERT INTO playback_versions (account_id, kind, key, updated)
    SELECT ?, kinds.kind, episodes.key, ? FROM jsonb_array_elements_text(?::jsonb) AS episodes(key)
    CROSS JOIN (VALUES ('watched'), ('progress')) AS kinds(kind)
-   ON CONFLICT (account_id, kind, key) DO UPDATE SET updated = greatest(playback_versions.updated, excluded.updated)`);
+   ${advanceVersion}`);
 const followedSeries = db.prepare(`SELECT account_id, value FROM library WHERE kind = 'saved' AND json_extract(value, '$.type') = 'tv'`,
   `SELECT account_id, value FROM library WHERE kind = 'saved' AND value::jsonb->>'type' = 'tv'`);
 const followedComics = db.prepare(
@@ -251,11 +261,18 @@ const followedComics = db.prepare(
    LEFT JOIN library r ON r.account_id = s.account_id AND r.kind = 'reading' AND r.key = s.key
    WHERE s.kind = 'saved' AND s.value::jsonb->>'type' = 'comic'`);
 const getReleaseSnapshot = db.prepare('SELECT value FROM release_snapshots WHERE series_id = ?');
+const listReleaseSnapshots = db.prepare(
+  'SELECT series_id, value FROM release_snapshots WHERE series_id IN (SELECT value FROM json_each(?))',
+  'SELECT series_id, value FROM release_snapshots WHERE series_id IN (SELECT jsonb_array_elements_text(?::jsonb)::bigint)');
 const watchedEither = db.prepare("SELECT 1 AS seen FROM library WHERE account_id = ? AND kind = 'watched' AND key IN (?, ?) LIMIT 1");
 const claimLane = db.prepare(`INSERT INTO release_schedule (lane, last_key, next_at) VALUES (?, '', ?)
   ON CONFLICT(lane) DO UPDATE SET next_at = excluded.next_at
   WHERE release_schedule.next_at <= ? RETURNING last_key`);
 const advanceLane = db.prepare('UPDATE release_schedule SET last_key = ? WHERE lane = ?');
+// This lane has no rotating key. Its conditional upsert is the entire claim.
+export async function claimMetadataTrim(now = Date.now()) {
+  return Boolean(await claimLane.get('metadata-trim', now + 3600000, now));
+}
 const finishRelease = db.prepare(`INSERT INTO afterframe_jobs VALUES ('releases', ?)
   ON CONFLICT(name) DO UPDATE SET completed_at = excluded.completed_at`);
 const lastJobs = db.prepare("SELECT name, completed_at FROM afterframe_jobs WHERE name IN ('releases', 'backup')");
@@ -307,12 +324,14 @@ function sessionToken(request) {
   return /(?:^|;\s*)afterframe_session=([a-f0-9]{64})(?:;|$)/.exec(header)?.[1];
 }
 
-export async function currentAccount(request, response = null) {
+async function sessionRow(request, response, withSummary = false) {
   const token = sessionToken(request);
   if (!token) return null;
   const now = Date.now();
   const tokenHash = hashToken(token);
-  const row = await sessionAccount.get(tokenHash, now);
+  const row = withSummary
+    ? await accountSummary.get(now, tokenHash, now)
+    : await sessionAccount.get(tokenHash, now);
   if (!row) return null;
   const lastSeen = Number(row.session_last_seen) || 0;
   const currentExpires = Number(row.session_expires) || 0;
@@ -323,6 +342,12 @@ export async function currentAccount(request, response = null) {
       response.setHeader('Set-Cookie', `${cookie}=${token}; ${cookieFlags}; Max-Age=${maxAge}`);
     }
   }
+  return row;
+}
+
+export async function currentAccount(request, response = null) {
+  const row = await sessionRow(request, response);
+  if (!row) return null;
   return {
     id: row.id,
     username: row.username,
@@ -441,10 +466,7 @@ export async function releaseTargets() {
 async function isEpisodeAlreadyWatched(accountId, watchKey, season, episode) {
   if (!Number.isSafeInteger(season) || season < 1 || !Number.isSafeInteger(episode) || episode < 1) return false;
   const suffix = `s${season}e${episode}`;
-  for (const key of [`${watchKey}/cinesrc-${suffix}`, `${watchKey}/${suffix}`]) {
-    if (await getEntry.get(accountId, 'watched', key)) return true;
-  }
-  return false;
+  return Boolean(await watchedEither.get(accountId, `${watchKey}/cinesrc-${suffix}`, `${watchKey}/${suffix}`));
 }
 
 function tvNotificationCategory(preference) {
@@ -486,12 +508,8 @@ async function storeAccountReleaseEvents(seriesId, follower, events, index = 0, 
 
 async function reopenFollowedSeries(follower, saved, lastEpisode) {
   if (saved.type !== 'tv' || saved.watchStatus !== 'completed' || !lastEpisode) return;
-  const suffix = `s${lastEpisode.season_number}e${lastEpisode.episode_number}`;
-  const watched = /** @type {Record<string, unknown>} */ ({});
-  for (const key of [`${saved.key}/cinesrc-${suffix}`, `${saved.key}/${suffix}`]) {
-    if (await getEntry.get(follower.accountId, 'watched', key)) watched[key] = true;
-  }
-  if (!hasUnwatchedRelease(saved, watched, lastEpisode)) return;
+  if (!hasUnwatchedRelease(saved, {}, lastEpisode)) return;
+  if (await isEpisodeAlreadyWatched(follower.accountId, saved.key, lastEpisode.season_number, lastEpisode.episode_number)) return;
   const next = { ...saved, watchStatus: 'watching' };
   delete next.completedAt;
   const version = await getVersion.get(follower.accountId, 'saved', saved.key);
@@ -549,7 +567,7 @@ export async function comicReleaseTargets() {
   return targets;
 }
 
-function comicSnapshotKey(comicId, language) {
+export function comicSnapshotKey(comicId, language) {
   const hex = createHash('sha256').update(`comic:${comicId}:${language}`).digest('hex').slice(0, 12);
   return -Math.max(1, Number.parseInt(hex, 16));
 }
@@ -604,6 +622,14 @@ export async function releaseSnapshot(seriesId) {
   return JSON.parse((await getReleaseSnapshot.get(seriesId))?.value ?? 'null');
 }
 
+// A batch read is only a preflight. All writes still compare against the
+// latest snapshot under the per-title lock.
+export async function releaseSnapshots(ids) {
+  if (!ids.length) return new Map();
+  const rows = await listReleaseSnapshots.all(JSON.stringify(ids));
+  return new Map(rows.map(row => [Number(row.series_id), JSON.parse(row.value)]));
+}
+
 // An unchanged release needs a locked recheck only for a completed
 // follower who might actually need reopening.
 export async function requiresReopen(followers, lastEpisode) {
@@ -611,8 +637,7 @@ export async function requiresReopen(followers, lastEpisode) {
     if (!follower.completed) continue;
     const key = follower.watchKey;
     if (!hasUnwatchedRelease({ key, type: 'tv', watchStatus: 'completed' }, {}, lastEpisode)) continue;
-    const suffix = `s${lastEpisode.season_number}e${lastEpisode.episode_number}`;
-    if (!await watchedEither.get(follower.accountId, `${key}/cinesrc-${suffix}`, `${key}/${suffix}`)) return true;
+    if (!await isEpisodeAlreadyWatched(follower.accountId, key, lastEpisode.season_number, lastEpisode.episode_number)) return true;
   }
   return false;
 }
@@ -1081,11 +1106,11 @@ function getAttemptCount(key, now) {
   return entry.count;
 }
 
-async function handleGetAccount(request, account) {
+async function handleGetAccount(request, response) {
+  const account = await sessionRow(request, response, true);
   if (!account) return { code: 200, body: { account: null, library: null } };
-  const stats = await accountSummary.get(account.id, Date.now(), account.id, account.id, account.id);
-  const payload = await buildAccountPayload(account, stats);
-  const revisions = typeof stats.revisions === 'string' ? JSON.parse(stats.revisions) : stats.revisions;
+  const payload = await buildAccountPayload(account, account);
+  const revisions = typeof account.revisions === 'string' ? JSON.parse(account.revisions) : account.revisions;
   const versions = libraryKinds.map(kind => String(revisions?.[kind] ?? 0));
   const prefix = `v1:${account.id}:${payload.createdAt ?? 0}:`;
   const cursor = prefix + versions.join(',');
@@ -1484,8 +1509,8 @@ async function handleLibraryUpdate(account, body) {
     await db.lockAccount(accountId);
     const writes = [];
     const revisions = paired
-      ? await playbackRevisions.all(changes[0].key, changes[1].key, accountId, accountId)
-      : await singleRevision.all(changes[0].kind, changes[0].key, accountId, accountId);
+      ? await playbackRevisions.all(changes[0].key, changes[1].key, accountId, accountId, accountId)
+      : await singleRevision.all(changes[0].kind, changes[0].key, accountId, accountId, accountId);
     let prior, stale = false, addedRows = 0, addedBytes = 0;
     for (const { kind, key, serialized, bytes, timestamp, expectedAt } of changes) {
       const before = revisions.find(row => row.kind === kind);
@@ -1507,7 +1532,7 @@ async function handleLibraryUpdate(account, body) {
       await prunePlaybackVersions.run(accountId, maxPlaybackVersionsPerAccount);
     } else {
       if (addedRows > 0 || addedBytes > 0) {
-        const usage = await libraryUsage.get(accountId);
+        const usage = revisions[0];
         const exceedsRows = Number(usage?.total || 0) + addedRows > maxLibraryRowsPerAccount;
         if (exceedsRows || Number(usage?.bytes || 0) + addedBytes > maxLibraryBytesPerAccount) {
           logSecurityEvent('storage_quota_exceeded', { accountId, kind: first.kind, reason: exceedsRows ? 'rows' : 'bytes' });
@@ -1699,12 +1724,11 @@ async function handleMarkEpisodes(account, body) {
 function applyCompleteSeries({ accountId, key, episodes, validTotalEpisodes }) {
   return db.transaction(async () => {
     await db.lockAccount(accountId);
-    const existing = await getEntry.get(accountId, 'saved', key);
-    if (!existing) return status(409, 'Save the series before completing it.');
+    const existing = await singleRevision.get('saved', key, accountId, accountId, accountId);
+    if (!existing?.value) return status(409, 'Save the series before completing it.');
     const previous = JSON.parse(existing.value);
     if (previous.type !== 'tv') return status(400, 'This title is not a series.');
-    const version = await getVersion.get(accountId, 'saved', key);
-    const updated = Math.max(Date.now(), Number(version?.updated ?? 0) + 1);
+    const updated = Math.max(Date.now(), Number(existing.updated ?? 0) + 1);
     const saved = { ...previous, totalEpisodes: validTotalEpisodes ?? previous.totalEpisodes, watchStatus: 'completed', completedAt: updated, updated };
     const savedSerialized = JSON.stringify(saved);
     const compactWatched = minimalWatchedItem(saved);
@@ -1712,9 +1736,8 @@ function applyCompleteSeries({ accountId, key, episodes, validTotalEpisodes }) {
     const uniqueEpisodes = [...new Set(episodes)];
     const entryBytes = Buffer.byteLength(entry, 'utf8');
     if (uniqueEpisodes.length) {
-      const usage = await libraryUsage.get(accountId);
-      const totalRows = Number(usage?.total || 0);
-      const totalBytes = Number(usage?.bytes || 0);
+      const totalRows = Number(existing.total || 0);
+      const totalBytes = Number(existing.bytes || 0);
       if (totalRows + uniqueEpisodes.length > maxLibraryRowsPerAccount
         || totalBytes + uniqueEpisodes.length * entryBytes > maxLibraryBytesPerAccount) {
         logSecurityEvent('storage_quota_exceeded', { accountId, kind: 'watched', action: 'complete-series' });
@@ -1955,11 +1978,9 @@ const POST_ACCOUNT_HANDLERS = {
 };
 
 export async function accountApi(request, response, path, body) {
+  if (path === '/api/account' && request.method === 'GET') return handleGetAccount(request, response);
   const canRefreshCookie = request.method === 'GET';
   const account = await currentAccount(request, canRefreshCookie ? response : null);
-  if (path === '/api/account' && request.method === 'GET') {
-    return handleGetAccount(request, account);
-  }
   if (path === '/api/account/sessions' && request.method === 'GET') {
     return handleGetSessions(request, account);
   }

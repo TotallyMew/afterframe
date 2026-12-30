@@ -255,15 +255,17 @@ async function postgresStorage(connectionString) {
     }
   }
   try {
-    await transaction(async () => {
-      // Avoid schema DDL and table locks on every serverless wake. Bump
-      // the marker with changes to the PostgreSQL schema above.
-      const installed = await query("SELECT to_regclass('afterframe_jobs') AS jobs");
-      if (installed.rows[0].jobs && (await query("SELECT 1 FROM afterframe_jobs WHERE name = 'schema-20261225'")).rowCount) return;
+    // The marker is committed with the schema. Ordinary wakes and scheduled
+    // jobs can check it without opening a migration transaction.
+    const installed = await query("SELECT to_regclass('afterframe_jobs') AS jobs");
+    const current = installed.rows[0].jobs && (await query("SELECT 1 FROM afterframe_jobs WHERE name = 'schema-20261225'")).rowCount;
+    if (!current) {
       if (process.argv.includes('--release-once')) throw new Error('Deploy the matching API schema first');
-      await query("SELECT pg_advisory_xact_lock(hashtext('afterframe-account-schema'))");
-      await query(postgresSchema);
-    });
+      await transaction(async () => {
+        await query("SELECT pg_advisory_xact_lock(hashtext('afterframe-account-schema'))");
+        await query(postgresSchema);
+      });
+    }
   } catch (error) {
     await pool.end();
     throw new Error('Unable to initialize the PostgreSQL account store.', { cause: error });

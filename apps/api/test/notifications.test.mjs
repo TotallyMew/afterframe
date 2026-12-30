@@ -9,11 +9,14 @@ const { selectLatestComicChapter } = await import('../comics/comics.mjs');
 const { comicReleaseEvents, releaseEvents, releaseCacheTtl } = await import('../catalog/releases.mjs');
 const {
   accountApi,
+  claimMetadataTrim,
   claimReleaseBatch,
+  comicSnapshotKey,
   completeReleaseJob,
   scheduledJobStatus,
   comicReleaseTargets,
   readLibrary,
+  releaseSnapshots,
   releaseTargets,
   storeComicReleaseEvents,
   storeReleaseEvents,
@@ -25,6 +28,10 @@ test('release rotation survives restarts, concurrent claims and changes to follo
   assert.equal((await scheduledJobStatus(Date.now() + 51 * 60000)).releases, false);
   const keys = [2, 10, 11, 12, 21];
   const start = Date.now();
+  const trims = await Promise.all([claimMetadataTrim(start), claimMetadataTrim(start)]);
+  assert.equal(trims.filter(Boolean).length, 1);
+  assert.equal(await claimMetadataTrim(start + 900000), false);
+  assert.equal(await claimMetadataTrim(start + 3600000), true);
   const lane = 'test-' + start;
   const claims = await Promise.all([claimReleaseBatch(lane, keys, 2, start), claimReleaseBatch(lane, keys, 2, start)]);
   assert.deepEqual(claims.flat(), [2, 10]);
@@ -156,6 +163,11 @@ test('notification lifecycle: skip watched/read, read/dismiss/clear-read endpoin
   lib = await readLibrary(accountId);
   assert.equal(lib.notifications['comic-already-read'], undefined);
   assert.equal(lib.notifications['comic-ch-131']?.kind, 'comic');
+  const mangaId = comicSnapshotKey(comicId, 'en');
+  const snapshots = await releaseSnapshots([9001, mangaId, 99999999]);
+  assert.equal(snapshots.get(9001).episode, 2);
+  assert.equal(snapshots.get(mangaId).id, nextChapterId);
+  assert.equal(snapshots.has(99999999), false);
 
   // Single mark-read, dismiss, and clear-read endpoints.
   assert.equal((await call('notifications-read', { accountId, key: 'tmdb-9001-s2e2' })).code, 200);
