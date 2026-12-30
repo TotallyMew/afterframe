@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { catalogFilters, isAnimeTitle, matchesCatalog } from '@afterframe/shared/discover';
+import { catalogFilters, isAnimeTitle, matchesCatalog, recommendationBatchSize } from '@afterframe/shared/discover';
 import { archiveEdition, archiveIdPattern } from './catalog/archive.mjs';
 import { claimMetadataTrim, completeReleaseJob, scheduledJobStatus, accountApi, accountStorageHealth, clientAddress, closeAccountStorage, currentAccount, readLibrary, saveProviderCredential } from './accounts/accounts.mjs';
 import { prewarmSeasonalAnime, recommendations, seasonalAnime, seededRecommendations } from './catalog/discovery.mjs';
@@ -291,9 +291,10 @@ async function dispatchPreGetRoutes(request, response, pathname, searchParams, s
     if (!siteJsonRequest(request)) return send(403, { error: 'Open Afterframe on its configured address to generate focused recommendations.' });
     const parsed = await readJsonBody(request, 65_536);
     if (parsed.tooLarge) return send(413, { error: 'Seed payload is too large.' });
-    if (parsed.invalid || !parsed.value || !Array.isArray(parsed.value.seeds)) return send(400, { error: 'Choose at least one title to seed recommendations.' });
+    if (parsed.invalid || !Array.isArray(parsed.value?.seeds) || !parsed.value.seeds.length) return send(400, { error: 'Choose at least one title.' });
+    if (parsed.value.seeds.length > recommendationBatchSize) return send(400, { error: 'Too many titles in one request.' });
     const label = typeof parsed.value.label === 'string' ? parsed.value.label.slice(0, 120) : 'Focused picks';
-    return send(200, await seededRecommendations(parsed.value.seeds, parsed.value.excluded, label, tmdb, hasTmdbCredential()));
+    return send(200, await seededRecommendations(parsed.value.seeds, parsed.value.excluded, label, tmdb, hasTmdbCredential(), parsed.value.batch === true));
   }
   const realtimeResult = await handleRealtimeRoutes(request, response, pathname, send);
   if (realtimeResult !== UNHANDLED) return realtimeResult;

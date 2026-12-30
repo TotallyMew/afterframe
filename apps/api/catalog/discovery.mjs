@@ -1,6 +1,7 @@
 import { cacheMetadata } from './metadata.mjs';
 import { animeCatalogTitles, animeDubInfo, animeVirtualSeasonPlan } from './anime.mjs';
 import { recommendationProfile } from '@afterframe/shared/library';
+import { compareRecommendations, recommendationBatchSize } from '@afterframe/shared/discover';
 import { malRating } from './mal.mjs';
 import { fetchWithRetry, isCircuitOpen, readJsonWithLimit } from '../http-client.mjs';
 
@@ -101,12 +102,12 @@ export async function recommendations(library, tmdb, tmdbEnabled) {
   return { personalized: personalized && sections.some(section => section.label !== 'Trending discovery picks'), sections };
 }
 
-export async function seededRecommendations(seeds, excludedKeys, label, tmdb, tmdbEnabled) {
+export async function seededRecommendations(seeds, excludedKeys, label, tmdb, tmdbEnabled, batch = false) {
   if (!tmdbEnabled) return { mode: 'unavailable', label: label || 'Custom picks', items: [] };
   const validSeeds = (Array.isArray(seeds) ? seeds : [])
     .filter(item => item && (item.type === 'movie' || item.type === 'tv') && Number.isSafeInteger(item.id) && item.id > 0)
-    .slice(0, 8);
-  if (!validSeeds.length) return { label: label || 'Custom picks', items: [] };
+    .slice(0, recommendationBatchSize);
+  if (!validSeeds.length && !batch) return { label: label || 'Custom picks', items: [] };
   const excluded = new Set(Array.isArray(excludedKeys) ? excludedKeys : []);
   for (const seed of validSeeds) excluded.add(`${seed.type}-${seed.id}`);
 
@@ -126,7 +127,7 @@ export async function seededRecommendations(seeds, excludedKeys, label, tmdb, tm
       const rankWeight = Math.max(1, 20 - idx);
       const existing = scored.get(key);
       if (existing) {
-        existing.score += rankWeight + 15;
+        existing.score += rankWeight;
         existing.hits += 1;
       } else {
         scored.set(key, { item, score: rankWeight, hits: 1 });
@@ -134,8 +135,13 @@ export async function seededRecommendations(seeds, excludedKeys, label, tmdb, tm
     });
   }
 
+  // Keep every candidate until all batches have voted, including matches below the top 20.
+  if (batch) {
+    const requested = Array.isArray(seeds) ? seeds.length : 0;
+    return { candidates: [...scored.values()], failed: requested - responses.filter(res => res.status === 'fulfilled').length };
+  }
   const items = [...scored.values()]
-    .sort((a, b) => (b.hits - a.hits) || (b.score - a.score) || ((b.item.popularity || 0) - (a.item.popularity || 0)))
+    .sort(compareRecommendations)
     .slice(0, 20)
     .map(entry => entry.item);
 
