@@ -241,8 +241,9 @@ export function ReleaseStatus({ item }: Readonly<{ item: Title }>) {
   return null;
 }
 
-export const MediaCard = memo(function MediaCard({ item, controls, href, context, percent, landscape = false, eager, onDismiss }: Readonly<{
+export const MediaCard = memo(function MediaCard({ item, controls, href, context, percent, landscape = false, eager, onDismiss, children }: Readonly<{
   item: Title; controls: LibraryControls; href?: string; context?: string; percent?: number; landscape?: boolean; eager?: boolean; onDismiss?: () => void;
+  children?: ReactNode;
 }>) {
   const mediaTypeLabel = videoKindLabel(item);
   const label = [item.year, landscape ? mediaTypeLabel : item.genre].filter(Boolean).join(' · ');
@@ -275,6 +276,7 @@ export const MediaCard = memo(function MediaCard({ item, controls, href, context
       aria-label={`Remove ${item.title} from Continue Watching`} title="Remove from Continue Watching"
       onClick={onDismiss}><Icon name="close" /></button>
       : !context && <SaveButton item={item} controls={controls} compact />}
+    {children}
   </article>;
 });
 

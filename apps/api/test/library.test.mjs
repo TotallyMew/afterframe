@@ -104,13 +104,15 @@ test('custom batches retain lower-ranked matches, exclude saved titles and repor
   const tmdb = async path => {
     if (path.includes('/8303/')) throw new Error('Unavailable');
     const start = path.includes('/8301/') ? 8400 : 8500;
-    return { results: [{ id: 8600 }, { id: 8301 }, { id: 8601, adult: true }, { id: 8602 },
+    return { results: [{ id: 8600 }, { id: 8301 }, { id: 8601, adult: true }, { id: 8602 }, { id: 8600 },
       ...Array.from({ length: 16 }, (_, i) => ({ id: start + i }))] };
   };
   const batch = await seededRecommendations(seeds, ['tv-8602'], 'Test', tmdb, true, true);
   assert.equal(batch.failed, 1);
   assert.equal(batch.candidates.length, 33);
-  assert.deepEqual(batch.candidates[0], { item: { id: 8600, media_type: 'tv' }, score: 40, hits: 2 });
+  assert.deepEqual(batch.candidates[0], { item: { id: 8600, media_type: 'tv' }, score: 40, hits: 2,
+    sources: [{ key: 'tv-8301', rank: 1 }, { key: 'tv-8302', rank: 1 }] });
+  assert.deepEqual(batch.candidates[1].sources, [{ key: 'tv-8301', rank: 6 }]);
   const shelf = await seededRecommendations(seeds, ['tv-8602'], 'Test', tmdb, true);
   assert.equal(shelf.items.length, 20);
   assert.equal(shelf.items[0].id, 8600);

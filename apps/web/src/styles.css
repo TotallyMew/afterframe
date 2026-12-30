@@ -3814,6 +3814,37 @@ a.af-heatmap-cell:active { transform: scale(.96); }
 .af-similar-picks button > .af-icon { position: absolute; top: -5px; right: -5px; border-radius: 50%; width: 1.125rem; height: 1.125rem; padding: 2px; background: var(--af-chip-bg-strong); }
 .af-similar-picks button:hover > .af-icon { background: var(--af-action); color: var(--af-on-action); }
 .af-similar > p { padding: 0 var(--af-space-4) var(--af-space-4); }
+.af-similar-results .af-media-card { display: flex; flex-direction: column; }
+.af-similar-results .af-media-card > a { flex: 1; padding-bottom: var(--af-space-2); }
+.af-similar-results .af-card-meta:empty, .af-similar-results .af-card-ratings:empty { display: none; }
+.af-match-reason {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  width: 100%;
+  min-height: var(--af-touch-control);
+  padding-block: var(--af-space-2);
+  border-top: 1px solid var(--af-hairline-strong);
+  text-align: left;
+  font-size: var(--af-type-supplemental);
+  line-height: 1.4;
+}
+.af-match-reason > span { display: flex; align-items: center; justify-content: space-between; gap: var(--af-space-1); }
+.af-match-reason > span:first-child { color: var(--af-secondary-ink); font-size: var(--af-type-caption); flex-wrap: wrap; }
+.af-match-reason b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.af-match-reason .af-icon { transform: rotate(90deg); }
+.af-match-reason[data-popup-open] .af-icon { transform: rotate(-90deg); }
+.af-match-reason > span:first-child > span, .af-match-reason:is(:hover, [data-popup-open]), .af-match-popup a:hover { color: var(--af-selection); }
+.af-match-popup {
+  inline-size: min(21rem, calc(100vw - 24px));
+  padding: var(--af-space-4);
+  overflow-wrap: anywhere;
+}
+.af-match-popup .af-meta { margin-bottom: var(--af-space-2); }
+.af-match-popup ul { max-height: 42dvh; overflow-y: auto; scrollbar-width: thin; }
+.af-match-popup a { display: flex; align-items: center; gap: var(--af-space-3); padding: var(--af-space-1); font-size: var(--af-type-secondary); font-weight: 600; outline-offset: -2px; }
+.af-match-popup small { display: block; font-size: var(--af-type-caption); color: var(--af-secondary-ink); font-weight: 400; }
+.af-match-popup .af-similar-cover { width: 2rem; }
 @media (max-width: 45rem) {
   .af-similar h2 { font-size: 1.125rem; }
   .af-similar-toggle { gap: var(--af-space-3); padding: var(--af-space-3); }

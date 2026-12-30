@@ -3,7 +3,12 @@ export const archiveCategories: Record<string, string[]>;
 export const sortOptions: Record<string, string>;
 export const browseGenres: Record<string, number[]>;
 export const recommendationBatchSize: number;
-export interface ScoredRecommendation<T> { item: T; hits: number; score: number }
+export interface ScoredRecommendation<T> {
+  item: T;
+  hits: number;
+  score: number;
+  sources?: { key: string; rank: number }[];
+}
 export function compareRecommendations<T>(a: ScoredRecommendation<T>, b: ScoredRecommendation<T>): number;
 export const runtimeRanges: Record<string, { min?: number; max?: number; label: string }>;
 

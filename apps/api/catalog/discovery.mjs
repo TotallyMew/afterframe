@@ -120,18 +120,18 @@ export async function seededRecommendations(seeds, excludedKeys, label, tmdb, tm
   const scored = new Map();
   for (const res of responses) {
     if (res.status !== 'fulfilled') continue;
+    const { seed } = res.value;
+    const sourceKey = `${seed.type}-${seed.id}`;
     res.value.results.forEach((item, idx) => {
-      if (item.adult || !['movie', 'tv'].includes(item.media_type)) return;
+      if (item.adult || !Number.isSafeInteger(item.id) || !['movie', 'tv'].includes(item.media_type)) return;
       const key = `${item.media_type}-${item.id}`;
       if (excluded.has(key)) return;
-      const rankWeight = Math.max(1, 20 - idx);
-      const existing = scored.get(key);
-      if (existing) {
-        existing.score += rankWeight;
-        existing.hits += 1;
-      } else {
-        scored.set(key, { item, score: rankWeight, hits: 1 });
-      }
+      const entry = scored.get(key) ?? { item, score: 0, hits: 0, sources: [] };
+      if (entry.sources.some(source => source.key === sourceKey)) return;
+      entry.sources.push({ key: sourceKey, rank: idx + 1 });
+      entry.score += Math.max(1, 20 - idx);
+      entry.hits += 1;
+      scored.set(key, entry);
     });
   }
 

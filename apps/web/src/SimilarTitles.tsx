@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Popover } from '@base-ui/react/popover';
 import { compareRecommendations, recommendationBatchSize, videoKindLabel, type ScoredRecommendation } from '@afterframe/shared/discover';
-import { normalizeTitles, request, RequestError, type RawTitle, type Title } from './catalog';
+import { normalizeTitle, request, RequestError, titleHref, type RawTitle, type Title } from './catalog';
 import { Artwork, Icon, MediaCard, Shelf, tmdbImageSize } from './components';
 import { savedRating, type LibraryControls, type SavedTitle } from './library';
 import { AfSelect } from './UiControls';
@@ -48,11 +49,17 @@ async function findMatches(picks: Title[], excluded: Set<string>, signal: AbortS
       if (previous) {
         previous.hits += candidate.hits;
         previous.score += candidate.score;
+        if (candidate.sources) (previous.sources ??= []).push(...candidate.sources);
       } else scores.set(key, candidate);
     }
   }
   if (failed === picks.length) throw new Error('Couldn’t check your picks. Try again.');
-  const items = normalizeTitles([...scores.values()].sort(compareRecommendations).slice(0, 20).map(entry => entry.item));
+  const selected = new Map(picks.map(pick => [`${pick.type}-${pick.id}`, pick]));
+  const items = [...scores.values()].sort(compareRecommendations).slice(0, 20).map(({ item, sources = [] }) => {
+    const matches = sources.sort((a, b) => a.rank - b.rank)
+      .map(source => selected.get(source.key)).filter((pick): pick is Title => Boolean(pick));
+    return { item: normalizeTitle(item), matches };
+  });
   return { items, failed };
 }
 
@@ -60,6 +67,35 @@ function Cover({ item }: Readonly<{ item: Title }>) {
   return <span className="af-similar-cover" aria-hidden="true">
     <Artwork src={tmdbImageSize(item.poster, 'w92')} loading="lazy" fallback={<Icon name="film" size="sm" />} />
   </span>;
+}
+
+function MatchReason({ item, matches }: Readonly<{ item: Title; matches: Title[] }>) {
+  const [first] = matches;
+  if (!first) return null;
+  const more = matches.length > 1 ? ` +${matches.length - 1} more` : '';
+  return <Popover.Root>
+    <Popover.Trigger className="af-match-reason" aria-label={`Similar to ${first.title}${more}. Why ${item.title}?`}>
+      <span>Similar to{more && <span>{more}</span>}</span>
+      <span><b>{first.title}</b><Icon name="right" size="xs" /></span>
+    </Popover.Trigger>
+    <Popover.Portal>
+      <Popover.Positioner className="af-popover-positioner" side="top" align="start" sideOffset={8} collisionPadding={12}>
+        <Popover.Popup className="af-popover-popup af-match-popup">
+          <div className="af-popover-head">
+            <Popover.Title className="af-popover-title">Why {item.title}?</Popover.Title>
+            <Popover.Close className="af-text-link af-popover-done">Done</Popover.Close>
+          </div>
+          <Popover.Description className="af-meta">Similar to {matches.length === 1 ? 'this pick' : 'these picks'} from your library</Popover.Description>
+          <ul>{matches.map(pick => <li key={pick.key}>
+            <a href={titleHref(pick)}>
+              <Cover item={pick} />
+              <span>{pick.title}<small>{[videoKindLabel(pick), pick.year].filter(Boolean).join(' · ')}</small></span>
+            </a>
+          </li>)}</ul>
+        </Popover.Popup>
+      </Popover.Positioner>
+    </Popover.Portal>
+  </Popover.Root>;
 }
 
 const pageSize = 48;
@@ -77,7 +113,7 @@ export function SimilarTitles({ controls }: Readonly<{ controls: LibraryControls
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(pageSize);
   const [selected, setSelected] = useState(new Set<string>());
-  const [result, setResult] = useState<{ items: Title[]; failed: number; label: string }>();
+  const [result, setResult] = useState<Awaited<ReturnType<typeof findMatches>> & { label: string }>();
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
   const task = useRef<AbortController | null>(null);
@@ -192,8 +228,10 @@ export function SimilarTitles({ controls }: Readonly<{ controls: LibraryControls
       {!!result?.failed && <p role="status" className="af-meta">Couldn’t check {result.failed} of your picks. Try again for the full selection.</p>}
       {result && !result.items.length && <p role="status" className="af-meta">No new matches outside your library. Try different titles.</p>}
     </section>
-    {!!result?.items.length && <Shelf title={result.label}>
-      {result.items.map(item => <MediaCard item={item} controls={controls} key={item.key} />)}
+    {!!result?.items.length && <Shelf title={result.label} className="af-similar-results">
+      {result.items.map(({ item, matches }) => <MediaCard item={item} controls={controls} key={item.key}>
+        <MatchReason item={item} matches={matches} />
+      </MediaCard>)}
     </Shelf>}
   </>;
 }
